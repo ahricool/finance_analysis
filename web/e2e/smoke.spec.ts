@@ -161,6 +161,68 @@ test.describe('web smoke', () => {
     await expect(page).toHaveURL(/\/profile\/notification$/);
   });
 
+  for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
+    test(`primary navigation preserves its hierarchy at ${width}px`, async ({ page }) => {
+      await mockAuthenticatedSession(page);
+      await page.setViewportSize({ width, height: 844 });
+      await page.addInitScript(theme => localStorage.setItem('theme', theme), width === 768 ? 'dark' : 'light');
+      await page.goto('/timeline');
+      const logo = page.getByTestId('mobile-nav-trigger');
+      const desktopNav = page.getByTestId('desktop-main-nav');
+      if (width >= 1024) {
+        await expect(logo).toBeHidden();
+        await expect(desktopNav.getByRole('link', { name: '时间线' })).toHaveAttribute('aria-current', 'page');
+        await expect(desktopNav.getByRole('button', { name: '市场', exact: true })).toBeVisible();
+        await expect(desktopNav.getByRole('link', { name: '策略' })).toBeVisible();
+        return;
+      }
+
+      await expect(desktopNav).toBeHidden();
+      await logo.click();
+      const drawer = page.getByTestId('mobile-main-nav');
+      const marketGroup = drawer.getByRole('list', { name: '市场', exact: true });
+      const researchGroup = drawer.getByRole('list', { name: '研究', exact: true });
+      const timeline = drawer.getByRole('link', { name: '时间线', exact: true });
+      const strategies = drawer.getByRole('link', { name: '策略', exact: true });
+      await expect(timeline).toHaveAttribute('aria-current', 'page');
+      await expect(marketGroup.getByRole('link', { name: '时间线' })).toHaveCount(0);
+      await expect(researchGroup.getByRole('link', { name: '策略' })).toHaveCount(0);
+      const heatmap = marketGroup.getByRole('link', { name: '热力图' });
+      await expect(heatmap).toBeVisible();
+      await expect(researchGroup).toBeVisible();
+      await expect(strategies).toBeAttached();
+      // Measure in one browser frame so the drawer's opening animation cannot skew the comparison.
+      const { marketBox, timelineBox, researchBox, strategiesBox } = await drawer.evaluate(nav => {
+        const box = (selector: string) => {
+          const { x, y, height } = nav.querySelector(selector)!.getBoundingClientRect();
+          return { x, y, height };
+        };
+        return {
+          marketBox: box('a[href="/market/heatmap"]'),
+          timelineBox: box('a[href="/timeline"]'),
+          researchBox: box('[aria-labelledby="mobile-nav-research"]'),
+          strategiesBox: box('a[href="/strategies"]'),
+        };
+      });
+      expect(marketBox.x).toBeGreaterThan(timelineBox.x);
+      expect(timelineBox.y).toBeGreaterThan(marketBox.y + marketBox.height);
+      expect(researchBox.y).toBeGreaterThan(timelineBox.y + timelineBox.height);
+      expect(strategiesBox.x).toBe(timelineBox.x);
+      expect(strategiesBox.y).toBeGreaterThan(researchBox.y + researchBox.height);
+      await expect(timeline.locator('..')).toHaveCSS('border-top-width', '1px');
+      await expect(strategies.locator('..')).toHaveCSS('border-top-width', '1px');
+      await expect(drawer.getByRole('link', { name: '定时任务' })).toHaveCount(0);
+      await expect(drawer.getByRole('link', { name: 'Paper Trade' })).toHaveCount(0);
+      await heatmap.click();
+      await expect(page).toHaveURL(/\/market\/heatmap$/);
+      await expect(logo).toHaveAttribute('aria-expanded', 'false');
+      await logo.click();
+      await expect(heatmap).toHaveAttribute('aria-current', 'page');
+      await timeline.click();
+      await expect(page).toHaveURL(/\/timeline$/);
+    });
+  }
+
   test('root keeps a stable vertical scrollbar gutter during route changes', async ({ page }) => {
     await mockAuthenticatedSession(page);
     await page.goto('/timeline');
