@@ -1,6 +1,5 @@
 """Forward-only contract simulations. Every preset owns a separate transactional ledger."""
 import asyncio
-from dataclasses import dataclass
 from decimal import Decimal
 import json
 import logging
@@ -20,8 +19,8 @@ from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.database.repositories import contracts
-from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core, perpetual_drive as drive
-from finance_analysis.paper_trade.strategy import D, MINUTE, PERIOD, STRATEGIES, closed_closes
+from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
+from finance_analysis.paper_trade.strategy import D, MINUTE
 
 logger = logging.getLogger(__name__)
 INITIAL_EQUITY = D(1000)
@@ -34,20 +33,11 @@ PROTECTIVE_REASONS = frozenset({
     "RATCHET_LOCK",
     "RATCHET_TRAIL",
     "MAX_LOSS",
-    "DRIVE_STOP",
 })
 
 _UNIVERSE_CACHE: tuple[float, list[str]] = (0.0, [])
 _DAILY_CACHE: dict[str, tuple[int, list[dict]]] = {}
 _QUOTE_WATERMARKS: dict[tuple[int, str, int], dict[str, int]] = {}
-
-
-@dataclass(frozen=True)
-class MarketTick:
-    now: int
-    price: Decimal
-    bars: list
-    benchmark: list
 
 
 def confirmed(rows, now):
@@ -65,105 +55,16 @@ def confirmed(rows, now):
     return out
 
 
-def is_portfolio(strategy: str) -> bool:
-    return bool(config(strategy).get("portfolio"))
-
-
-def evaluate_tick(strategy, settings, tick, previous_decision):
-    # Both legacy presets aggregate minute candles into 5m signals.
-    # Keep their decision cadence local to the adapter, independent of the scheduler.
-    end = tick.now // PERIOD * PERIOD
-    if not tick.bars or tick.bars[-1]["timestamp"] != tick.now // MINUTE * MINUTE - MINUTE:
-        return "WAITING_BARS", None
-    if not 15_000 <= tick.now - end <= 90_000 or previous_decision == end:
-        return "RUNNING", None
-    signal = decision(strategy, settings, tick)
-    return ("RUNNING" if signal else "WAITING_BARS"), signal
-
-
-def decision(strategy, settings, tick):
-    bars, benchmark, now = tick.bars, tick.benchmark, tick.now
-    if strategy == drive.TYPE:
-        return drive.evaluate(bars, benchmark, contracts.daily(settings["symbol"], 17), now, settings,
-                              require_forming=False)
-    closed = closed_closes(bars, now, settings["slow"] * 3 + 1, require_forming=False)
-    if closed:
-        stamp, closes = closed
-        direction, evidence = STRATEGIES[strategy](closes, settings)
-        return stamp, direction, evidence
-    return None
-
-
-def protective_exit(trade, price, floating, realized, settings):
-    if min(floating, realized + floating) <= -D(settings["max_loss"]):
-        return "MAX_LOSS"
-    if floating <= -abs(trade.quantity) * trade.entry * D(settings["stop_pct"]) / 100:
-        return "STOP_LOSS"
-    if trade.profile:
-        trade.stage, triggered = drive.ratchet(trade.profile, trade.stage, trade.entry, price, trade.quantity)
-        if triggered:
-            return "DRIVE_STOP"
-    return None
-
-
-def advance(session, strategy, bars, benchmark, quote, now):
-    account = session.get(SimulationAccount, strategy, with_for_update=True)
-    if account is None:
-        account = SimulationAccount(strategy=strategy, started=now, evaluated=0, realized=D(0))
-        session.add(account)
-    if now <= account.evaluated:
-        return
-    account.evaluated = now
-    if (not quote or not 0 <= now - quote["timestamp"] <= MAX_QUOTE_AGE
-            or (account.quote_time and quote["timestamp"] < account.quote_time) or D(quote["price"]) <= 0):
-        account.status = "WAITING_QUOTE"
-        return
-    settings = config(strategy)
-    price = account.price = D(quote["price"])
-    account.quote_time = quote["timestamp"]
-    account.status = "RUNNING"
-    trade = session.scalar(select(SimulationTrade).where(
-        SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None)))
-    floating = trade.quantity * (price - trade.entry) if trade else D(0)
-    reason = protective_exit(trade, price, floating, account.realized, settings) if trade else None
-    direction, evidence = None, {}
-    if reason:
-        # A protective exit consumes this decision window even after a restart.
-        account.decision = now // PERIOD * PERIOD
-    else:
-        tick = MarketTick(now, price, bars, benchmark)
-        account.status, signal = evaluate_tick(strategy, settings, tick, account.decision)
-        if signal:
-            account.decision, direction, evidence = signal
-    if trade:
-        if not reason and direction and strategy != drive.TYPE and (trade.quantity > 0) != (direction == "LONG"):
-            reason = "OPPOSITE_SIGNAL"
-        if reason:
-            trade.closed, trade.exit, trade.reason, trade.profit = now, price, reason, floating
-            account.realized += floating
-    elif direction and account.realized > -D(settings["max_loss"]):
-        if not _contract_tradable_in_db(session, settings["symbol"]):
-            return
-        quantity = D(settings["notional"]) / price
-        session.add(SimulationTrade(strategy=strategy, symbol=settings["symbol"], opened=now, entry=price,
-                                    quantity=quantity if direction == "LONG" else -quantity,
-                                    profile=evidence.get("exit_profile"), stage=0))
-    if account.realized <= -D(settings["max_loss"]):
-        account.status = "MAX_LOSS"
-
-
 def _contract_tradable_in_db(session, symbol: str) -> bool:
     """Verify shared contract row still exists under shared lock so concurrent delete cannot freeze new trades."""
     stmt = select(FuturesContract.symbol).where(FuturesContract.symbol == symbol).with_for_update(read=True)
     return session.scalar(stmt) is not None
 
 
-def _trade_mark_price(trade: SimulationTrade, fallback_price: Decimal | None) -> Decimal:
+def _trade_mark_price(trade: SimulationTrade) -> Decimal:
     prof = trade.profile if isinstance(trade.profile, dict) else {}
     if prof.get("mark_price") is not None:
         return D(prof["mark_price"])
-    if fallback_price is not None:
-        return D(fallback_price)
     return D(trade.entry)
 
 
@@ -332,7 +233,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             prof["mark_time"] = int(q["timestamp"])
             t.profile = prof
         else:
-            m_px = _trade_mark_price(t, None)
+            m_px = _trade_mark_price(t)
         total_floating += t.quantity * (m_px - t.entry)
 
     # 2. Portfolio max-loss circuit breaker & 5s 2-tier 24h-ATR ratchet check
@@ -374,7 +275,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     session.flush()
 
     surviving = [t for t in open_trades if t.closed is None]
-    rem_floating = sum((t.quantity * (_trade_mark_price(t, None) - t.entry) for t in surviving), D(0))
+    rem_floating = sum((t.quantity * (_trade_mark_price(t) - t.entry) for t in surviving), D(0))
     if account.realized <= -max_loss or (
         surviving and min(rem_floating, account.realized + rem_floating) <= -max_loss
     ):
@@ -475,7 +376,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             rebalanceable.pop(sym, None)
 
     active_open = frozen_trades + list(rebalanceable.values())
-    cur_floating = sum((t.quantity * (_trade_mark_price(t, None) - t.entry) for t in active_open), D(0))
+    cur_floating = sum((t.quantity * (_trade_mark_price(t) - t.entry) for t in active_open), D(0))
     equity = INITIAL_EQUITY + account.realized + cur_floating
 
     if account.realized <= -max_loss or (
@@ -488,7 +389,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     max_gross = D(str(settings["max_gross_leverage"]))
     max_slot = D(str(settings.get("max_slot_leverage", "0.45")))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
-    frozen_gross = sum((abs(t.quantity) * _trade_mark_price(t, None) for t in frozen_trades), D(0))
+    frozen_gross = sum((abs(t.quantity) * _trade_mark_price(t) for t in frozen_trades), D(0))
 
     desired_notional: dict[str, Decimal] = {}
     slot_caps: dict[str, Decimal] = {}
@@ -571,7 +472,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             q_ts = int(q["timestamp"])
             cur_notional = abs(t.quantity) * px
             other_gross = frozen_gross + sum(
-                (abs(o.quantity) * _trade_mark_price(o, None) for s, o in rebalanceable.items() if s != sym),
+                (abs(o.quantity) * _trade_mark_price(o) for s, o in rebalanceable.items() if s != sym),
                 D(0),
             )
             max_allowed = min(slot_caps[sym] * equity, max(cur_notional, max_gross * equity - other_gross))
@@ -631,7 +532,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
 
         cur_open_count = len(frozen_trades) + len(rebalanceable)
         cur_used_gross = frozen_gross + sum(
-            (abs(t.quantity) * _trade_mark_price(t, None) for t in rebalanceable.values()), D(0),
+            (abs(t.quantity) * _trade_mark_price(t) for t in rebalanceable.values()), D(0),
         )
         for sym, w in targets.items():
             if cur_open_count >= top_k:
@@ -684,11 +585,6 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         account.status = "MAX_LOSS"
 
 
-def settle(strategy, bars, benchmark, quote, now):
-    with DatabaseManager.get_instance().session_scope() as session:
-        advance(session, strategy, bars, benchmark, quote, now)
-
-
 def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int):
     with DatabaseManager.get_instance().session_scope() as session:
         advance_portfolio(session, strategy, snapshots, now)
@@ -710,7 +606,7 @@ async def _shared_symbols() -> list[str]:
         asyncio.to_thread(contracts.contracts),
         asyncio.to_thread(_open_simulation_symbols),
     )
-    syms = sorted({r["symbol"] for r in rows} | open_syms | {SYMBOL, drive.BENCHMARK})
+    syms = sorted({r["symbol"] for r in rows} | open_syms)
     _UNIVERSE_CACHE = (mono, syms)
     return syms
 
@@ -730,10 +626,8 @@ async def _daily_bars_cached(symbols: list[str], now: int) -> dict[str, list[dic
 
 def _in_any_portfolio_window(now: int) -> bool:
     for strat in CATALOG:
-        if is_portfolio(strat):
-            p_ms = decision_period_ms(strat)
-            if 15_000 <= now % p_ms <= PORTFOLIO_WINDOW_MS:
-                return True
+        if 15_000 <= now % decision_period_ms(strat) <= PORTFOLIO_WINDOW_MS:
+            return True
     return False
 
 
@@ -786,16 +680,8 @@ async def run(redis, stop):
             snapshots = await load_market_snapshots(
                 redis, symbols, now, include_daily=_in_any_portfolio_window(now),
             )
-            eth_snap = snapshots.get(SYMBOL, {})
-            btc_snap = snapshots.get(drive.BENCHMARK, {})
-            quote = eth_snap.get("quote")
-            bars = eth_snap.get("bars", [])
-            benchmark = btc_snap.get("bars", [])
-
             tasks = [
                 asyncio.to_thread(settle_portfolio, strategy, snapshots, now)
-                if is_portfolio(strategy)
-                else asyncio.to_thread(settle, strategy, bars, benchmark, quote, now)
                 for strategy in CATALOG
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -816,7 +702,6 @@ def overview():
     with DatabaseManager.get_instance().get_session() as session:
         for strategy, preset in CATALOG.items():
             cfg = config(strategy)
-            portfolio_mode = bool(cfg.get("portfolio"))
             rows = session.execute(
                 select(SimulationAccount, SimulationTrade)
                 .outerjoin(SimulationTrade)
@@ -838,7 +723,7 @@ def overview():
             open_positions = []
             if account:
                 for pos in open_rows:
-                    mark = _trade_mark_price(pos, account.price if not portfolio_mode else None)
+                    mark = _trade_mark_price(pos)
                     unrl = pos.quantity * (mark - pos.entry)
                     floating += unrl
                     open_positions.append({
@@ -852,8 +737,8 @@ def overview():
             items.append({
                 "strategy": strategy,
                 "name": preset["name"],
-                "symbol": cfg.get("scope_symbol", cfg["symbol"]),
-                "portfolio": portfolio_mode,
+                "symbol": cfg["scope_symbol"],
+                "portfolio": cfg["portfolio"],
                 "research": preset.get("research"),
                 "status": (
                     "WAITING" if not account

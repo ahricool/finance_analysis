@@ -43,18 +43,6 @@ CATALOG = {
             "scope": "全池 19 合约分层 Top-4（1.0× 超低回撤）",
         },
     },
-    "ema_cross": {
-        "name": "EMA Cross",
-        "description": "ETHUSDT · 闭合 5 分钟 EMA 9/21 交叉",
-        "backtest": None,
-        "research": None,
-    },
-    "perpetual_drive": {
-        "name": "Perpetual Drive",
-        "description": "ETHUSDT · UTC 驱动窗口与相对 BTC 强度",
-        "backtest": None,
-        "research": None,
-    },
 }
 
 _PRESET_OVERRIDES = {
@@ -152,29 +140,18 @@ _PRESET_OVERRIDES = {
 
 
 def config(key):
-    base = {
+    return {
         "symbol": SYMBOL,
         "strategy_type": key,
         "name": CATALOG[key]["name"],
         "direction": "BOTH",
-        "fast": 9,
-        "slow": 21,
         "notional": "100",
         "margin": "100",
         "max_position": "100",
-        "leverage_limit": 10,
-        "max_loss": "10",
-        "stop_pct": "2",
-        "drive_range_pct": "0.8",
-        "drive_move_pct": "1.2",
-        "drive_efficiency": "0.48",
-        "drive_relative_pct": "0.8",
+        **_PRESET_OVERRIDES[key],
     }
-    if key in _PRESET_OVERRIDES:
-        base.update(_PRESET_OVERRIDES[key])
-    return base
 
 
 def decision_period_ms(cfg_or_key) -> int:
     cfg = config(cfg_or_key) if isinstance(cfg_or_key, str) else cfg_or_key
-    return int(cfg.get("eval_minutes", 5)) * 60_000
+    return int(cfg["eval_minutes"]) * 60_000

@@ -23,7 +23,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
     } });
     if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
       selected: { paper: selected, live: null }, interval_seconds: 5,
-      items: [{ key: 'ema_cross', name: 'EMA Cross', periods: [], paper: null, live: null, backtest: null }],
+      items: [{ key: 'fa_core_elite_1x', name: 'FA 核心精选 1x', periods: [], paper: null, live: null, backtest: null }],
     } });
     if (url.pathname === '/api/v1/crypto/strategy/paper') {
       selected = route.request().postDataJSON().strategy;
@@ -57,7 +57,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
     orders: [{ symbol: 'BTCUSDT', orderId: '12345678901234567', status: 'NEW', side: 'BUY', type: 'LIMIT' }],
     algos: [{ symbol: 'BTCUSDT', algoId: '456', algoStatus: 'NEW', side: 'SELL' }],
     trades: [{ symbol: 'BTCUSDT', id: '111', side: 'BUY', source: 'EXTERNAL', qty: '0.001' }],
-    strategies: [{ symbol: 'BTCUSDT', name: 'EMA 验证', enabled: false, status: 'PAUSED' }],
+    strategies: [{ symbol: 'BTCUSDT', name: 'FA 核心精选 1x', enabled: false, status: 'PAUSED' }],
   };
   await page.getByRole('button', { name: '刷新' }).click();
   await expect(page.getByTestId('demo-connection')).toContainText('连接正常');
@@ -75,8 +75,8 @@ test('admin Demo page has independent status, strategy selection and no exchange
   const strategyBox = await strategy.boundingBox();
   expect(strategyBox!.y).toBeGreaterThanOrEqual(toggleBox!.y + toggleBox!.height);
   await strategy.click();
-  await page.getByRole('option', { name: 'EMA Cross' }).click();
-  await expect.poll(() => selected).toBe('ema_cross');
+  await page.getByRole('option', { name: 'FA 核心精选 1x' }).click();
+  await expect.poll(() => selected).toBe('fa_core_elite_1x');
   expect(writes).toHaveLength(0);
   await page.getByRole('button', { name: '撤单', exact: true }).first().click();
   await expect(page.getByRole('alertdialog')).toContainText('12345678901234567');
@@ -92,7 +92,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.goto('/crypto/strategy');
-  await page.locator('summary').filter({ hasText: 'EMA Cross' }).click();
+  await page.locator('summary').filter({ hasText: 'FA 核心精选 1x' }).click();
   await expect(page.getByText('Paper Trade 收益', { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   expect(requests.some(url => /binance\.(com|vision)/.test(url))).toBe(false);

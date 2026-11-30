@@ -45,7 +45,7 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
 
 
 def test_catalog_configs_pass_pydantic_schema():
-    assert {"fa_core_elite_1x", "fa_core_growth_155x", "fa_strict_trigger_1h"}.issubset(CATALOG)
+    assert {"fa_core_elite_1x", "fa_core_growth_155x", "fa_strict_trigger_1h"} == set(CATALOG)
     for key in CATALOG:
         cfg = config(key)
         parsed = StrategyConfig.model_validate(cfg)
@@ -140,7 +140,6 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
         "configuration": {"dualSidePosition": False, "canTrade": True},
         "shared_symbols": ["ETHUSDT", "BTCUSDT"],
         "demo_symbols": ["ETHUSDT", "BTCUSDT"],
-        "demo_coin_symbols": ["ETHUSDT", "BTCUSDT"],
         "positions": [],
         "open_orders": [],
         "open_algos": [],
@@ -551,7 +550,7 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
     monkeypatch.setattr(repo, "session_scope", session)
 
     end = (int(datetime.now(timezone.utc).timestamp() * 1000) // (240 * 60_000) + 4) * (240 * 60_000)
-    stamp_120s = end + 120_000  # Review #10: 120s after `bar_time = end` (> legacy 90s, <= FA-core 180s)
+    stamp_120s = end + 120_000
     monkeypatch.setattr(rt_mod, "now_ms", lambda: stamp_120s)
 
     view = {
@@ -560,7 +559,6 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
         "configuration": {"dualSidePosition": False, "canTrade": True},
         "shared_symbols": ["ETHUSDT", "BTCUSDT"],
         "demo_symbols": ["ETHUSDT", "BTCUSDT"],
-        "demo_coin_symbols": ["ETHUSDT", "BTCUSDT"],
         "positions": [],
         "open_orders": [],
         "open_algos": [],
@@ -628,17 +626,6 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
     entry["created_at"] = datetime.fromtimestamp(stamp_120s / 1000, timezone.utc).isoformat()
     await runtime.submit(entry, [])
     assert repo.get_intent(entry["id"])["status"] == "SUBMITTED"
-
-    # Review #10b: Legacy `ema_cross` intent at `end + 120_000` MUST still expire under 90s rule (`INTENT_EXPIRED`)
-    repo.save_strategy("BTCUSDT", config("ema_cross") | {"symbol": "BTCUSDT"})
-    repo.control("BTCUSDT", True)
-    with repo.session_scope() as s:
-        s.get(PaperStrategy, "BTCUSDT").cursor = end - 300_000
-    legacy_intent = repo.signal("BTCUSDT", end, {"direction": "LONG", "production_close": "100"}, "SIGNAL")
-    legacy_intent["created_at"] = datetime.fromtimestamp(stamp_120s / 1000, timezone.utc).isoformat()
-    await runtime.submit(legacy_intent, [])
-    assert repo.get_intent(legacy_intent["id"])["status"] == "BLOCKED"
-    assert repo.get_intent(legacy_intent["id"])["reason"] == "INTENT_EXPIRED"
 
     # Review #8 (Demo): Fill happened at `fill_time = end + 125_000` at `fill_px`.
     # Pre-fill bar `end + 60_000` (closed at `end + 120_000 < fill_time`) spiked to +25% -> MUST be ignored!

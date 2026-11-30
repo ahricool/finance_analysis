@@ -40,7 +40,7 @@ def attributed_trades(intents, orders, algos, trades):
             "intent_action": owner.get("action") if owner else None,
             "intent_id": owner.get("id") if owner else None,
             "strategy_type": (
-                owner["payload"].get("strategy_type", "ema_cross")
+                owner["payload"].get("strategy_type")
                 if owner and owner.get("strategy") and owner["action"] == "SIGNAL" else None
             ),
             "net_excluding_funding": (
@@ -90,7 +90,7 @@ def performance(symbol, trades, income, strategy_type=None):
             continue
         if not qty:
             started, trade_net, contaminated = stamp, D(0), False
-            cycle_type = row.get("strategy_type") or "ema_cross"
+            cycle_type = row.get("strategy_type")
         if row.get("strategy_type") and row["strategy_type"] != cycle_type:
             contaminated = True
         if row.get("commissionAsset") != "USDT":

@@ -34,10 +34,6 @@ def activate_paper(session, strategy, view, now):
         raise ValueError("策略标的尚无共享行情或 Demo 交易资格")
     if view.get("configuration", {}).get("dualSidePosition") is not False:
         raise ValueError("策略要求单向持仓模式")
-    if strategy == "perpetual_drive" and (
-        SYMBOL not in view.get("demo_coin_symbols", []) or "BTCUSDT" not in view.get("shared_symbols", [])
-    ):
-        raise ValueError("驱动策略需要加密合约和 BTC 基准行情")
     for row in rows:
         row.enabled, row.status, row.updated_at = False, "PAUSED", now
     selected = next((r for r in rows if r.symbol == SYMBOL), None)

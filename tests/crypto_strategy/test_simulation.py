@@ -84,7 +84,7 @@ def test_migration_matches_registered_metadata(monkeypatch):
         assert inspect(connection).get_table_names() == []
 
 
-def test_confirmed_inputs_and_real_ema_decision():
+def test_confirmed_minute_inputs():
     now = 400 * sim.MINUTE + 20_000
     end = 400 * sim.MINUTE
     bars = [{"closed": True, "timestamp": t, "close": 100 if t < end - sim.MINUTE else 101}
@@ -92,33 +92,6 @@ def test_confirmed_inputs_and_real_ema_decision():
     rows = sim.confirmed([*bars, {"closed": True, "timestamp": end},
                           {"closed": False, "timestamp": end - sim.MINUTE}], now)
     assert rows == bars
-    assert sim.decision("ema_cross", sim.config("ema_cross"), sim.MarketTick(now, sim.D(101), rows, []))[:2] == (
-        end, "LONG",
-    )
-    assert sim.decision("ema_cross", sim.config("ema_cross"), sim.MarketTick(now, sim.D(101), rows[:-2], [])) is None
-
-
-def test_independent_accounts_restart_stale_quotes_and_stop_without_bars(monkeypatch):
-    engine = create_engine("sqlite://")
-    _init_sim_schema(engine, ("ETHUSDT", "BTCUSDT"))
-    now = sim.PERIOD + 20_000
-    bars = [{"timestamp": sim.PERIOD - sim.MINUTE}]
-    monkeypatch.setattr(sim, "decision", lambda strategy, *_: (
-        sim.PERIOD, "SHORT" if strategy == "ema_cross" else "LONG", {}))
-    with Session(engine) as session, session.begin():
-        for strategy in ("ema_cross", "perpetual_drive"):
-            sim.advance(session, strategy, bars, [], {"price": 100, "timestamp": now}, now)
-    with Session(engine) as session, session.begin():
-        sim.advance(session, "ema_cross", bars, [], {"price": 110, "timestamp": now - 50000}, now + 5000)
-        assert session.get(SimulationAccount, "ema_cross").status == "WAITING_QUOTE"
-        sim.advance(session, "ema_cross", [], [], {"price": 102, "timestamp": now + 10000}, now + 10000)
-        sim.advance(session, "ema_cross", bars, [], {"price": 102, "timestamp": now + 15000}, now + 15000)
-    with Session(engine) as session:
-        trades = session.scalars(select(SimulationTrade).order_by(SimulationTrade.id)).all()
-        assert len(trades) == 2
-        assert trades[0].profit == -2 and trades[0].reason == "STOP_LOSS"
-        assert trades[1].closed is None
-        assert session.get(SimulationAccount, "perpetual_drive").realized == 0
 
 
 def test_multi_contract_portfolio_simulation_ratchet_and_wrapper_policy():
@@ -243,10 +216,6 @@ def test_overview_uses_latest_mark_and_keeps_idle_presets(monkeypatch):
 
     monkeypatch.setattr(sim.DatabaseManager, "get_instance", lambda: SimpleNamespace(get_session=get_session))
     with Session(engine) as session, session.begin():
-        session.add(SimulationAccount(strategy="ema_cross", started=1, evaluated=2, realized=5,
-                                      price=98, quote_time=2, status="RUNNING"))
-        session.add(SimulationTrade(strategy="ema_cross", symbol="ETHUSDT", opened=1, quantity=-1,
-                                    entry=100, stage=0))
         session.add(SimulationAccount(strategy="fa_core_elite_1x", started=1, evaluated=2, realized=10,
                                       price=200, quote_time=2, status="RUNNING"))
         session.add(SimulationTrade(
@@ -271,12 +240,10 @@ def test_overview_uses_latest_mark_and_keeps_idle_presets(monkeypatch):
     by_key = {item["strategy"]: item for item in response.json()["items"]}
     assert set(by_key) == set(sim.CATALOG)
 
-    ema = by_key["ema_cross"]
-    drive = by_key["perpetual_drive"]
+    idle = by_key["fa_core_growth_155x"]
+    assert idle["status"] == "WAITING" and idle["equity"] is None and idle["trades"] == []
     elite = by_key["fa_core_elite_1x"]
-    assert (ema["status"], ema["unrealized"], ema["equity"]) == ("STALE", 2, 1007)
-    assert ema["trades"][0]["quantity"] == -1 and ema["trades"][0]["symbol"] == "ETHUSDT"
-    assert drive["status"] == "WAITING" and drive["equity"] is None and drive["trades"] == []
+    assert elite["status"] == "STALE"
     # BTC unrealized = +10, XAU short unrealized = +3 -> total unrealized = +13, realized = +10 -> equity = 1023
     assert (elite["unrealized"], elite["equity"]) == (13, 1023)
     assert len(elite["open_positions"]) == 2

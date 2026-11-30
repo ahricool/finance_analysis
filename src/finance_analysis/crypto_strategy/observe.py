@@ -4,16 +4,12 @@ import json
 import logging
 import time
 
-from finance_analysis.contracts.service import key, read_json, read_strategy_minutes
+from finance_analysis.contracts.service import key, read_strategy_minutes
 from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS, SYMBOL, config, decision_period_ms
 from finance_analysis.crypto_strategy.service import active
 from finance_analysis.database.repositories import contracts, paper_trade
-from finance_analysis.paper_trade.strategies import (
-    FA_CORE_TYPES,
-    fa_core_multiscale as fa_core,
-    perpetual_drive as drive,
-)
-from finance_analysis.paper_trade.strategy import MINUTE, STRATEGIES, closed_closes
+from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
+from finance_analysis.paper_trade.strategy import MINUTE
 
 logger = logging.getLogger(__name__)
 OBSERVATION_KEY = "futures:live:v1:strategy-observation"
@@ -77,26 +73,12 @@ async def load_fa_peer_inputs(redis, symbols, now=None):
 
 async def observe(redis, strategy, now):
     settings = config(strategy)
-    if strategy in FA_CORE_TYPES:
-        period_ms = decision_period_ms(settings)
-        if not 15_000 <= now % period_ms <= 180_000:
-            return None
-        shared = [row["symbol"] for row in await asyncio.to_thread(contracts.contracts)] or [SYMBOL]
-        peers = await load_fa_peer_inputs(redis, shared, now)
-        return fa_core.evaluate_single_contract(SYMBOL, peers, now, settings)
-    bars = await read_json(redis, key(SYMBOL, "minute"), [])
-    if strategy == drive.TYPE:
-        if not 15_000 <= now % drive.PERIOD <= 90_000:
-            return None
-        benchmark = await read_json(redis, key(drive.BENCHMARK, "minute"), [])
-        daily = await asyncio.to_thread(contracts.daily, SYMBOL, 17)
-        return drive.evaluate(bars, benchmark, daily, now, settings)
-    closed = closed_closes(bars, now, settings["slow"] * 3 + 1)
-    if closed:
-        stamp, closes = closed
-        direction, evidence = STRATEGIES[strategy](closes, settings)
-        return stamp, direction, evidence
-    return None
+    period_ms = decision_period_ms(settings)
+    if not 15_000 <= now % period_ms <= 180_000:
+        return None
+    shared = [row["symbol"] for row in await asyncio.to_thread(contracts.contracts)] or [SYMBOL]
+    peers = await load_fa_peer_inputs(redis, shared, now)
+    return fa_core.evaluate_single_contract(SYMBOL, peers, now, settings)
 
 
 async def run(redis):

@@ -28,11 +28,11 @@ from finance_analysis.interfaces.api.v1.endpoints import paper_trade
 from finance_analysis.paper_trade.config import DemoConfig
 from finance_analysis.paper_trade.ledger import attributed_trades, ownership, performance
 from finance_analysis.paper_trade.runtime import PaperRuntime, order_state
+from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
+from finance_analysis.crypto_strategy.catalog import config
 from finance_analysis.paper_trade.strategy import (
     D,
-    closed_closes,
     contract_rule,
-    ema_cross,
     sized_quantity,
     validate_order,
 )
@@ -114,7 +114,7 @@ async def test_demo_transport_signature_host_algo_and_uncertain_write(caplog):
     assert "mock-key" not in caplog.text and "mock-secret" not in caplog.text and "signature=" not in caplog.text
 
 
-def test_decimal_rules_and_closure():
+def test_decimal_order_rules():
     assert sized_quantity(RULE, "100", "30000") == D("0.003")
     assert validate_order(RULE, {"type": "LIMIT", "quantity": "0.001", "price": "10000.0"}, "10000") == D("0.001")
     for quantity, price in [("0.0011", "10000"), ("0.001", "10000.01"), ("0.001", "10")]:
@@ -122,18 +122,10 @@ def test_decimal_rules_and_closure():
             validate_order(RULE, {"type": "LIMIT", "quantity": quantity, "price": price}, "10000")
     with pytest.raises(ValueError):
         contract_rule([RULE], "NOTDEMO")
-    end = 300_000 * 100
-    bars = [{"timestamp": t, "close": "10"} for t in range(end - 900_000, end + 60_000, 60_000)]
-    bars[-1]["close"] = "999999"  # forming minute must never be used
-    assert closed_closes(bars, end + 20_000, 3) == (end, [D("10")] * 3)
-    assert closed_closes(bars[:-1], end + 20_000, 3) is None
-    assert closed_closes(bars[:5] + bars[6:], end + 20_000, 3) is None
-    assert closed_closes(bars, end + 100_000, 3) is None
-    assert ema_cross([D(10)] * 8 + [D(11)], {"fast": 2, "slow": 4})[0] == "LONG"
 
 
 def test_durable_signal_pause_idempotency_and_exchange_dedup(db_repo):
-    repo.save_strategy(SYMBOL, {"name": "test"})
+    repo.save_strategy(SYMBOL, {**config("fa_core_elite_1x"), "symbol": SYMBOL})
     paused = repo.signal(SYMBOL, 100, {"direction": "LONG"}, "SIGNAL")
     assert paused["status"] == "OBSERVED"
     assert repo.signal(SYMBOL, 100, {}, "SIGNAL") is None
@@ -258,6 +250,52 @@ async def test_submission_uncertain_never_retried_and_manual_conflict(db_repo):
 
 
 @pytest.mark.asyncio
+async def test_retired_requests_reconcile_until_exchange_and_algo_child_are_terminal(db_repo, monkeypatch):
+    from finance_analysis.crypto_strategy.service import activate_paper
+    from finance_analysis.database.repositories import contracts
+
+    symbol = "ETHUSDT"
+    monkeypatch.setattr(contracts, "contracts", lambda: [{"symbol": symbol}])
+    with repo.session_scope() as session:
+        for identifier, payload in (("entry", {"algo": False}), ("stop", {"algo": True}),
+                                    ("cancel", {"algo": True, "exchange_id": "123"})):
+            session.add(PaperIntent(id=identifier, symbol=symbol, action="RECONCILE", payload=payload, status="UNKNOWN"))
+
+    client = AsyncMock()
+    client.account.return_value = {"totalMarginBalance": "500"}
+    client.balances.return_value = [{"accountAlias": "demo"}]
+    client.rules.return_value = [{**RULE, "symbol": symbol}]
+    client.configuration.return_value = {"dualSidePosition": False}
+    for fn in (client.positions, client.symbol_config, client.open_orders, client.history, client.income):
+        fn.return_value = []
+    algo = {"symbol": symbol, "clientAlgoId": "stop", "algoId": "123", "algoStatus": "FINISHED", "actualOrderId": "789"}
+    client.query.side_effect = lambda sym, identifier, is_algo: (
+        algo if is_algo else {"symbol": sym, "orderId": "456", "clientOrderId": identifier, "status": "FILLED"}
+    )
+    runtime = PaperRuntime(Mock(), client, Mock())
+    await runtime.sync()
+    assert repo.get_intent("entry") is None
+    assert repo.get_intent("stop")["status"] == "UNKNOWN"
+    with repo.session_scope() as session, pytest.raises(ValueError, match="待核对"):
+        activate_paper(session, "fa_core_elite_1x", runtime.view, datetime.now(timezone.utc))
+
+    child = {"symbol": symbol, "orderId": "789", "status": "PARTIALLY_FILLED", "updateTime": 1}
+    repo.put_records("order", [child])
+    client.query.side_effect = DemoError(-2013)
+    await runtime.sync()
+    assert repo.get_intent("stop")["status"] == "PARTIALLY_FILLED"
+    assert repo.get_intent("cancel")["status"] == "UNKNOWN"
+    await runtime.submit(repo.get_intent("stop"), [])
+
+    repo.put_records("order", [{**child, "status": "FILLED", "updateTime": 2}])
+    await runtime.sync()
+    assert not repo.intents()
+    assert repo.get_record("order", symbol, "789")["status"] == "FILLED"
+    client.submit.assert_not_awaited()
+    client.cancel.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_reconcile_normal_algo_stream_and_app_records(db_repo, monkeypatch):
     from finance_analysis.paper_trade.runtime import now_ms
     from finance_analysis.database.repositories import contracts
@@ -342,12 +380,9 @@ async def test_reconcile_normal_algo_stream_and_app_records(db_repo, monkeypatch
     client = DemoClient(DemoConfig("test-key", "test-secret"), httpx.MockTransport(handler))
     runtime = PaperRuntime(Mock(), client, Mock(renew=AsyncMock(return_value=True)))
     cfg = {
-        "name": "EMA",
+        **config("fa_core_elite_1x"),
         "symbol": SYMBOL,
-        "strategy_type": "ema_cross",
         "direction": "BOTH",
-        "fast": 2,
-        "slow": 4,
         "notional": "20",
         "margin": "10",
         "max_position": "20",
@@ -362,7 +397,10 @@ async def test_reconcile_normal_algo_stream_and_app_records(db_repo, monkeypatch
         repo.save_strategy(SYMBOL, cfg)
         repo.set_trade_control(True)
         repo.control(SYMBOL, True)
-        intent = repo.queue(uuid4().hex, SYMBOL, "SIGNAL", {"direction": "LONG", "production_close": "10000"}, SYMBOL)
+        intent = repo.queue(uuid4().hex, SYMBOL, "SIGNAL", {
+            "direction": "LONG", "production_close": "10000", "strategy_type": cfg["strategy_type"],
+            "exit_profile": fa_core.exit_profile(0.02, cfg, 10000, apply_stop_cap=True),
+        }, SYMBOL)
         await runtime.submit(intent, trades)
         assert repo.intents()[0]["status"] == "SUBMITTED"
         assert len(submits) == 1
@@ -526,7 +564,7 @@ def test_migration_upgrade_downgrade_keeps_contract_watchlist():
 
 
 def test_pause_allows_existing_position_exit_but_not_new_entries(db_repo):
-    repo.save_strategy(SYMBOL, {"name": "test"})
+    repo.save_strategy(SYMBOL, {**config("fa_core_elite_1x"), "symbol": SYMBOL})
     exit_signal = repo.signal(SYMBOL, 100, {"direction": "SHORT"}, "CLOSE")
     assert exit_signal["status"] == "QUEUED"
     opening = repo.signal(SYMBOL, 200, {"direction": "LONG"}, "SIGNAL")
@@ -672,138 +710,27 @@ def test_reconcile_order_candidates_retained_after_partial_snapshot():
     assert reconciliation_orders(partial) == [old, new]
 
 
-@pytest.mark.asyncio
-async def test_drive_ratchet_persisted_and_paused_exit_no_duplicate(db_repo):
-    from finance_analysis.paper_trade.strategies import perpetual_drive as drive
-
-    cfg = {"name": "V8", "strategy_type": drive.TYPE, "symbol": SYMBOL,
-           "stop_pct": "2", "max_loss": "5", "direction": "BOTH"}
-    repo.save_strategy(SYMBOL, cfg)
-    repo.set_trade_control(True)
-    repo.control(SYMBOL, True)
-    entry = repo.queue(uuid4().hex, SYMBOL, "SIGNAL", {
-        "direction": "LONG", "exit_profile": drive.exit_profile(D("0.04"), "2"),
-    }, SYMBOL)
-    repo.transition(entry["id"], "FILLED", payload={**entry["payload"], "exchange_request": {"quantity": "0.001"}})
-    repo.control(SYMBOL, False)
-    repo.set_trade_control(False)
-    trades = [{"symbol": SYMBOL, "strategy": SYMBOL, "intent_action": "SIGNAL", "intent_id": entry["id"],
-               "time": 100, "id": "1", "qty": "0.001", "side": "BUY", "commissionAsset": "USDT",
-               "commission": "0", "realizedPnl": "0"}]
-    position = {"symbol": SYMBOL, "positionSide": "BOTH", "positionAmt": "0.001",
-                "entryPrice": "10000", "markPrice": "10500", "unRealizedProfit": "0.5"}
-    fake = Mock(submit=AsyncMock())
-    runtime = PaperRuntime(Mock(), fake, Mock())
-    runtime.view = {"positions": [position], "open_algos": [], "shared_symbols": []}
-    await runtime.evaluate_strategy(repo.strategies()[0], trades, [])
-    assert repo.get_intent(entry["id"])["payload"]["ratchet_stage"] == 2
-    protect = [i for i in repo.intents() if i["action"] == "PROTECT"]
-    assert len(protect) == 1 and protect[0]["payload"]["initial_stop"] == "0.02"
-    assert not [i for i in repo.intents() if i["action"] == "CLOSE"]
-    # Restart, then retrace under tier 2 while both switches remain off.
-    runtime = PaperRuntime(Mock(), fake, Mock())
-    position.update(markPrice="10200", unRealizedProfit="0.2")
-    runtime.view = {"positions": [position], "open_algos": [], "shared_symbols": []}
-    await runtime.evaluate_strategy(repo.strategies()[0], trades, [])
-    assert repo.get_intent(entry["id"])["payload"]["ratchet_triggered"] is True
-    close = [i for i in repo.intents() if i["action"] == "CLOSE"]
-    assert len(close) == 1 and close[0]["payload"]["exit_reason"] == "DRIVE_RATCHET"
-    await runtime.evaluate_strategy(repo.strategies()[0], trades, [])
-    assert len([i for i in repo.intents() if i["action"] == "CLOSE"]) == 1
-    # A known unsubmitted timeout can requeue; an ambiguous submission cannot.
-    repo.transition(close[0]["id"], "BLOCKED", "INTENT_EXPIRED")
-    await runtime.evaluate_strategy(repo.strategies()[0], trades, [])
-    close = [i for i in repo.intents() if i["action"] == "CLOSE"]
-    assert len(close) == 2
-    repo.transition(close[-1]["id"], "UNKNOWN")
-    await runtime.evaluate_strategy(repo.strategies()[0], trades, [])
-    assert len([i for i in repo.intents() if i["action"] == "CLOSE"]) == 2
-    fake.submit.assert_not_awaited()
-
-
 def test_stale_strategy_snapshot_cannot_record_signal(db_repo):
-    repo.save_strategy(SYMBOL, {"name": "before", "strategy_type": "perpetual_drive"})
+    repo.save_strategy(SYMBOL, {**config("fa_strict_trigger_1h"), "symbol": SYMBOL})
     old = repo.strategies()[0]
-    repo.save_strategy(SYMBOL, {"name": "after", "strategy_type": "ema_cross"})
+    repo.save_strategy(SYMBOL, {**config("fa_core_elite_1x"), "symbol": SYMBOL})
     bar = repo.strategies()[0]["cursor"] + 300_000
     assert repo.signal(SYMBOL, bar, {}, "SIGNAL", None, old["updated_at"]) is None
     assert not repo.intents()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("external,global_enabled,expected", [
-    (False, False, "OBSERVED"), (False, True, "QUEUED"), (True, True, "BLOCKED"),
-])
-async def test_drive_runtime_closed_signal_and_demo_submission(db_repo, monkeypatch, external, global_enabled, expected):
-    from finance_analysis.paper_trade import runtime as runtime_module
-    from finance_analysis.paper_trade.strategies import perpetual_drive as drive
-
-    cfg = {"name": "V8", "strategy_type": drive.TYPE, "symbol": SYMBOL, "direction": "BOTH",
-           "stop_pct": "2", "max_loss": "5", "notional": "20", "margin": "10",
-           "max_position": "20", "leverage_limit": 2}
-    anchor = runtime_module.now_ms() // drive.HOUR * drive.HOUR
-    stamp = anchor + 15 * drive.MINUTE + 20_000
-    monkeypatch.setattr(runtime_module, "now_ms", lambda: stamp)
-    monkeypatch.setattr(repo.time, "time", lambda: stamp / 1000 - 300)
-    repo.save_strategy(SYMBOL, cfg)
-    repo.control(SYMBOL, True)
-    repo.set_trade_control(global_enabled)
-
-    def candle(t, o, c, wick):
-        return {"timestamp": t, "open": str(o), "close": str(c),
-                "high": str(max(o, c) + wick), "low": str(min(o, c) - wick),
-                "volume": "1", "turnover": str((o + c) / 2)}
-
-    rows = [candle(anchor + i * drive.MINUTE, D("10000") + i * 16,
-                   D("10000") + (i + 1) * 16, D(10)) for i in range(16)]
-    day = anchor // drive.DAY * drive.DAY
-    daily = [candle(t, D("10000"), D("10000"), D(200))
-             for t in range(day - 15 * drive.DAY, day, drive.DAY)]
-    monkeypatch.setattr(runtime_module, "read_json", AsyncMock(return_value=rows))
-    monkeypatch.setattr(runtime_module.contracts, "daily", lambda *_: daily)
-    pos = [{"symbol": SYMBOL, "positionSide": "BOTH", "positionAmt": "0.001"}] if external else []
-    fake = Mock(quote=AsyncMock(return_value={"price": "10240", "time": stamp}),
-                positions=AsyncMock(return_value=pos), open_orders=AsyncMock(return_value=[]),
-                account=AsyncMock(return_value={"availableBalance": "900"}),
-                submit=AsyncMock(return_value={"symbol": SYMBOL, "orderId": 40, "status": "NEW"}))
-    runtime = PaperRuntime(Mock(), fake, Mock(renew=AsyncMock(return_value=True)))
-    runtime.rules = [RULE]
-    runtime.view = {"positions": pos, "open_algos": [], "open_orders": [], "shared_symbols": [SYMBOL],
-                    "configuration": {"canTrade": True, "dualSidePosition": False},
-                    "sync_started": stamp, "symbol_config": [{"symbol": SYMBOL, "leverage": 2}],
-                    "account": {"availableBalance": "900"}}
-    await runtime.evaluate_strategy(repo.strategies()[0], [], [])
-    entry = repo.intents()[0]
-    assert entry["status"] == expected
-    assert entry["payload"]["direction"] == "LONG"
-    assert entry["payload"]["strategy_type"] == drive.TYPE
-    await runtime.evaluate_strategy(repo.strategies()[0], [], [])
-    assert len(repo.intents()) == 1
-    if expected == "QUEUED":
-        # The intent was just recorded. Freeze test age in the mock clock.
-        entry["created_at"] = datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat()
-        await runtime.submit(entry, [])
-        assert repo.get_intent(entry["id"])["status"] == "SUBMITTED"
-        order = fake.submit.await_args.args[0]
-        assert order["side"] == "BUY" and order["type"] == "MARKET"
-    else:
-        fake.submit.assert_not_awaited()
-        if external:
-            assert entry["reason"] == "EXTERNAL_POSITION_CONFLICT"
 
 
 def test_strategy_type_performance_isolated_by_completed_cycle():
     base = {"symbol": SYMBOL, "strategy": SYMBOL, "qty": "1", "commissionAsset": "USDT",
             "commission": "0.1", "realizedPnl": "0"}
     trades = [
-        {**base, "id": 1, "time": 1, "side": "BUY"},
+        {**base, "id": 1, "time": 1, "side": "BUY", "strategy_type": "fa_core_elite_1x"},
         {**base, "id": 2, "time": 2, "side": "SELL", "realizedPnl": "-3"},
-        {**base, "id": 3, "time": 3, "side": "SELL", "strategy_type": "perpetual_drive"},
+        {**base, "id": 3, "time": 3, "side": "SELL", "strategy_type": "fa_strict_trigger_1h"},
         {**base, "id": 4, "time": 5, "side": "BUY", "realizedPnl": "5"},
     ]
     income = [{"symbol": SYMBOL, "time": 4, "incomeType": "FUNDING_FEE", "asset": "USDT", "income": "-0.1"}]
-    assert performance(SYMBOL, trades, income, "ema_cross")["net"] == "-3.2"
-    assert performance(SYMBOL, trades, income, "perpetual_drive")["net"] == "4.7"
+    assert performance(SYMBOL, trades, income, "fa_core_elite_1x")["net"] == "-3.2"
+    assert performance(SYMBOL, trades, income, "fa_strict_trigger_1h")["net"] == "4.7"
     assert performance(SYMBOL, trades, income)["trades"] == 2
 
 
@@ -827,24 +754,24 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
         table.__table__.create(db_repo)
     view = {"complete": True, "account": {"totalMarginBalance": "100.125"},
             "configuration": {"dualSidePosition": False}, "shared_symbols": ["ETHUSDT", "BTCUSDT"],
-            "demo_symbols": ["ETHUSDT"], "demo_coin_symbols": ["ETHUSDT"]}
+            "demo_symbols": ["ETHUSDT"]}
     repo.save_snapshot(view)
     with repo.session_scope() as s:
         s.add(LiveAccountSnapshot(payload=view))
-    switch("paper", "ema_cross", 1)
-    switch("paper", "ema_cross", 2)
-    switch("live", "perpetual_drive", 2)
+    switch("paper", "fa_core_elite_1x", 1)
+    switch("paper", "fa_core_elite_1x", 2)
+    switch("live", "fa_strict_trigger_1h", 2)
     repo.save_snapshot({**view, "positions": [{"symbol": "ETHUSDT", "positionAmt": "0.1"}]})
     with pytest.raises(ValueError, match="持仓"):
-        switch("paper", "perpetual_drive", 1)
+        switch("paper", "fa_strict_trigger_1h", 1)
     repo.save_snapshot({**view, "account": {"totalMarginBalance": "99.99"}})
-    switch("paper", "perpetual_drive", 1)
+    switch("paper", "fa_strict_trigger_1h", 1)
     result = overview()
-    assert result["selected"] == {"paper": "perpetual_drive", "live": "perpetual_drive"}
-    ema = next(item for item in result["items"] if item["key"] == "ema_cross")
-    assert ema["paper"] == D("-0.135")
-    assert ema["live"] is None and ema["backtest"] is None and len(ema["periods"]) == 1
-    assert repo.strategies()[0]["strategy_type"] == "perpetual_drive"
+    assert result["selected"] == {"paper": "fa_strict_trigger_1h", "live": "fa_strict_trigger_1h"}
+    elite = next(item for item in result["items"] if item["key"] == "fa_core_elite_1x")
+    assert elite["paper"] == D("-0.135")
+    assert elite["live"] is None and elite["backtest"] is not None and len(elite["periods"]) == 1
+    assert repo.strategies()[0]["strategy_type"] == "fa_strict_trigger_1h"
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()

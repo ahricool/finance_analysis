@@ -35,7 +35,6 @@ const visible = computed(() => sort.sorted.slice((page.value - 1) * 10, page.val
 watch(() => sort.sortKey + sort.direction, () => { page.value = 1; });
 watch(pages, value => { page.value = Math.min(page.value, value); });
 const labels: Record<string, string> = {
-  ema_cross: 'EMA 交叉', perpetual_drive: '24/7 永续驱动 (V8)',
   STRATEGY: 'FA 策略', FA_MANUAL: 'FA 手动', EXTERNAL: 'App / 外部', CONFLICT: '外部冲突',
   OBSERVED: '观察', QUEUED: '待提交', SUBMITTING: '提交中', UNKNOWN: '待核对',
   SUBMITTED: '已委托', PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCELED: '已取消',
@@ -43,6 +42,7 @@ const labels: Record<string, string> = {
   WAITING: '等待信号', NEW: '挂单', TRIGGERED: '已触发', EXPIRED: '已失效', REJECTED: '已拒绝',
   LONG: '多头', SHORT: '空头', BOTH: '双向 / 净头寸', BUY: '买', SELL: '卖',
   SIGNAL: '开仓信号', CLOSE: '平仓', PROTECT: '保护单', CANCEL: '撤单', MANUAL: '手动委托',
+  RECONCILE: '仅核对交易所状态',
 };
 function display(row: Row, column: Column) {
   const value = sortField(row, column.key);

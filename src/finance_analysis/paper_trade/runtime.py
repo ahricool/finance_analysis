@@ -11,7 +11,7 @@ import uuid
 import websockets
 from redis.exceptions import RedisError
 
-from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS
+from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS, decision_period_ms
 from finance_analysis.contracts.service import key, read_json
 from finance_analysis.database.repositories import contracts, paper_trade as repo
 from finance_analysis.integrations.crypto.binance_demo import DemoClient, DemoError, WS
@@ -19,8 +19,8 @@ from finance_analysis.integrations.crypto.account_records import usdt_perpetual_
 
 from .config import DemoConfig
 from .ledger import attributed_trades, ownership, performance
-from .strategies import FA_CORE_TYPES, WINDOW_STRATEGIES, fa_core_multiscale as fa_core, perpetual_drive as drive
-from .strategy import D, STRATEGIES, closed_closes, contract_rule, filters, floor_step, sized_quantity, validate_order
+from .strategies import fa_core_multiscale as fa_core
+from .strategy import D, contract_rule, filters, floor_step, sized_quantity, validate_order
 
 logger = logging.getLogger(__name__)
 STATUS_KEY = "futures:paper:v1:connection"
@@ -40,10 +40,6 @@ RECOVERABLE_PRECLAIM_CLOSE_REASONS = frozenset({
     "DEMO_TRADING_SESSION_UNVERIFIED",
     "UNRESOLVED_ORDER",
 })
-
-
-def _signal_max_age_ms(strategy: dict | None) -> int:
-    return 180_000 if (strategy and strategy.get("strategy_type") in FA_CORE_TYPES) else 90_000
 
 
 def _can_retry_unclaimed_close(existing: dict | None) -> bool:
@@ -76,6 +72,16 @@ def position_for(positions, symbol, side="BOTH"):
 def order_state(row, algo):
     status = row.get("algoStatus" if algo else "status")
     return TERMINAL.get(status, "PARTIALLY_FILLED" if status == "PARTIALLY_FILLED" else "SUBMITTED")
+
+
+async def reconciled_order_state(row, algo):
+    if not row:
+        return "UNKNOWN"
+    state = order_state(row, algo)
+    if algo and state == "FINISHED" and row.get("actualOrderId"):
+        child = await db(repo.get_record, "order", row["symbol"], str(row["actualOrderId"]))
+        return order_state(child, False) if child else "UNKNOWN"
+    return state
 
 
 class PaperRuntime:
@@ -251,14 +257,10 @@ class PaperRuntime:
             and r.get("marginAsset") == "USDT"
             and r.get("contractType") in {"PERPETUAL", "TRADIFI_PERPETUAL"}
         ]
-        demo_coin_symbols = [
-            r["symbol"] for r in self.rules if r["symbol"] in demo_symbols and r.get("underlyingType") == "COIN"
-        ]
         self.basic_view.update(
             configuration=configuration,
             symbol_config=configs,
             demo_symbols=demo_symbols,
-            demo_coin_symbols=demo_coin_symbols,
             shared_symbols=[r["symbol"] for r in shared],
         )
         orders = [repo.normalize_ids(r) for r in await self.client.open_orders() if r["symbol"] in supported]
@@ -332,24 +334,20 @@ class PaperRuntime:
         for intent in await db(repo.intents, True):
             if intent["status"] == "QUEUED":
                 continue
-            if intent["action"] == "CANCEL":
+            if intent["action"] == "CANCEL" or (intent["action"] == "RECONCILE" and "exchange_id" in intent["payload"]):
                 # REST reconciliation is authoritative; never resubmit an uncertain cancellation.
                 target = intent["payload"]["exchange_id"]
                 rows = algos if intent["payload"]["algo"] else orders
                 field = "algoId" if intent["payload"]["algo"] else "orderId"
                 if not any(str(r[field]) == target and r["symbol"] == intent["symbol"] for r in rows):
-                    known = await db(repo.records, "algo" if intent["payload"]["algo"] else "order")
-                    row = next((r for r in known if str(r[field]) == target and r["symbol"] == intent["symbol"]), None)
-                    state = order_state(row, intent["payload"]["algo"]) if row else "UNKNOWN"
+                    row = await db(repo.get_record, "algo" if intent["payload"]["algo"] else "order",
+                                   intent["symbol"], target)
+                    state = await reconciled_order_state(row, intent["payload"]["algo"])
+                    result = {"CANCELED": "CANCELED", "FAILED": "FINISHED", "FILLED": "FINISHED",
+                              "FINISHED": "FINISHED"}.get(state, "UNKNOWN")
                     await db(
-                        repo.transition,
-                        intent["id"],
-                        (
-                            "CANCELED"
-                            if state == "CANCELED"
-                            else "FINISHED" if state in {"FILLED", "FINISHED"} else "UNKNOWN"
-                        ),
-                        None if state in {"CANCELED", "FILLED", "FINISHED"} else "CANCEL_RECONCILIATION_PENDING",
+                        repo.transition, intent["id"], result,
+                        "CANCEL_RECONCILIATION_PENDING" if result == "UNKNOWN" else None,
                     )
                 continue
             is_algo = bool(intent["payload"].get("algo"))
@@ -365,26 +363,13 @@ class PaperRuntime:
                     )
                     or row
                 )
-                state = order_state(row, is_algo)
-                if is_algo and state == "FINISHED" and row.get("actualOrderId"):
-                    child = next(
-                        (
-                            r
-                            for r in await db(repo.records, "order")
-                            if r["symbol"] == intent["symbol"] and str(r["orderId"]) == str(row["actualOrderId"])
-                        ),
-                        None,
-                    )
-                    if child:
-                        state = order_state(child, False)
-                await db(repo.transition, intent["id"], state)
             except DemoError as exc:
                 if exc.code not in {-2013, -2011}:
                     raise
                 # A recent stream record can be newer than the query. Never
                 # retry a possibly accepted write, even if not yet visible.
                 field = "clientAlgoId" if is_algo else "clientOrderId"
-                known = next(
+                row = next(
                     (
                         r
                         for r in await db(repo.records, "algo" if is_algo else "order")
@@ -392,12 +377,8 @@ class PaperRuntime:
                     ),
                     None,
                 )
-                await db(
-                    repo.transition,
-                    intent["id"],
-                    order_state(known, is_algo) if known else "UNKNOWN",
-                    None if known else "RECONCILIATION_PENDING",
-                )
+            state = await reconciled_order_state(row, is_algo)
+            await db(repo.transition, intent["id"], state, "RECONCILIATION_PENDING" if state == "UNKNOWN" else None)
         all_orders, all_algos, trades = [await db(repo.records, k) for k in ("order", "algo", "trade")]
         intents = await db(repo.intents)
         trades = attributed_trades(intents, all_orders, all_algos, trades)
@@ -435,7 +416,6 @@ class PaperRuntime:
             "synced_at": datetime.now(timezone.utc).isoformat(),
             "shared_symbols": [r["symbol"] for r in shared],
             "demo_symbols": demo_symbols,
-            "demo_coin_symbols": demo_coin_symbols,
         }
         await db(repo.save_snapshot, self.view)
         for symbol, generation in event_symbols.items():
@@ -446,6 +426,8 @@ class PaperRuntime:
 
     async def submit(self, intent, trades):
         i, symbol, payload = intent["id"], intent["symbol"], intent["payload"]
+        if intent["action"] == "RECONCILE":
+            return
         if not await self.leader.renew():
             return
         strategy = (
@@ -453,9 +435,8 @@ class PaperRuntime:
             if intent.get("strategy")
             else None
         )
-        max_signal_age = _signal_max_age_ms(strategy)
         if now_ms() - ms(intent["created_at"]) > 120_000 or (
-            intent["bar_time"] and now_ms() - intent["bar_time"] > max_signal_age
+            intent["bar_time"] and now_ms() - intent["bar_time"] > 180_000
         ):
             await db(repo.transition, i, "BLOCKED", "INTENT_EXPIRED", None, "QUEUED")
             return
@@ -517,28 +498,19 @@ class PaperRuntime:
                     "reduceOnly": "true",
                 }
             elif intent["action"] == "SIGNAL":
-                if strategy and strategy["strategy_type"] == drive.TYPE:
-                    if rule.get("underlyingType") != "COIN":
-                        raise ValueError("DRIVE_CRYPTO_ONLY")
-                    if drive.BENCHMARK not in self.view["shared_symbols"]:
-                        raise ValueError("DRIVE_BENCHMARK_REMOVED")
-                    if payload.get("strategy_type") != drive.TYPE or not drive.valid_profile(
-                        payload.get("exit_profile"), strategy["stop_pct"]
-                    ):
-                        raise ValueError("DRIVE_ENTRY_PROFILE_MISSING")
-                elif strategy and strategy["strategy_type"] in FA_CORE_TYPES:
-                    if payload.get("strategy_type") != strategy["strategy_type"] or not fa_core.valid_profile(
-                        payload.get("exit_profile"), strategy["stop_pct"]
-                    ):
-                        raise ValueError("FA_CORE_PROFILE_MISSING")
                 if (
                     not strategy
+                    or strategy.get("strategy_type") not in fa_core.FA_CORE_TYPES
                     or not strategy["enabled"]
                     or conflict
                     or actual
                     or symbol not in self.view["shared_symbols"]
                 ):
                     raise ValueError("STRATEGY_PAUSED_OR_POSITION_CONFLICT")
+                if payload.get("strategy_type") != strategy["strategy_type"] or not fa_core.valid_profile(
+                    payload.get("exit_profile"), strategy["stop_pct"]
+                ):
+                    raise ValueError("FA_CORE_PROFILE_MISSING")
                 if any(r["symbol"] == symbol for r in self.view["open_orders"] + self.view["open_algos"]):
                     raise ValueError("OPEN_ORDER_CONFLICT")
                 c = next((r for r in self.view["symbol_config"] if r["symbol"] == symbol), {})
@@ -633,7 +605,7 @@ class PaperRuntime:
                 recent = position_for(latest_positions, symbol)
                 if not recent or D(recent["positionAmt"]) != actual or D(recent["entryPrice"]) != D(pos["entryPrice"]):
                     raise ValueError("POSITION_CHANGED_CONFIRM_AGAIN")
-            if intent["bar_time"] and now_ms() - intent["bar_time"] > max_signal_age:
+            if intent["bar_time"] and now_ms() - intent["bar_time"] > 180_000:
                 raise ValueError("SIGNAL_EXPIRED")
             if not await self.leader.renew():
                 return
@@ -672,50 +644,6 @@ class PaperRuntime:
                 await self.evaluate_strategy(strategy, trades, income)
             except (ValueError, KeyError, ArithmeticError):
                 await db(repo.status, strategy["symbol"], "INVALID_STRATEGY_DATA")
-
-    async def drive_position(self, symbol, position, actual, trades, active):
-        """Advance the frozen V8 exit ladder on exchange marks, even when paused."""
-        entries = [t for t in trades if t["symbol"] == symbol and t["strategy"] == symbol
-                   and t.get("intent_action") == "SIGNAL"]
-        if not entries:
-            await db(repo.status, symbol, "DRIVE_ENTRY_PROFILE_MISSING")
-            return {}, False
-        entry = max(entries, key=lambda t: (t["time"], int(t["id"])))
-        intent = await db(repo.get_intent, entry["intent_id"])
-        profile = (intent or {}).get("payload", {}).get("exit_profile")
-        if not profile:
-            await db(repo.status, symbol, "DRIVE_ENTRY_PROFILE_MISSING")
-            return {}, False
-        payload = intent["payload"]
-        try:
-            stage, triggered = drive.ratchet(
-                profile, payload.get("ratchet_stage", 0), position["entryPrice"], position["markPrice"], actual
-            )
-        except (KeyError, ValueError, ArithmeticError):
-            await db(repo.status, symbol, "DRIVE_MARK_UNAVAILABLE")
-            stage, triggered = payload.get("ratchet_stage", 0), payload.get("ratchet_triggered", False)
-        stage, triggered = await db(repo.drive_ratchet, intent["id"], stage, triggered)
-        if triggered:
-            if not any(i["action"] == "CLOSE" for i in active):
-                close_id = uuid.uuid5(
-                    uuid.NAMESPACE_URL, f"paper-drive-exit:{intent['id']}:{actual.normalize()}"
-                ).hex
-                existing = await db(repo.get_intent, close_id)
-                # A queued close may expire before being sent, e.g. during downtime.
-                # Only an explicitly unclaimed terminal intent can be replaced.
-                while (existing and existing["status"] == "BLOCKED"
-                       and existing["reason"] in {"INTENT_EXPIRED", "POSITION_CHANGED_CONFIRM_AGAIN"}
-                       and not existing["payload"].get("exchange_request")):
-                    close_id = uuid.uuid5(uuid.NAMESPACE_URL, f"paper-drive-retry:{close_id}").hex
-                    existing = await db(repo.get_intent, close_id)
-                queued = existing or await db(
-                    repo.queue, close_id, symbol, "CLOSE",
-                    {"exit_reason": "DRIVE_RATCHET" if stage else "DRIVE_INITIAL_STOP",
-                     "entry_intent": intent["id"]}, symbol,
-                )
-                await db(repo.status, symbol, "DRIVE_EXIT_" + queued["status"])
-            return {"initial_stop": profile["initial_stop"]}, True
-        return {"initial_stop": profile["initial_stop"]}, False
 
     async def fa_core_position(self, symbol, position, actual, trades, active):
         """Advance the frozen 2-tier 24h-ATR ratchet on exchange marks & post-fill closed minutes."""
@@ -764,7 +692,7 @@ class PaperRuntime:
             triggered = payload.get("ratchet_triggered", False)
             r_rsn = payload.get("ratchet_reason") or "FA_CORE_RATCHET"
         stage, triggered, saved_reason = await db(
-            repo.drive_ratchet, intent["id"], stage, triggered, profile, r_rsn,
+            repo.save_ratchet, intent["id"], stage, triggered, profile, r_rsn,
         )
         if triggered:
             if not any(i["action"] == "CLOSE" for i in active):
@@ -789,6 +717,9 @@ class PaperRuntime:
 
     async def evaluate_strategy(self, strategy, trades, income):
         symbol = strategy["symbol"]
+        if strategy.get("strategy_type") not in fa_core.FA_CORE_TYPES:
+            await db(repo.status, symbol, "UNKNOWN_STRATEGY")
+            return
         actual, managed, conflict = ownership(symbol, self.view["positions"], trades)
         active = [i for i in await db(repo.intents, True) if i["symbol"] == symbol]
         if conflict:
@@ -810,14 +741,8 @@ class PaperRuntime:
                     )
                     break
         if managed:
-            protection_payload = {}
-            drive_exit = False
-            if strategy["strategy_type"] == drive.TYPE:
-                position = position_for(self.view["positions"], symbol)
-                protection_payload, drive_exit = await self.drive_position(symbol, position, actual, trades, active)
-            elif strategy["strategy_type"] in FA_CORE_TYPES:
-                position = position_for(self.view["positions"], symbol)
-                protection_payload, drive_exit = await self.fa_core_position(symbol, position, actual, trades, active)
+            position = position_for(self.view["positions"], symbol)
+            protection_payload, exiting = await self.fa_core_position(symbol, position, actual, trades, active)
             # Keep the already-created exchange protection alive while paused.
             protection = [i for i in active if i["action"] == "PROTECT"]
             entries = [t for t in trades if t["symbol"] == symbol and t["strategy"] == symbol]
@@ -846,11 +771,10 @@ class PaperRuntime:
                             symbol,
                         )
                     await db(repo.status, symbol, "PROTECTION_RESIZE_PENDING")
-            if drive_exit:
+            if exiting:
                 return
-            unrealized = D(position_for(self.view["positions"], symbol)["unRealizedProfit"])
+            unrealized = D(position["unRealizedProfit"])
             realized = D(performance(symbol, trades, income, strategy["strategy_type"])["net"] or 0)
-            position = position_for(self.view["positions"], symbol)
             stop_loss = abs(actual) * D(position["entryPrice"]) * D(strategy["stop_pct"]) / 100
             if min(unrealized, realized + unrealized) <= -D(strategy["max_loss"]) or unrealized <= -stop_loss:
                 if not any(i["action"] == "CLOSE" for i in active):
@@ -862,50 +786,16 @@ class PaperRuntime:
             await db(repo.status, symbol, "SIGNAL_SOURCE_REMOVED")
             return
         stamp = now_ms()
-        if strategy["strategy_type"] in FA_CORE_TYPES:
-            from finance_analysis.crypto_strategy.observe import load_fa_peer_inputs
+        from finance_analysis.crypto_strategy.observe import load_fa_peer_inputs
 
-            period_ms = int(strategy.get("eval_minutes", 240)) * 60_000
-            if stamp // period_ms * period_ms <= strategy["cursor"]:
-                return
-            if not 15_000 <= stamp % period_ms <= 180_000:
-                return
-            peers = await load_fa_peer_inputs(self.redis, self.view.get("shared_symbols") or [symbol], stamp)
-            cur_side = 1 if (managed and actual > 0) else (-1 if (managed and actual < 0) else 0)
-            signal = fa_core.evaluate_single_contract(symbol, peers, stamp, strategy, current_side=cur_side)
-        else:
-            bars = await read_json(self.redis, key(symbol, "minute"), [])
-            if strategy["strategy_type"] == drive.TYPE:
-                if drive.BENCHMARK not in self.view["shared_symbols"]:
-                    await db(repo.status, symbol, "DRIVE_BENCHMARK_REMOVED")
-                    return
-                try:
-                    rule = contract_rule(self.rules, symbol)
-                except ValueError as exc:
-                    await db(repo.status, symbol, str(exc))
-                    return
-                if rule.get("underlyingType") != "COIN":
-                    await db(repo.status, symbol, "DRIVE_CRYPTO_ONLY")
-                    return
-                # Same durable closed-5m cursor as EMA; avoid daily reads between decisions.
-                if stamp // drive.PERIOD * drive.PERIOD <= strategy["cursor"]:
-                    return
-                if not 15_000 <= stamp % drive.PERIOD <= 90_000:
-                    return
-                benchmark = bars if symbol == drive.BENCHMARK else await read_json(
-                    self.redis, key(drive.BENCHMARK, "minute"), []
-                )
-                daily = await db(contracts.daily, symbol, 17)
-                signal = WINDOW_STRATEGIES[strategy["strategy_type"]](bars, benchmark, daily, stamp, strategy)
-            else:
-                closed = closed_closes(bars, stamp, strategy["slow"] * 3 + 1)
-                signal = None
-                if closed:
-                    bar, closes = closed
-                    direction, evidence = STRATEGIES[strategy["strategy_type"]](closes, strategy)
-                    signal = bar, direction, {
-                        **evidence, "production_close": str(closes[-1]), "strategy_type": strategy["strategy_type"],
-                    }
+        period_ms = decision_period_ms(strategy)
+        if stamp // period_ms * period_ms <= strategy["cursor"]:
+            return
+        if not 15_000 <= stamp % period_ms <= 180_000:
+            return
+        peers = await load_fa_peer_inputs(self.redis, self.view.get("shared_symbols") or [symbol], stamp)
+        cur_side = 1 if (managed and actual > 0) else (-1 if (managed and actual < 0) else 0)
+        signal = fa_core.evaluate_single_contract(symbol, peers, stamp, strategy, current_side=cur_side)
         if not signal:
             if strategy["enabled"] and not managed and not conflict and not active:
                 await db(repo.status, symbol, "WAITING_FRESH_CLOSED_BARS")
@@ -917,9 +807,7 @@ class PaperRuntime:
         reason = "EXTERNAL_POSITION_CONFLICT" if conflict else None
         action = "SIGNAL"
         if managed:
-            if strategy["strategy_type"] != drive.TYPE and (
-                (actual > 0 and direction == "SHORT") or (actual < 0 and direction == "LONG")
-            ):
+            if (actual > 0 and direction == "SHORT") or (actual < 0 and direction == "LONG"):
                 action = "CLOSE"
             else:
                 reason = "POSITION_ALREADY_OPEN"
@@ -965,7 +853,7 @@ class PaperRuntime:
                     if not await self.connection("CONNECTED"):
                         raise RedisError("Demo connection cache unavailable")
                     if not warm:
-                        await db(repo.skip_previous_bars, now_ms() // 300_000 * 300_000)
+                        await db(repo.skip_previous_bars, now_ms())
                         warm = True
                     await self.evaluate(trades, income)
                     # One side effect per reconciliation. Prevent two commands
