@@ -62,13 +62,19 @@ def opens_position(action, payload):
     return action == "SIGNAL" or (action == "MANUAL" and payload.get("reduce_only") is not True)
 
 
+def _strategy_period_ms(cfg: dict | None) -> int:
+    return max(300_000, int((cfg or {}).get("eval_minutes", 5)) * 60_000)
+
+
 def set_trade_control(enabled):
     with session_scope() as s:
         row = locked_trade_control(s)
         if row.enabled != enabled:
             row.enabled, row.updated_at = enabled, utc_now()
+            now_ms_val = int(time.time() * 1000)
             for strategy in s.scalars(select(PaperStrategy).with_for_update()):
-                strategy.cursor = max(strategy.cursor, int(time.time() * 1000) // 300_000 * 300_000)
+                p_ms = _strategy_period_ms(strategy.config)
+                strategy.cursor = max(strategy.cursor, now_ms_val // p_ms * p_ms)
             if not enabled:
                 for intent in s.scalars(select(PaperIntent).where(PaperIntent.status == "QUEUED").with_for_update()):
                     if opens_position(intent.action, intent.payload):
@@ -125,7 +131,8 @@ def save_strategy(symbol, config):
             s.add(row)
         else:
             row.config = config
-            row.cursor = max(row.cursor, int(time.time() * 1000) // 300_000 * 300_000)
+            p_ms = _strategy_period_ms(config)
+            row.cursor = max(row.cursor, int(time.time() * 1000) // p_ms * p_ms)
             row.updated_at = utc_now()
         s.flush()
         return strategy_dict(row)
@@ -137,7 +144,8 @@ def control(symbol, enabled):
         if row is None:
             raise ValueError("STRATEGY_NOT_FOUND")
         row.enabled = enabled
-        row.cursor = max(row.cursor, int(time.time() * 1000) // 300_000 * 300_000)
+        p_ms = _strategy_period_ms(row.config)
+        row.cursor = max(row.cursor, int(time.time() * 1000) // p_ms * p_ms)
         row.status = "WAITING" if enabled else "PAUSED"
         if not enabled:
             for intent in s.scalars(
@@ -236,7 +244,7 @@ def get_intent(intent_id):
         return intent_dict(row) if row else None
 
 
-def drive_ratchet(intent_id, stage, triggered):
+def drive_ratchet(intent_id, stage, triggered, profile=None):
     """Persist monotonic protection state on the claimed entry, not market cache."""
     with session_scope() as s:
         row = s.get(PaperIntent, intent_id, with_for_update=True)
@@ -244,8 +252,18 @@ def drive_ratchet(intent_id, stage, triggered):
             raise ValueError("DRIVE_ENTRY_PROFILE_MISSING")
         stage = max(stage, row.payload.get("ratchet_stage", 0))
         triggered = triggered or row.payload.get("ratchet_triggered", False)
-        if stage != row.payload.get("ratchet_stage", 0) or triggered != row.payload.get("ratchet_triggered", False):
-            row.payload = {**row.payload, "ratchet_stage": stage, "ratchet_triggered": triggered}
+        next_profile = profile if isinstance(profile, dict) else row.payload["exit_profile"]
+        if (
+            stage != row.payload.get("ratchet_stage", 0)
+            or triggered != row.payload.get("ratchet_triggered", False)
+            or next_profile != row.payload.get("exit_profile")
+        ):
+            row.payload = {
+                **row.payload,
+                "exit_profile": next_profile,
+                "ratchet_stage": stage,
+                "ratchet_triggered": triggered,
+            }
         return stage, triggered
 
 
