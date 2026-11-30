@@ -8,7 +8,7 @@ import time
 
 from sqlalchemy import select
 
-from finance_analysis.contracts.service import key, read_json
+from finance_analysis.contracts.service import key, read_strategy_minutes
 from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
     INTERVAL_SECONDS,
@@ -17,6 +17,7 @@ from finance_analysis.crypto_strategy.catalog import (
     decision_period_ms,
 )
 from finance_analysis.database import DatabaseManager
+from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.database.repositories import contracts
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core, perpetual_drive as drive
@@ -26,9 +27,19 @@ logger = logging.getLogger(__name__)
 INITIAL_EQUITY = D(1000)
 MAX_QUOTE_AGE = 15_000
 PORTFOLIO_WINDOW_MS = 180_000
+MIN_TRADE_NOTIONAL = D(15)
+PROTECTIVE_REASONS = frozenset({
+    "STOP_LOSS",
+    "INITIAL_STOP",
+    "RATCHET_LOCK",
+    "RATCHET_TRAIL",
+    "MAX_LOSS",
+    "DRIVE_STOP",
+})
 
 _UNIVERSE_CACHE: tuple[float, list[str]] = (0.0, [])
 _DAILY_CACHE: dict[str, tuple[int, list[dict]]] = {}
+_QUOTE_WATERMARKS: dict[tuple[int, str, int], dict[str, int]] = {}
 
 
 @dataclass(frozen=True)
@@ -41,7 +52,17 @@ class MarketTick:
 
 def confirmed(rows, now):
     end = now // MINUTE * MINUTE
-    return [row for row in rows if row.get("closed") is True and row["timestamp"] < end]
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("closed") is not True:
+            continue
+        try:
+            ts = int(row["timestamp"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ts < end:
+            out.append(row)
+    return out
 
 
 def is_portfolio(strategy: str) -> bool:
@@ -121,12 +142,20 @@ def advance(session, strategy, bars, benchmark, quote, now):
             trade.closed, trade.exit, trade.reason, trade.profit = now, price, reason, floating
             account.realized += floating
     elif direction and account.realized > -D(settings["max_loss"]):
+        if not _contract_tradable_in_db(session, settings["symbol"]):
+            return
         quantity = D(settings["notional"]) / price
         session.add(SimulationTrade(strategy=strategy, symbol=settings["symbol"], opened=now, entry=price,
                                     quantity=quantity if direction == "LONG" else -quantity,
                                     profile=evidence.get("exit_profile"), stage=0))
     if account.realized <= -D(settings["max_loss"]):
         account.status = "MAX_LOSS"
+
+
+def _contract_tradable_in_db(session, symbol: str) -> bool:
+    """Verify shared contract row still exists under shared lock so concurrent delete cannot freeze new trades."""
+    stmt = select(FuturesContract.symbol).where(FuturesContract.symbol == symbol).with_for_update(read=True)
+    return session.scalar(stmt) is not None
 
 
 def _trade_mark_price(trade: SimulationTrade, fallback_price: Decimal | None) -> Decimal:
@@ -138,9 +167,90 @@ def _trade_mark_price(trade: SimulationTrade, fallback_price: Decimal | None) ->
     return D(trade.entry)
 
 
+def _symbol_quote_watermarks(
+    session,
+    strategy: str,
+    account: SimulationAccount,
+    open_trades: list[SimulationTrade],
+    *,
+    is_new_account: bool,
+) -> dict[str, int]:
+    scope_key = (id(session.get_bind()), strategy, int(account.started))
+    if is_new_account:
+        _QUOTE_WATERMARKS.pop(scope_key, None)
+    mem = _QUOTE_WATERMARKS.setdefault(scope_key, {})
+    watermarks = dict(mem)
+    for t in open_trades:
+        if isinstance(t.profile, dict):
+            mt = int(t.profile.get("mark_time", 0) or 0)
+            if mt > watermarks.get(t.symbol, 0):
+                watermarks[t.symbol] = mt
+    recent_closed = session.scalars(
+        select(SimulationTrade)
+        .where(SimulationTrade.strategy == strategy, SimulationTrade.closed.is_not(None))
+        .order_by(SimulationTrade.id.desc())
+        .limit(200)
+    )
+    for t in recent_closed:
+        if isinstance(t.profile, dict):
+            ts = max(
+                int(t.profile.get("mark_time", 0) or 0),
+                int(t.profile.get("exit_quote_time", 0) or 0),
+            )
+            if ts > watermarks.get(t.symbol, 0):
+                watermarks[t.symbol] = ts
+    return watermarks
+
+
+def _record_quote_watermarks(session, strategy: str, account: SimulationAccount, valid_quotes: dict[str, dict]) -> None:
+    scope_key = (id(session.get_bind()), strategy, int(account.started))
+    mem = _QUOTE_WATERMARKS.setdefault(scope_key, {})
+    for sym, q in valid_quotes.items():
+        q_ts = int(q["timestamp"])
+        if q_ts > mem.get(sym, 0):
+            mem[sym] = q_ts
+
+
+def _has_pending_max_loss(open_trades: list[SimulationTrade]) -> bool:
+    return any(
+        isinstance(t.profile, dict) and t.profile.get("pending_exit_reason") == "MAX_LOSS"
+        for t in open_trades
+    )
+
+
+def _liquidate_for_max_loss(
+    account: SimulationAccount,
+    open_trades: list[SimulationTrade],
+    valid_quotes: dict[str, dict],
+    now: int,
+    end: int,
+) -> None:
+    """Close every leg with a valid quote and persist pending liquidation intent on remaining legs."""
+    for t in open_trades:
+        if t.closed is not None:
+            continue
+        prof = dict(t.profile or {})
+        q = valid_quotes.get(t.symbol)
+        if q is not None:
+            m_px = D(q["price"])
+            q_ts = int(q["timestamp"])
+            fl = t.quantity * (m_px - t.entry)
+            prof.pop("pending_exit_reason", None)
+            prof.update({"mark_price": str(m_px), "mark_time": q_ts, "exit_quote_time": q_ts})
+            t.profile = prof
+            t.closed, t.exit, t.reason, t.profit = now, m_px, "MAX_LOSS", fl
+            account.realized += fl
+        else:
+            prof["pending_exit_reason"] = "MAX_LOSS"
+            t.profile = prof
+    account.decision = end
+    account.status = "MAX_LOSS"
+
+
 def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: int):
     """Advance a multi-contract FA-core portfolio preset on 5s marks and `eval_minutes` boundaries."""
     account = session.get(SimulationAccount, strategy, with_for_update=True)
+    is_new_account = account is None
     if account is None:
         account = SimulationAccount(strategy=strategy, started=now, evaluated=0, realized=D(0), status="WAITING")
         session.add(account)
@@ -151,8 +261,34 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     settings = config(strategy)
     period_ms = decision_period_ms(settings)
     end = now // period_ms * period_ms
+    max_loss = D(settings["max_loss"])
 
-    fresh_quotes: dict[str, dict] = {}
+    open_trades = list(session.scalars(
+        select(SimulationTrade)
+        .where(SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None))
+        .order_by(SimulationTrade.id)
+    ))
+
+    # Advance post-fill closed 1m peaks even if a tick has missing quotes so peaks are never skipped
+    for t in open_trades:
+        prof = dict(t.profile or {})
+        if not fa_core.valid_profile(prof):
+            continue
+        bars_sym = snapshots.get(t.symbol, {}).get("bars") or []
+        prof, t.stage = fa_core.advance_peaks_from_bars(
+            prof, t.stage, t.entry, bars_sym, t.quantity, entry_time=int(t.opened), now=now,
+        )
+        ext = fa_core.trailing_meso_extension(bars_sym, (now // MINUTE) * MINUTE)
+        if ext is not None:
+            prof["meso_ext"] = f"{ext:.3f}"
+        else:
+            prof.pop("meso_ext", None)
+        t.profile = prof
+
+    watermarks = _symbol_quote_watermarks(
+        session, strategy, account, open_trades, is_new_account=is_new_account,
+    )
+    valid_quotes: dict[str, dict] = {}
     for sym, snap in snapshots.items():
         q = snap.get("quote")
         if not isinstance(q, dict):
@@ -162,118 +298,113 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             q_px = D(q["price"])
         except (KeyError, TypeError, ValueError, ArithmeticError):
             continue
-        if 0 <= now - q_ts <= MAX_QUOTE_AGE and q_px > 0:
-            fresh_quotes[sym] = q
+        if 0 <= now - q_ts <= MAX_QUOTE_AGE and q_px > 0 and q_ts >= watermarks.get(sym, 0):
+            valid_quotes[sym] = q
 
-    open_trades = list(session.scalars(
-        select(SimulationTrade)
-        .where(SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None))
-        .order_by(SimulationTrade.id)
-    ))
+    in_max_loss = (
+        account.status == "MAX_LOSS"
+        or account.realized <= -max_loss
+        or _has_pending_max_loss(open_trades)
+    )
 
-    if not fresh_quotes:
-        account.status = "WAITING_QUOTE"
+    if not valid_quotes:
+        account.status = "MAX_LOSS" if in_max_loss else "WAITING_QUOTE"
+        session.flush()
         return
 
-    latest_q_ts = max(int(q["timestamp"]) for q in fresh_quotes.values())
-    if account.quote_time and latest_q_ts < account.quote_time and not any(
-        t.symbol in fresh_quotes and int(fresh_quotes[t.symbol]["timestamp"]) >= int((t.profile or {}).get("mark_time", 0))
-        for t in open_trades
-    ):
-        account.status = "WAITING_QUOTE"
-        return
-
-    anchor_q = fresh_quotes.get(SYMBOL) or next(iter(fresh_quotes.values()))
-    account.price = D(anchor_q["price"])
+    latest_q_ts = max(int(q["timestamp"]) for q in valid_quotes.values())
+    _record_quote_watermarks(session, strategy, account, valid_quotes)
+    if SYMBOL in valid_quotes:
+        account.price = D(valid_quotes[SYMBOL]["price"])
+    elif account.price is None:
+        anchor_q = next(iter(valid_quotes.values()))
+        account.price = D(anchor_q["price"])
     account.quote_time = max(account.quote_time or 0, latest_q_ts)
 
-    # 1. Update marks & close-confirmed peaks on every open position
+    # 1. Update marks on open positions using only validated monotonic quotes
     total_floating = D(0)
     for t in open_trades:
         prof = dict(t.profile or {})
-        q = fresh_quotes.get(t.symbol)
-        if q and int(q["timestamp"]) >= int(prof.get("mark_time", 0) or 0):
+        q = valid_quotes.get(t.symbol)
+        if q is not None:
             m_px = D(q["price"])
             prof["mark_price"] = str(m_px)
             prof["mark_time"] = int(q["timestamp"])
-            bars_sym = snapshots.get(t.symbol, {}).get("bars") or []
-            if bars_sym and fa_core.valid_profile(prof):
-                last_b = bars_sym[-1]
-                prof, t.stage = fa_core.advance_peak(
-                    prof, t.stage, t.entry, last_b["close"], int(last_b["timestamp"]), t.quantity,
-                )
-                ext = fa_core.trailing_meso_extension(bars_sym, int(last_b["timestamp"]) + MINUTE)
-                if ext is not None:
-                    prof["meso_ext"] = f"{ext:.3f}"
             t.profile = prof
         else:
             m_px = _trade_mark_price(t, None)
         total_floating += t.quantity * (m_px - t.entry)
 
     # 2. Portfolio max-loss circuit breaker & 5s 2-tier 24h-ATR ratchet check
-    max_loss = D(settings["max_loss"])
-    in_max_loss = account.status == "MAX_LOSS" or account.realized <= -max_loss
-    if open_trades and (in_max_loss or min(total_floating, account.realized + total_floating) <= -max_loss):
-        for t in open_trades:
-            q = fresh_quotes.get(t.symbol)
-            if not q:
-                continue
-            m_px = D(q["price"])
-            fl = t.quantity * (m_px - t.entry)
-            t.closed, t.exit, t.reason, t.profit = now, m_px, "MAX_LOSS", fl
-            account.realized += fl
-        account.decision = end
-        account.status = "MAX_LOSS"
+    if in_max_loss or (open_trades and min(total_floating, account.realized + total_floating) <= -max_loss):
+        _liquidate_for_max_loss(account, open_trades, valid_quotes, now, end)
+        session.flush()
         return
 
+    closed_protective_now: set[str] = set()
     for t in open_trades:
-        q = fresh_quotes.get(t.symbol)
-        if not q:
+        q = valid_quotes.get(t.symbol)
+        if q is None:
             continue
         m_px = D(q["price"])
+        q_ts = int(q["timestamp"])
         fl = t.quantity * (m_px - t.entry)
-        prof = t.profile if isinstance(t.profile, dict) else {}
+        prof = dict(t.profile or {})
+        r_triggered = False
+        r_rsn = None
+        if fa_core.valid_profile(prof):
+            climax = float(prof.get("meso_ext", 0.0) or 0.0) >= 3.2
+            t.stage, r_triggered, r_rsn, prof = fa_core.ratchet_check(
+                prof, t.stage, t.entry, m_px, t.quantity, climax=climax,
+            )
+            t.profile = prof
         reason = None
         if fl <= -abs(t.quantity) * t.entry * D(settings["stop_pct"]) / D(100):
             reason = "STOP_LOSS"
-        elif fa_core.valid_profile(prof):
-            climax = float(prof.get("meso_ext", 0.0) or 0.0) >= 3.2
-            t.stage, triggered, r_rsn = fa_core.ratchet_check(
-                prof, t.stage, t.entry, m_px, t.quantity, climax=climax,
-            )
-            if triggered:
-                reason = r_rsn
+        elif r_triggered:
+            reason = r_rsn
         if reason:
+            prof.update({"mark_price": str(m_px), "mark_time": q_ts, "exit_quote_time": q_ts})
+            t.profile = prof
             t.closed, t.exit, t.reason, t.profit = now, m_px, reason, fl
             account.realized += fl
+            closed_protective_now.add(t.symbol)
 
-    if account.realized <= -max_loss:
-        account.status = "MAX_LOSS"
+    # Explicit flush so autoflush=False production sessions persist stops before window queries
+    session.flush()
+
+    surviving = [t for t in open_trades if t.closed is None]
+    rem_floating = sum((t.quantity * (_trade_mark_price(t, None) - t.entry) for t in surviving), D(0))
+    if account.realized <= -max_loss or (
+        surviving and min(rem_floating, account.realized + rem_floating) <= -max_loss
+    ):
+        _liquidate_for_max_loss(account, surviving, valid_quotes, now, end)
+        session.flush()
         return
 
     account.status = "RUNNING"
 
-    # 3. Slow `eval_minutes` boundary portfolio evaluation & slot rotation
+    # 3. Slow `eval_minutes` boundary portfolio evaluation & weight rebalance
     if not (15_000 <= now - end <= PORTFOLIO_WINDOW_MS) or account.decision == end:
         return
 
-    stopped_this_window = set(session.scalars(
+    stopped_this_window = closed_protective_now | set(session.scalars(
         select(SimulationTrade.symbol).where(
             SimulationTrade.strategy == strategy,
             SimulationTrade.closed.is_not(None),
             SimulationTrade.closed >= end,
+            SimulationTrade.reason.in_(PROTECTIVE_REASONS),
         )
     ))
 
     feats = []
     for sym, snap in snapshots.items():
-        if sym not in fresh_quotes:
-            continue
         f = fa_core.contract_features(
             sym,
             snap.get("bars") or [],
             snap.get("daily") or [],
             end,
+            now=now,
             buy_share=snap.get("buy_share"),
             funding_rate=snap.get("funding_rate"),
             spread_bps=snap.get("spread_bps"),
@@ -286,84 +417,269 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         return
 
     scored = fa_core.score_universe(feats, settings)
-    surviving = [t for t in open_trades if t.closed is None]
-    incumbents = {t.symbol: (1 if t.quantity > 0 else -1) for t in surviving}
-    targets = fa_core.select_portfolio(scored, incumbents, settings)
 
-    # Close positions whose slow trend decayed (`hold_score < hold_th`) or reversed
+    # Distinguish unscoreable/unquoted open trades (frozen, never false TREND_EXIT) from scoreable ones
+    frozen_trades: list[SimulationTrade] = []
+    rebalanceable: dict[str, SimulationTrade] = {}
     for t in surviving:
-        tgt_w = targets.get(t.symbol, 0.0)
-        if tgt_w == 0.0 or (t.quantity > 0) != (tgt_w > 0):
-            q = fresh_quotes.get(t.symbol)
-            if not q:
-                continue
-            m_px = D(q["price"])
-            fl = t.quantity * (m_px - t.entry)
-            rsn = "OPPOSITE_SIGNAL" if tgt_w != 0.0 else "TREND_EXIT"
-            t.closed, t.exit, t.reason, t.profit = now, m_px, rsn, fl
-            account.realized += fl
+        if t.symbol not in scored or t.symbol not in valid_quotes or t.symbol in rebalanceable:
+            frozen_trades.append(t)
+        else:
+            rebalanceable[t.symbol] = t
 
-    surviving = [t for t in surviving if t.closed is None]
-    held_syms = {t.symbol for t in surviving}
-    rem_slots = max(0, int(settings.get("top_k", 3)) - len(surviving))
-    cl_used: dict[int, int] = {}
-    pg_used: set[int] = set()
-    for t in surviving:
+    frozen_syms = {t.symbol for t in frozen_trades}
+    frozen_clusters: dict[int, int] = {}
+    frozen_pgs: set[int] = set()
+    for t in frozen_trades:
         cid = fa_core.CLUSTER_MAP.get(t.symbol, 6)
-        cl_used[cid] = cl_used.get(cid, 0) + 1
+        frozen_clusters[cid] = frozen_clusters.get(cid, 0) + 1
         pg = fa_core.PAIR_GROUP_MAP.get(t.symbol, 0)
         if pg > 0:
-            pg_used.add(pg)
+            frozen_pgs.add(pg)
 
-    rem_floating = sum(
-        (t.quantity * (_trade_mark_price(t, None) - t.entry) for t in surviving), D(0),
+    top_k = int(settings.get("top_k", 3))
+    max_picks = max(0, top_k - len(frozen_trades))
+    incumbents = {sym: (1 if t.quantity > 0 else -1) for sym, t in rebalanceable.items()}
+    unexecutable_new = {
+        sym for sym in scored
+        if sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window)
+    }
+    targets = fa_core.select_portfolio(
+        scored,
+        incumbents,
+        settings,
+        max_picks=max_picks,
+        initial_clusters=frozen_clusters,
+        initial_pair_groups=frozen_pgs,
+        blocked_symbols=frozen_syms | unexecutable_new,
     )
-    equity = INITIAL_EQUITY + account.realized + rem_floating
-    used_gross = sum((abs(t.quantity) * _trade_mark_price(t, None) for t in surviving), D(0))
 
-    if equity > D(50) and account.realized > -max_loss and rem_slots > 0:
-        max_gross = D(str(settings["max_gross_leverage"]))
-        cluster_cap = int(settings.get("cluster_cap", 2))
-        rem_budget = max(D(0), max_gross * equity - used_gross)
-        new_reqs = []
+    # 3a. Close scoreable incumbents that genuinely lost signal (`tgt_w == 0`) or flipped sign
+    for sym, t in list(rebalanceable.items()):
+        tgt_w = targets.get(sym, 0.0)
+        if tgt_w == 0.0 or (t.quantity > 0) != (tgt_w > 0):
+            q = valid_quotes[sym]
+            m_px = D(q["price"])
+            q_ts = int(q["timestamp"])
+            fl = t.quantity * (m_px - t.entry)
+            rsn = "OPPOSITE_SIGNAL" if (tgt_w != 0.0 and sym not in stopped_this_window) else "TREND_EXIT"
+            prof = {
+                **dict(t.profile or {}),
+                "mark_price": str(m_px),
+                "mark_time": q_ts,
+                "exit_quote_time": q_ts,
+            }
+            t.profile = prof
+            t.closed, t.exit, t.reason, t.profit = now, m_px, rsn, fl
+            account.realized += fl
+            rebalanceable.pop(sym, None)
+
+    active_open = frozen_trades + list(rebalanceable.values())
+    cur_floating = sum((t.quantity * (_trade_mark_price(t, None) - t.entry) for t in active_open), D(0))
+    equity = INITIAL_EQUITY + account.realized + cur_floating
+
+    if account.realized <= -max_loss or (
+        active_open and min(cur_floating, account.realized + cur_floating) <= -max_loss
+    ):
+        _liquidate_for_max_loss(account, active_open, valid_quotes, now, end)
+        session.flush()
+        return
+
+    max_gross = D(str(settings["max_gross_leverage"]))
+    max_slot = D(str(settings.get("max_slot_leverage", "0.45")))
+    tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
+    frozen_gross = sum((abs(t.quantity) * _trade_mark_price(t, None) for t in frozen_trades), D(0))
+
+    desired_notional: dict[str, Decimal] = {}
+    slot_caps: dict[str, Decimal] = {}
+    if equity > D(0):
         for sym, w in targets.items():
-            if len(new_reqs) >= rem_slots:
+            if sym not in valid_quotes:
+                continue
+            if sym not in rebalanceable and sym in stopped_this_window:
+                continue
+            wm = D(str(fa_core.WRAPPER_MULT.get(sym, 1.0))) if tiered else D(1)
+            s_cap = max_slot / wm
+            slot_caps[sym] = s_cap
+            desired_notional[sym] = min(D(str(f"{abs(w):.8f}")), s_cap) * equity
+
+    avail_gross = max(D(0), max_gross * equity - frozen_gross)
+    total_desired = sum(desired_notional.values(), D(0))
+    gross_scale = min(D(1), avail_gross / total_desired) if total_desired > D(0) else D(0)
+    final_notional = {sym: nav * gross_scale for sym, nav in desired_notional.items()}
+
+    # 3b. Execute TRIMs on same-direction incumbents first (releasing gross exposure & realizing slice PnL)
+    for sym, t in list(rebalanceable.items()):
+        if sym not in final_notional:
+            continue
+        q = valid_quotes[sym]
+        px = D(q["price"])
+        q_ts = int(q["timestamp"])
+        cur_notional = abs(t.quantity) * px
+        tgt_notional = final_notional[sym]
+        if tgt_notional >= cur_notional:
+            continue
+        if tgt_notional < MIN_TRADE_NOTIONAL:
+            fl = t.quantity * (px - t.entry)
+            t.profile = {
+                **dict(t.profile or {}),
+                "mark_price": str(px),
+                "mark_time": q_ts,
+                "exit_quote_time": q_ts,
+            }
+            t.closed, t.exit, t.reason, t.profit = now, px, "REBALANCE_TRIM", fl
+            account.realized += fl
+            rebalanceable.pop(sym, None)
+            continue
+        diff = cur_notional - tgt_notional
+        if diff <= D("0.01"):
+            continue
+        side = 1 if t.quantity > 0 else -1
+        new_qty = (tgt_notional / px) * side
+        closed_qty = t.quantity - new_qty
+        realized_slice = closed_qty * (px - t.entry)
+        account.realized += realized_slice
+        slice_prof = {
+            **dict(t.profile or {}),
+            "mark_price": str(px),
+            "mark_time": q_ts,
+            "exit_quote_time": q_ts,
+        }
+        session.add(SimulationTrade(
+            strategy=strategy,
+            symbol=sym,
+            opened=t.opened,
+            closed=now,
+            quantity=closed_qty,
+            entry=t.entry,
+            exit=px,
+            profit=realized_slice,
+            reason="REBALANCE_TRIM",
+            profile=slice_prof,
+            stage=t.stage,
+        ))
+        t.quantity = new_qty
+        t.profile = {**dict(t.profile or {}), "mark_price": str(px), "mark_time": q_ts}
+
+    # 3c. Execute ADDs on same-direction incumbents & open new target positions within risk caps
+    if equity > D(50) and account.realized > -max_loss:
+        for sym, t in list(rebalanceable.items()):
+            if sym not in final_notional:
+                continue
+            q = valid_quotes[sym]
+            px = D(q["price"])
+            q_ts = int(q["timestamp"])
+            cur_notional = abs(t.quantity) * px
+            other_gross = frozen_gross + sum(
+                (abs(o.quantity) * _trade_mark_price(o, None) for s, o in rebalanceable.items() if s != sym),
+                D(0),
+            )
+            max_allowed = min(slot_caps[sym] * equity, max(cur_notional, max_gross * equity - other_gross))
+            tgt_notional = min(final_notional[sym], max_allowed)
+            diff = tgt_notional - cur_notional
+            if diff <= D("0.01"):
+                continue
+            if not _contract_tradable_in_db(session, sym):
+                continue
+            side = 1 if t.quantity > 0 else -1
+            new_qty = (tgt_notional / px) * side
+            add_qty = new_qty - t.quantity
+            new_entry = (abs(t.quantity) * t.entry + abs(add_qty) * px) / abs(new_qty)
+            old_prof = dict(t.profile or {})
+            prev_stop = fa_core._parsed_stop_price(old_prof)
+            old_peak = D(old_prof["peak_price"]) if old_prof.get("peak_price") is not None else D(t.entry)
+            lock_entry = str(old_prof.get("lock_entry", str(t.entry)))
+            new_prof = fa_core.exit_profile(
+                scored[sym]["r_unit"],
+                settings,
+                new_entry,
+                entry_time=int(t.opened),
+                signed_quantity=new_qty,
+                apply_stop_cap=False,
+            )
+            new_prof["lock_entry"] = lock_entry
+            new_prof["peak_price"] = str(old_peak)
+            new_prof["peak_bar"] = str(old_prof.get("peak_bar", new_prof["peak_bar"]))
+            mfe = (old_peak / new_entry - 1) * side
+            mfe_stage = (
+                2 if mfe >= D(new_prof["tier2_trigger"])
+                else (1 if mfe >= D(new_prof["tier1_trigger"]) else 0)
+            )
+            new_stage = max(t.stage, mfe_stage)
+            cand_stop = fa_core.candidate_stop_price(new_prof, new_stage, new_entry, new_qty)
+            strict_stop = fa_core.tighten_stop_price(prev_stop, cand_stop, side)
+            new_prof.update({
+                "stop_price": str(strict_stop),
+                "mark_price": str(px),
+                "mark_time": q_ts,
+            })
+            t.entry = new_entry
+            t.quantity = new_qty
+            t.stage = new_stage
+            t.profile = new_prof
+
+        # Open new target positions
+        cluster_cap = int(settings.get("cluster_cap", 2))
+        cl_used = dict(frozen_clusters)
+        pg_used = set(frozen_pgs)
+        for t in rebalanceable.values():
+            cid = fa_core.CLUSTER_MAP.get(t.symbol, 6)
+            cl_used[cid] = cl_used.get(cid, 0) + 1
+            pg = fa_core.PAIR_GROUP_MAP.get(t.symbol, 0)
+            if pg > 0:
+                pg_used.add(pg)
+
+        cur_open_count = len(frozen_trades) + len(rebalanceable)
+        cur_used_gross = frozen_gross + sum(
+            (abs(t.quantity) * _trade_mark_price(t, None) for t in rebalanceable.values()), D(0),
+        )
+        for sym, w in targets.items():
+            if cur_open_count >= top_k:
                 break
-            if sym in held_syms or sym in stopped_this_window or sym not in fresh_quotes:
+            if sym in rebalanceable or sym in frozen_syms or sym in stopped_this_window or sym not in final_notional:
                 continue
             cid = fa_core.CLUSTER_MAP.get(sym, 6)
             pg = fa_core.PAIR_GROUP_MAP.get(sym, 0)
             if cl_used.get(cid, 0) >= cluster_cap or (pg > 0 and pg in pg_used):
                 continue
-            new_reqs.append((sym, w))
-            cl_used[cid] = cl_used.get(cid, 0) + 1
-            if pg > 0:
-                pg_used.add(pg)
-
-        req_total = sum((D(str(f"{abs(w):.8f}")) * equity for _, w in new_reqs), D(0))
-        scale = min(D(1), rem_budget / req_total) if req_total > D(0) else D(0)
-        for sym, w in new_reqs:
-            if scale <= D(0):
-                break
-            notional = D(str(f"{abs(w):.8f}")) * equity * scale
-            if notional < D(15):
+            rem_gross = max(D(0), max_gross * equity - cur_used_gross)
+            notional = min(final_notional[sym], slot_caps[sym] * equity, rem_gross)
+            if notional < MIN_TRADE_NOTIONAL:
                 continue
-            px = D(fresh_quotes[sym]["price"])
+            if not _contract_tradable_in_db(session, sym):
+                continue
+            q = valid_quotes[sym]
+            px = D(q["price"])
+            q_ts = int(q["timestamp"])
             qty = notional / px
-            prof = fa_core.exit_profile(scored[sym]["r_unit"], settings, px, apply_stop_cap=False)
+            signed_qty = qty if w > 0 else -qty
+            prof = fa_core.exit_profile(
+                scored[sym]["r_unit"],
+                settings,
+                px,
+                entry_time=now,
+                signed_quantity=signed_qty,
+                apply_stop_cap=False,
+            )
             prof["mark_price"] = str(px)
-            prof["mark_time"] = int(fresh_quotes[sym]["timestamp"])
+            prof["mark_time"] = q_ts
             session.add(SimulationTrade(
                 strategy=strategy,
                 symbol=sym,
                 opened=now,
                 entry=px,
-                quantity=qty if w > 0 else -qty,
+                quantity=signed_qty,
                 profile=prof,
                 stage=0,
             ))
+            cur_open_count += 1
+            cur_used_gross += notional
+            cl_used[cid] = cl_used.get(cid, 0) + 1
+            if pg > 0:
+                pg_used.add(pg)
 
     account.decision = end
+    session.flush()
     if account.realized <= -max_loss:
         account.status = "MAX_LOSS"
 
@@ -378,13 +694,23 @@ def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int):
         advance_portfolio(session, strategy, snapshots, now)
 
 
+def _open_simulation_symbols() -> set[str]:
+    with DatabaseManager.get_instance().get_session() as session:
+        return set(session.scalars(
+            select(SimulationTrade.symbol).where(SimulationTrade.closed.is_(None)).distinct()
+        ))
+
+
 async def _shared_symbols() -> list[str]:
     global _UNIVERSE_CACHE
     mono = time.monotonic()
     if mono - _UNIVERSE_CACHE[0] < 60.0 and _UNIVERSE_CACHE[1]:
         return _UNIVERSE_CACHE[1]
-    rows = await asyncio.to_thread(contracts.contracts)
-    syms = sorted({r["symbol"] for r in rows} | {SYMBOL, drive.BENCHMARK})
+    rows, open_syms = await asyncio.gather(
+        asyncio.to_thread(contracts.contracts),
+        asyncio.to_thread(_open_simulation_symbols),
+    )
+    syms = sorted({r["symbol"] for r in rows} | open_syms | {SYMBOL, drive.BENCHMARK})
     _UNIVERSE_CACHE = (mono, syms)
     return syms
 
@@ -396,7 +722,7 @@ async def _daily_bars_cached(symbols: list[str], now: int) -> dict[str, list[dic
         _DAILY_CACHE.pop(k, None)
     missing = [s for s in symbols if s not in _DAILY_CACHE]
     if missing:
-        fetched = await asyncio.gather(*(asyncio.to_thread(contracts.daily, s, 16) for s in missing))
+        fetched = await asyncio.gather(*(asyncio.to_thread(contracts.daily, s, 20) for s in missing))
         for sym, rows in zip(missing, fetched):
             _DAILY_CACHE[sym] = (hour_bucket, rows)
     return {s: _DAILY_CACHE.get(s, (hour_bucket, []))[1] for s in symbols}
@@ -418,7 +744,7 @@ async def load_market_snapshots(redis, symbols: list[str], now: int, *, include_
         pipe.get(key(sym, "metrics"))
         pipe.get(key(sym, "book"))
     raw = await pipe.execute()
-    minutes_all = await asyncio.gather(*(read_json(redis, key(sym, "minute"), []) for sym in symbols))
+    minutes_all = await asyncio.gather(*(read_strategy_minutes(redis, sym, now) for sym in symbols))
     daily_map = await _daily_bars_cached(symbols, now) if include_daily else {}
 
     snapshots: dict[str, dict] = {}

@@ -34,6 +34,7 @@ it('displays portfolio and single-symbol accounts, open positions, polling and a
     ],
     trades: [
       { symbol: 'SOLUSDT', stage: 2, opened: 1000, closed: 1500, quantity: 2, entry: 180, exit: 197.5, profit: 35, reason: 'RATCHET_TRAIL' },
+      { symbol: 'BTCUSDT', stage: 1, opened: 1000, closed: 1800, quantity: 0.01, entry: 90000, exit: 92000, profit: 20, reason: 'REBALANCE_TRIM' },
     ],
   };
   vi.mocked(loadSimulation).mockResolvedValue({
@@ -49,6 +50,7 @@ it('displays portfolio and single-symbol accounts, open positions, polling and a
     expect(wrapper.text()).toContain('BTCUSDT');
     expect(wrapper.text()).toContain('1档锁盈');
     expect(wrapper.text()).toContain('2档峰值追踪');
+    expect(wrapper.text()).toContain('调仓减仓');
     expect(wrapper.text()).toContain('等待新报价');
     expect(wrapper.text()).toContain('4.75%');
     await vi.advanceTimersByTimeAsync(5000);

@@ -33,6 +33,26 @@ TERMINAL = {
     "FINISHED": "FINISHED",
 }
 WEEK = 7 * 86400_000
+RECOVERABLE_PRECLAIM_CLOSE_REASONS = frozenset({
+    "INTENT_EXPIRED",
+    "POSITION_CHANGED_CONFIRM_AGAIN",
+    "DEMO_QUOTE_STALE",
+    "DEMO_TRADING_SESSION_UNVERIFIED",
+    "UNRESOLVED_ORDER",
+})
+
+
+def _signal_max_age_ms(strategy: dict | None) -> int:
+    return 180_000 if (strategy and strategy.get("strategy_type") in FA_CORE_TYPES) else 90_000
+
+
+def _can_retry_unclaimed_close(existing: dict | None) -> bool:
+    """Only replace a terminal close intent that was provably never claimed for exchange submission."""
+    if not existing or (existing.get("payload") or {}).get("exchange_request"):
+        return False
+    if existing["status"] == "BLOCKED":
+        return existing.get("reason") in RECOVERABLE_PRECLAIM_CLOSE_REASONS
+    return existing["status"] == "FAILED"
 
 
 def now_ms():
@@ -428,14 +448,19 @@ class PaperRuntime:
         i, symbol, payload = intent["id"], intent["symbol"], intent["payload"]
         if not await self.leader.renew():
             return
+        strategy = (
+            next((s for s in await db(repo.strategies) if s["symbol"] == intent["strategy"]), None)
+            if intent.get("strategy")
+            else None
+        )
+        max_signal_age = _signal_max_age_ms(strategy)
         if now_ms() - ms(intent["created_at"]) > 120_000 or (
-            intent["bar_time"] and now_ms() - intent["bar_time"] > 90_000
+            intent["bar_time"] and now_ms() - intent["bar_time"] > max_signal_age
         ):
             await db(repo.transition, i, "BLOCKED", "INTENT_EXPIRED", None, "QUEUED")
             return
         if now_ms() - self.view["sync_started"] > 60_000:
             return
-        strategy = next((s for s in await db(repo.strategies) if s["symbol"] == intent["strategy"]), None)
         pos = position_for(self.view["positions"], symbol)
         actual, managed, conflict = ownership(symbol, self.view["positions"], trades)
         claimed = False
@@ -608,7 +633,6 @@ class PaperRuntime:
                 recent = position_for(latest_positions, symbol)
                 if not recent or D(recent["positionAmt"]) != actual or D(recent["entryPrice"]) != D(pos["entryPrice"]):
                     raise ValueError("POSITION_CHANGED_CONFIRM_AGAIN")
-            max_signal_age = 180_000 if (strategy and strategy["strategy_type"] in FA_CORE_TYPES) else 90_000
             if intent["bar_time"] and now_ms() - intent["bar_time"] > max_signal_age:
                 raise ValueError("SIGNAL_EXPIRED")
             if not await self.leader.renew():
@@ -694,7 +718,7 @@ class PaperRuntime:
         return {"initial_stop": profile["initial_stop"]}, False
 
     async def fa_core_position(self, symbol, position, actual, trades, active):
-        """Advance the frozen 2-tier 24h-ATR ratchet on exchange marks & closed minutes."""
+        """Advance the frozen 2-tier 24h-ATR ratchet on exchange marks & post-fill closed minutes."""
         entries = [
             t for t in trades
             if t["symbol"] == symbol and t["strategy"] == symbol and t.get("intent_action") == "SIGNAL"
@@ -710,37 +734,45 @@ class PaperRuntime:
             return {}, False
         payload = intent["payload"]
         stage = payload.get("ratchet_stage", 0)
+        intent_trades = [t for t in entries if t["intent_id"] == entry["intent_id"]]
+        fill_time = max(int(t["time"]) for t in intent_trades)
+        fill_entry = position["entryPrice"]
+        now_val = now_ms()
         bars = await read_json(self.redis, key(symbol, "minute"), [])
-        closed_bars = [b for b in bars if b.get("closed") is True and b["timestamp"] < now_ms() // 60_000 * 60_000]
-        if closed_bars:
-            last_b = closed_bars[-1]
-            profile, stage = fa_core.advance_peak(
-                profile, stage, position["entryPrice"], last_b["close"], int(last_b["timestamp"]), actual,
-            )
-            ext = fa_core.trailing_meso_extension(closed_bars, int(last_b["timestamp"]) + 60_000)
-            if ext is not None:
-                profile = {**profile, "meso_ext": f"{ext:.3f}"}
+        profile, stage = fa_core.advance_peaks_from_bars(
+            profile,
+            stage,
+            fill_entry,
+            bars,
+            actual,
+            entry_time=fill_time,
+            now=now_val,
+        )
+        ext = fa_core.trailing_meso_extension(bars, (now_val // 60_000) * 60_000)
+        if ext is not None:
+            profile = {**profile, "meso_ext": f"{ext:.3f}"}
+        else:
+            profile = {k: v for k, v in profile.items() if k != "meso_ext"}
         try:
             climax = float(profile.get("meso_ext", 0.0) or 0.0) >= 3.2
-            stage, triggered, r_rsn = fa_core.ratchet_check(
-                profile, stage, position["entryPrice"], position["markPrice"], actual, climax=climax,
+            stage, triggered, r_rsn, profile = fa_core.ratchet_check(
+                profile, stage, fill_entry, position["markPrice"], actual, climax=climax,
             )
         except (KeyError, ValueError, ArithmeticError):
             await db(repo.status, symbol, "FA_CORE_MARK_UNAVAILABLE")
-            stage, triggered, r_rsn = stage, payload.get("ratchet_triggered", False), "FA_CORE_RATCHET"
-        stage, triggered = await db(repo.drive_ratchet, intent["id"], stage, triggered, profile)
+            stage = payload.get("ratchet_stage", stage)
+            triggered = payload.get("ratchet_triggered", False)
+            r_rsn = payload.get("ratchet_reason") or "FA_CORE_RATCHET"
+        stage, triggered, saved_reason = await db(
+            repo.drive_ratchet, intent["id"], stage, triggered, profile, r_rsn,
+        )
         if triggered:
             if not any(i["action"] == "CLOSE" for i in active):
                 close_id = uuid.uuid5(
                     uuid.NAMESPACE_URL, f"paper-facore-exit:{intent['id']}:{actual.normalize()}"
                 ).hex
                 existing = await db(repo.get_intent, close_id)
-                while (
-                    existing
-                    and existing["status"] == "BLOCKED"
-                    and existing["reason"] in {"INTENT_EXPIRED", "POSITION_CHANGED_CONFIRM_AGAIN"}
-                    and not existing["payload"].get("exchange_request")
-                ):
+                while _can_retry_unclaimed_close(existing):
                     close_id = uuid.uuid5(uuid.NAMESPACE_URL, f"paper-facore-retry:{close_id}").hex
                     existing = await db(repo.get_intent, close_id)
                 queued = existing or await db(
@@ -748,7 +780,7 @@ class PaperRuntime:
                     close_id,
                     symbol,
                     "CLOSE",
-                    {"exit_reason": r_rsn or "FA_CORE_RATCHET", "entry_intent": intent["id"]},
+                    {"exit_reason": saved_reason or r_rsn or "FA_CORE_RATCHET", "entry_intent": intent["id"]},
                     symbol,
                 )
                 await db(repo.status, symbol, "FA_CORE_EXIT_" + queued["status"])

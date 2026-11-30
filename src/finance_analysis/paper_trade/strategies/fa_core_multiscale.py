@@ -36,6 +36,8 @@ PAIR_GROUP_MAP = {
     "SKHYNIXUSDT": 3, "SKHYUSDT": 3,
 }
 SPLIT_RATIOS = (2.0, 3.0, 4.0, 5.0, 8.0, 10.0, 15.0, 20.0, 25.0, 50.0)
+SPLIT_TOLERANCE = 0.08
+REQUIRED_24H_MINUTES = 1440
 
 
 def decimal(value) -> Decimal:
@@ -53,7 +55,16 @@ def _clip(val: float, lo: float, hi: float) -> float:
     return lo if val < lo else (hi if val > hi else val)
 
 
+def _is_split_ratio(ratio: float) -> bool:
+    if not math.isfinite(ratio) or ratio <= 0.0:
+        return False
+    big = ratio if ratio >= 1.0 else (1.0 / ratio)
+    return big >= 1.85 and any(abs(big - sr) / sr <= SPLIT_TOLERANCE for sr in SPLIT_RATIOS)
+
+
 def parse_candle(row: dict) -> tuple[int, float, float, float, float, float, float] | None:
+    if not isinstance(row, dict):
+        return None
     try:
         ts = int(row["timestamp"])
         o = float(row["open"])
@@ -73,46 +84,87 @@ def parse_candle(row: dict) -> tuple[int, float, float, float, float, float, flo
 
 def normalize_splits(
     bars: list[tuple[int, float, float, float, float, float, float]],
+    *,
+    next_open: float | None = None,
 ) -> list[tuple[int, float, float, float, float, float, float]]:
-    """Causally rescale prior history across unadjusted stock-perpetual splits (e.g. 20:1, 8:1)."""
-    if len(bars) < 2:
-        return list(bars)
-    factors = [1.0] * len(bars)
+    """Rescale raw OHLC across splits, optionally aligning history to the following bar's open."""
+    if not bars:
+        return []
+    out: list[tuple[int, float, float, float, float, float, float]] = [bars[0]] * len(bars)
     cum = 1.0
-    for idx in range(len(bars) - 1, 0, -1):
-        prev_c = bars[idx - 1][4]
-        cur_o = bars[idx][1]
-        if prev_c > 0.0 and cur_o > 0.0:
-            ratio = prev_c / cur_o
-            big = ratio if ratio >= 1.0 else (1.0 / ratio)
-            if big >= 1.85 and any(abs(big - sr) / sr <= 0.06 for sr in SPLIT_RATIOS):
-                cum /= ratio
-        factors[idx - 1] = cum
-    return [
-        (ts, o * f, h * f, lo * f, c * f, v, q)
-        for (ts, o, h, lo, c, v, q), f in zip(bars, factors)
-    ]
+    for idx in range(len(bars) - 1, -1, -1):
+        ts, o, h, lo, c, v, q = bars[idx]
+        if next_open is not None and next_open > 0.0 and _is_split_ratio(c / next_open):
+            cum /= c / next_open
+        eff_o, eff_h, eff_lo = o, h, lo
+        if o > 0.0 and c > 0.0 and _is_split_ratio(o / c):
+            intra = o / c
+            eff_o = o / intra
+            if intra > 1.0:
+                eff_h = max(eff_o, c, h / intra)
+                eff_lo = min(eff_o, c, lo)
+            else:
+                eff_h = max(eff_o, c, h)
+                eff_lo = min(eff_o, c, lo / intra)
+        out[idx] = (ts, eff_o * cum, eff_h * cum, eff_lo * cum, c * cum, v, q)
+        next_open = eff_o
+    return out
 
 
-def aggregate_buckets(
+def validated_closed_minutes(
     closed_minutes: list[dict],
+    end: int,
+    *,
+    now: int | None = None,
+) -> list[tuple[int, float, float, float, float, float, float]] | None:
+    """Verify exact 1440-bar closed 1m grid `[end - 24h, end)` and live tail freshness up to `now`."""
+    if end % MINUTE != 0:
+        return None
+    effective_now = end if now is None else max(end, int(now))
+    latest_minute = effective_now // MINUTE * MINUTE
+    required_last = latest_minute - MINUTE
+    if required_last < end - MINUTE:
+        return None
+    required_first = end - DAY
+
+    indexed: dict[int, tuple[int, float, float, float, float, float, float]] = {}
+    for row in closed_minutes:
+        if not isinstance(row, dict) or row.get("closed") is not True:
+            continue
+        parsed = parse_candle(row)
+        if parsed is None or parsed[0] % MINUTE != 0 or parsed[0] >= latest_minute:
+            continue
+        indexed[parsed[0]] = parsed
+
+    if any(ts not in indexed for ts in range(required_first, required_last + MINUTE, MINUTE)):
+        return None
+    return [indexed[ts] for ts in range(required_first, end, MINUTE)]
+
+
+def _aggregate_normalized_minutes(
+    norm_1m: list[tuple[int, float, float, float, float, float, float]],
     end: int,
     bucket_ms: int,
     max_buckets: int,
 ) -> list[tuple[int, float, float, float, float, float, float]]:
+    """Aggregate already split-normalized 1m bars into complete rolling `[end - k*B, end - (k-1)*B)` buckets."""
+    expected = bucket_ms // MINUTE
     start = end - max_buckets * bucket_ms
     buckets: dict[int, list[tuple[int, float, float, float, float, float, float]]] = {}
-    for row in closed_minutes:
-        if row.get("closed") is not True:
+    for bar in norm_1m:
+        ts = bar[0]
+        if not (start <= ts < end):
             continue
-        parsed = parse_candle(row)
-        if parsed is None or not (start <= parsed[0] < end):
-            continue
-        b_ts = parsed[0] // bucket_ms * bucket_ms
-        buckets.setdefault(b_ts, []).append(parsed)
+        b_idx = (ts - start) // bucket_ms
+        b_ts = start + b_idx * bucket_ms
+        buckets.setdefault(b_ts, []).append(bar)
     out = []
     for b_ts in sorted(buckets):
         seq = sorted(buckets[b_ts], key=lambda item: item[0])
+        if len(seq) != expected:
+            continue
+        if seq[0][0] != b_ts or seq[-1][0] != b_ts + bucket_ms - MINUTE:
+            continue
         out.append((
             b_ts,
             seq[0][1],
@@ -122,27 +174,57 @@ def aggregate_buckets(
             sum(x[5] for x in seq),
             sum(x[6] for x in seq),
         ))
-    return normalize_splits(out)
+    return out
+
+
+def aggregate_buckets(
+    closed_minutes: list[dict],
+    end: int,
+    bucket_ms: int,
+    max_buckets: int,
+) -> list[tuple[int, float, float, float, float, float, float]]:
+    """Normalize splits on closed 1m OHLC first, then emit only complete contiguous buckets."""
+    start = end - max_buckets * bucket_ms
+    indexed: dict[int, tuple[int, float, float, float, float, float, float]] = {}
+    for row in closed_minutes:
+        if not isinstance(row, dict) or row.get("closed") is not True:
+            continue
+        parsed = parse_candle(row)
+        if parsed is None or parsed[0] % MINUTE != 0 or not (start <= parsed[0] < end):
+            continue
+        indexed[parsed[0]] = parsed
+    if not indexed:
+        return []
+    norm_1m = normalize_splits([indexed[ts] for ts in sorted(indexed)])
+    return _aggregate_normalized_minutes(norm_1m, end, bucket_ms, max_buckets)
 
 
 def build_daily_series(
     daily_rows: list[dict],
     closed_minutes: list[dict],
     end: int,
+    *,
+    norm_1m: list[tuple[int, float, float, float, float, float, float]] | None = None,
 ) -> list[tuple[int, float, float, float, float, float, float]]:
-    """Combine confirmed UTC daily bars strictly prior to the trailing 24h window with the trailing 24h bar."""
+    """Synthesize exact 1440-minute `[end - 24h, end)` bar and prepend non-overlapping UTC daily bars."""
     cutoff = end - DAY
-    hist = []
+    hist_map: dict[int, tuple[int, float, float, float, float, float, float]] = {}
     for row in daily_rows:
         parsed = parse_candle(row)
-        if parsed is not None and parsed[0] + DAY <= end:
-            hist.append(parsed)
-    hist.sort(key=lambda item: item[0])
-    tail_24h = aggregate_buckets(closed_minutes, end, DAY, 1)
+        if parsed is not None and parsed[0] + DAY <= cutoff:
+            hist_map[parsed[0]] = parsed
+    hist = [hist_map[ts] for ts in sorted(hist_map)]
+
+    if norm_1m is not None:
+        tail_24h = _aggregate_normalized_minutes(norm_1m, end, DAY, 1)
+    else:
+        tail_24h = aggregate_buckets(closed_minutes, end, DAY, 1)
+
     if tail_24h:
-        kept = [b for b in hist if b[0] + DAY <= cutoff + 12 * HOUR]
-        kept.append((end - DAY, *tail_24h[-1][1:]))
-        return normalize_splits(kept)
+        rolling_day = tail_24h[-1]  # Its constituent minutes have already been split-adjusted.
+        return [*normalize_splits(hist, next_open=rolling_day[1]), rolling_day]
+    if closed_minutes or norm_1m is not None:
+        return []
     return normalize_splits(hist)
 
 
@@ -225,7 +307,10 @@ def scaled_window_q(
     return sign * quality, eff_scaled, atr_log
 
 
-def _ema_and_atr(bars: list[tuple[int, float, float, float, float, float, float]], span: int = 20) -> tuple[float, float]:
+def _ema_and_atr(
+    bars: list[tuple[int, float, float, float, float, float, float]],
+    span: int = 20,
+) -> tuple[float, float]:
     sub = bars[-span:]
     ema = math.log(sub[0][4])
     alpha = 2.0 / (span + 1.0)
@@ -349,25 +434,24 @@ def contract_features(
     daily_rows: list[dict],
     end: int,
     *,
+    now: int | None = None,
     buy_share: float | None = None,
     funding_rate: float | None = None,
     spread_bps: float | None = None,
 ) -> dict | None:
     """Compute causal multi-scale FA features for one contract at boundary `end`."""
-    parsed_1m = sorted(
-        (p for r in closed_minutes if r.get("closed") is True and (p := parse_candle(r)) and p[0] < end),
-        key=lambda item: item[0],
-    )
-    if len(parsed_1m) < 180 or parsed_1m[-1][0] < end - 5 * MINUTE:
+    raw_1m = validated_closed_minutes(closed_minutes, end, now=now)
+    if raw_1m is None:
         return None
-    norm_1m = normalize_splits(parsed_1m[-1440:])
-    b15 = aggregate_buckets(closed_minutes, end, STEP_15M, 96)
-    b60 = aggregate_buckets(closed_minutes, end, HOUR, 24)
-    b1d = build_daily_series(daily_rows, closed_minutes, end)
-    if len(b15) < 16 or len(b60) < 12:
+    raw_close = raw_1m[-1][4]
+    norm_1m = normalize_splits(raw_1m)
+    b15 = _aggregate_normalized_minutes(norm_1m, end, STEP_15M, 96)
+    b60 = _aggregate_normalized_minutes(norm_1m, end, HOUR, 24)
+    b1d = build_daily_series(daily_rows, closed_minutes, end, norm_1m=norm_1m)
+    if len(b15) < 96 or len(b60) < 24 or not b1d:
         return None
 
-    # Meso Q~ (4h, 8h, 16h on 15m buckets)
+    # Meso Q~ (4h, 8h, 16h on complete 15m buckets)
     meso_parts = []
     for w_len, wt in ((16, 0.25), (32, 0.40), (64, 0.35)):
         q_res = scaled_window_q(b15, w_len, ref_n=12.0)
@@ -395,7 +479,7 @@ def contract_features(
         if recent_retrace and resumed and meso_ext < 2.2 and bar_tr <= 2.2 * atr15:
             meso_pb = m_sign * min(100.0, abs(meso_score) * 1.15)
 
-    # Macro Q~ (12h & 24h on 1h buckets + 2d, 5d, 10d on 24h/daily series)
+    # Macro Q~ (12h & 24h on complete 1h buckets + 2d, 5d, 10d on non-overlapping 24h/daily series)
     mac_parts = []
     for w_h, wt in ((12, 0.14), (24, 0.22)):
         q_h = scaled_window_q(b60, w_h, ref_n=12.0)
@@ -445,14 +529,14 @@ def contract_features(
         r_unit = _clip(r_24h, 0.012, 0.12)
 
     last_close = norm_1m[-1][4]
-    ret_24h = last_close / b60[0][1] - 1.0
+    ret_24h = last_close / norm_1m[0][1] - 1.0
     ret_3d = (last_close / b1d[-3][1] - 1.0) if len(b1d) >= 3 else ret_24h
     micro = micro_fa_signals(norm_1m)
 
     return {
         "symbol": symbol,
         "close": last_close,
-        "raw_close": parsed_1m[-1][4],
+        "raw_close": raw_close,
         "macro_raw": macro_raw,
         "meso_score": meso_score,
         "meso_ext": meso_ext,
@@ -582,6 +666,11 @@ def select_portfolio(
     scored: dict[str, dict],
     incumbents: dict[str, int],
     settings: dict,
+    *,
+    max_picks: int | None = None,
+    initial_clusters: dict[int, int] | None = None,
+    initial_pair_groups: set[int] | None = None,
+    blocked_symbols: set[str] | None = None,
 ) -> dict[str, float]:
     """Select Top-K signed target weights (`[-max_slot, +max_slot]`) with hysteresis and risk parity."""
     if not scored:
@@ -590,16 +679,22 @@ def select_portfolio(
     hold_th = float(settings.get("hold_th", -0.08))
     inc_bonus = float(settings.get("incumbent_bonus", 0.06))
     top_k = int(settings.get("top_k", 3))
+    pick_limit = top_k if max_picks is None else max(0, min(top_k, int(max_picks)))
+    if pick_limit <= 0:
+        return {}
     cluster_cap = int(settings.get("cluster_cap", 2))
     max_gross = float(settings.get("max_gross_leverage", 1.00))
     max_slot = float(settings.get("max_slot_leverage", 0.45))
     target_vol = float(settings.get("target_port_vol", 0.30))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
     long_only = settings.get("direction", "BOTH") == "LONG"
+    blocked = blocked_symbols or set()
 
     strong_cnt = sum(1 for item in scored.values() if abs(item["hold_score"]) >= entry_th * 0.85)
     candidates = []
     for sym, item in scored.items():
+        if sym in blocked:
+            continue
         cur_side = incumbents.get(sym, 0)
         h_sc = item["hold_score"]
         e_sc = item["entry_score"]
@@ -628,10 +723,10 @@ def select_portfolio(
 
     candidates.sort(key=lambda row: (-row[0], row[1]))
     chosen = []
-    cl_used: dict[int, int] = {}
-    pg_used: set[int] = set()
+    cl_used: dict[int, int] = dict(initial_clusters or {})
+    pg_used: set[int] = set(initial_pair_groups or set())
     for _, sym, side, strength, item in candidates:
-        if len(chosen) >= top_k:
+        if len(chosen) >= pick_limit:
             break
         cid = item["cluster"]
         if cl_used.get(cid, 0) >= cluster_cap:
@@ -675,11 +770,61 @@ def select_portfolio(
     return targets
 
 
+def initial_peak_bar(entry_time: int) -> int:
+    """Latest natural minute open whose close (`bar_ts + MINUTE`) is `<= entry_time`."""
+    return (int(entry_time) // MINUTE) * MINUTE - MINUTE
+
+
+def tighten_stop_price(prev_stop: Decimal | None, candidate: Decimal, side: int) -> Decimal:
+    """Monotonically tighten protective stop price (never relax for either LONG or SHORT)."""
+    if prev_stop is None or prev_stop <= 0:
+        return candidate
+    return max(prev_stop, candidate) if side > 0 else min(prev_stop, candidate)
+
+
+def candidate_stop_price(
+    profile: dict,
+    stage: int,
+    entry: Decimal,
+    signed_quantity: Decimal | float,
+    *,
+    climax: bool = False,
+) -> Decimal:
+    side = 1 if signed_quantity > 0 else -1
+    init_dist = decimal(profile["initial_stop"])
+    init_px = entry * (1 - init_dist if side > 0 else 1 + init_dist)
+    if stage == 0:
+        return init_px
+    lock_ref = decimal(profile["lock_entry"]) if profile.get("lock_entry") is not None else entry
+    lock = decimal(profile["tier1_lock"])
+    lock_px = lock_ref * (1 + lock if side > 0 else 1 - lock)
+    base_px = max(init_px, lock_px) if side > 0 else min(init_px, lock_px)
+    if stage == 1:
+        return base_px
+    peak = decimal(profile.get("peak_price", str(lock_ref)))
+    trail = decimal(profile["trail_dist"]) * (Decimal("0.70") if climax else Decimal(1))
+    trail_px = peak * (1 - trail if side > 0 else 1 + trail)
+    return max(base_px, trail_px) if side > 0 else min(base_px, trail_px)
+
+
+def _parsed_stop_price(profile: dict) -> Decimal | None:
+    raw = profile.get("stop_price")
+    if raw is None:
+        return None
+    try:
+        val = decimal(raw)
+        return val if val > 0 else None
+    except (ValueError, ArithmeticError):
+        return None
+
+
 def exit_profile(
     r_unit: float,
     settings: dict,
     entry_price: Decimal | str | float,
     *,
+    entry_time: int | None = None,
+    signed_quantity: Decimal | float | None = None,
     apply_stop_cap: bool = False,
 ) -> dict[str, str]:
     ru = decimal(f"{_clip(float(r_unit), 0.012, 0.12):.8f}")
@@ -692,7 +837,7 @@ def exit_profile(
     if apply_stop_cap and settings.get("stop_pct") is not None:
         init_stop = min(init_stop, decimal(settings["stop_pct"]) / Decimal(100))
     ep = decimal(entry_price)
-    return {
+    prof = {
         "r_unit": str(ru),
         "initial_stop": str(init_stop),
         "tier1_trigger": str(ru * t1_trig),
@@ -700,8 +845,79 @@ def exit_profile(
         "tier2_trigger": str(ru * t2_trig),
         "trail_dist": str(ru * trail_r),
         "peak_price": str(ep),
-        "peak_bar": "0",
+        "peak_bar": str(initial_peak_bar(entry_time)) if entry_time is not None else "-1",
+        "entry_price": str(ep),
     }
+    if entry_time is not None:
+        prof["entry_time"] = str(int(entry_time))
+        prof["anchored_entry_price"] = str(ep)
+    if signed_quantity:
+        prof["stop_price"] = str(candidate_stop_price(prof, 0, ep, signed_quantity))
+    return prof
+
+
+def _same_decimal(left, right: Decimal) -> bool:
+    if left is None:
+        return False
+    try:
+        return decimal(left) == right
+    except (ValueError, ArithmeticError):
+        return False
+
+
+def anchor_fill_profile(
+    profile: dict,
+    entry_price: Decimal | str | float,
+    entry_time: int,
+    signed_quantity: Decimal | float,
+    *,
+    stage: int = 0,
+) -> dict:
+    """Bind exit profile to actual fill price and fill timestamp while preserving valid legacy post-fill peaks."""
+    ep = decimal(entry_price)
+    et = int(entry_time)
+    min_bar = initial_peak_bar(et)
+    side = 1 if signed_quantity > 0 else -1
+    cur = dict(profile)
+    prev_bar = int(cur.get("peak_bar", "-1") or -1)
+    already_anchored = (
+        _same_decimal(cur.get("anchored_entry_price"), ep)
+        and int(cur.get("entry_time", -1) or -1) == et
+        and prev_bar >= min_bar
+    )
+    if already_anchored:
+        if _parsed_stop_price(cur) is None and signed_quantity:
+            cand = candidate_stop_price(cur, stage if stage in (0, 1, 2) else 0, ep, signed_quantity)
+            cur["stop_price"] = str(cand)
+        return cur
+
+    # Legacy compatibility: if a pre-existing row already advanced on a post-fill bar at the same entry, keep its peak
+    same_legacy_entry = (
+        cur.get("anchored_entry_price") is None
+        and (cur.get("entry_price") is None or _same_decimal(cur.get("entry_price"), ep))
+        and prev_bar > min_bar
+    )
+    if same_legacy_entry:
+        cand = candidate_stop_price(cur, stage if stage in (0, 1, 2) else 0, ep, signed_quantity)
+        cur.update({
+            "entry_price": str(ep),
+            "anchored_entry_price": str(ep),
+            "entry_time": str(et),
+            "stop_price": str(tighten_stop_price(_parsed_stop_price(cur), cand, side)),
+        })
+        return cur
+
+    init_cand = candidate_stop_price(cur, 0, ep, signed_quantity)
+    prev_stop = _parsed_stop_price(cur) if _same_decimal(cur.get("anchored_entry_price"), ep) else None
+    cur.update({
+        "entry_price": str(ep),
+        "anchored_entry_price": str(ep),
+        "entry_time": str(et),
+        "peak_price": str(ep),
+        "peak_bar": str(min_bar),
+        "stop_price": str(tighten_stop_price(prev_stop, init_cand, side)),
+    })
+    return cur
 
 
 def valid_profile(profile: dict | None, stop_pct: str | Decimal | None = None) -> bool:
@@ -728,27 +944,75 @@ def advance_peak(
     closed_close: Decimal | str | float,
     bar_ts: int,
     signed_quantity: Decimal | float,
+    *,
+    entry_time: int | None = None,
 ) -> tuple[dict, int]:
-    """Update close-confirmed favorable peak and monotonic ratchet tier (`0 -> 1 -> 2`)."""
+    """Update close-confirmed post-fill peak, monotonic stage (`0 -> 1 -> 2`) and monotonic stop price."""
     entry = decimal(entry_price)
     close = decimal(closed_close)
     if entry <= 0 or close <= 0 or not signed_quantity:
         return profile, stage
-    prev_bar = int(profile.get("peak_bar", "0") or 0)
-    peak = decimal(profile.get("peak_price", str(entry)))
+    cur = dict(profile)
+    if entry_time is not None:
+        cur = anchor_fill_profile(cur, entry, entry_time, signed_quantity, stage=stage)
+    prev_bar = int(cur.get("peak_bar", "-1") or -1)
+    if cur.get("entry_time") is not None:
+        min_bar = initial_peak_bar(int(cur["entry_time"]))
+        if bar_ts <= min_bar:
+            return cur, stage
+        prev_bar = max(prev_bar, min_bar)
+    if bar_ts <= prev_bar:
+        return cur, stage
+    peak = decimal(cur.get("peak_price", str(entry)))
     side = 1 if signed_quantity > 0 else -1
-    if bar_ts > prev_bar:
-        if (side > 0 and close > peak) or (side < 0 and close < peak):
-            peak = close
-        prev_bar = bar_ts
+    if (side > 0 and close > peak) or (side < 0 and close < peak):
+        peak = close
+    prev_bar = int(bar_ts)
     mfe = (peak / entry - 1) * side
     new_stage = stage
-    if mfe >= decimal(profile["tier2_trigger"]):
+    if mfe >= decimal(cur["tier2_trigger"]):
         new_stage = max(new_stage, 2)
-    elif mfe >= decimal(profile["tier1_trigger"]):
+    elif mfe >= decimal(cur["tier1_trigger"]):
         new_stage = max(new_stage, 1)
-    updated = {**profile, "peak_price": str(peak), "peak_bar": str(prev_bar)}
-    return updated, new_stage
+    cur["peak_price"] = str(peak)
+    cur["peak_bar"] = str(prev_bar)
+    cand = candidate_stop_price(cur, new_stage, entry, signed_quantity, climax=False)
+    cur["stop_price"] = str(tighten_stop_price(_parsed_stop_price(cur), cand, side))
+    return cur, new_stage
+
+
+def advance_peaks_from_bars(
+    profile: dict,
+    stage: int,
+    entry_price: Decimal | str | float,
+    closed_minutes: list[dict],
+    signed_quantity: Decimal | float,
+    *,
+    entry_time: int,
+    now: int,
+) -> tuple[dict, int]:
+    """Chronologically advance peaks over every unprocessed closed 1m bar that finalized after `entry_time`."""
+    cur = anchor_fill_profile(profile, entry_price, entry_time, signed_quantity, stage=stage)
+    if not closed_minutes or not signed_quantity:
+        return cur, stage
+    latest_minute = int(now) // MINUTE * MINUTE
+    prev_bar = int(cur.get("peak_bar", str(initial_peak_bar(entry_time))))
+    min_bar = initial_peak_bar(entry_time)
+    eligible: dict[int, float] = {}
+    for row in closed_minutes:
+        if not isinstance(row, dict) or row.get("closed") is not True:
+            continue
+        parsed = parse_candle(row)
+        if parsed is None or parsed[0] % MINUTE != 0:
+            continue
+        ts, _, _, _, c, _, _ = parsed
+        if ts < latest_minute and ts > max(prev_bar, min_bar) and ts + MINUTE > int(entry_time):
+            eligible[ts] = c
+    for ts in sorted(eligible):
+        cur, stage = advance_peak(
+            cur, stage, entry_price, eligible[ts], ts, signed_quantity, entry_time=entry_time,
+        )
+    return cur, stage
 
 
 def ratchet_check(
@@ -759,31 +1023,21 @@ def ratchet_check(
     signed_quantity: Decimal | float,
     *,
     climax: bool = False,
-) -> tuple[int, bool, str | None]:
-    """Evaluate 5s live mark/quote price against active stop / 2-tier ratchet protection."""
+) -> tuple[int, bool, str | None, dict]:
+    """Evaluate 5s live mark against persisted monotonic protective stop (`stop_price` never loosens)."""
     entry = decimal(entry_price)
     mark = decimal(mark_price)
     if entry <= 0 or mark <= 0 or stage not in (0, 1, 2) or not signed_quantity:
         raise ValueError("INVALID_FA_CORE_POSITION")
-    side = Decimal(1 if signed_quantity > 0 else -1)
-    move = (mark / entry - 1) * side
-    if stage == 0:
-        if move <= -decimal(profile["initial_stop"]):
-            return 0, True, "INITIAL_STOP"
-        return 0, False, None
-    if stage == 1:
-        if move <= decimal(profile["tier1_lock"]):
-            return 1, True, "RATCHET_LOCK"
-        return 1, False, None
-    peak = decimal(profile.get("peak_price", str(entry)))
-    trail = decimal(profile["trail_dist"]) * (Decimal("0.70") if climax else Decimal(1))
-    if side > 0:
-        floor_px = max(entry * (1 + decimal(profile["tier1_lock"])), peak * (1 - trail))
-        triggered = mark <= floor_px
-    else:
-        ceil_px = min(entry * (1 - decimal(profile["tier1_lock"])), peak * (1 + trail))
-        triggered = mark >= ceil_px
-    return 2, triggered, ("RATCHET_TRAIL" if triggered else None)
+    side = 1 if signed_quantity > 0 else -1
+    cand = candidate_stop_price(profile, stage, entry, signed_quantity, climax=(climax and stage == 2))
+    strict_stop = tighten_stop_price(_parsed_stop_price(profile), cand, side)
+    updated = {**profile, "stop_price": str(strict_stop)}
+    triggered = (mark <= strict_stop) if side > 0 else (mark >= strict_stop)
+    if not triggered:
+        return stage, False, None, updated
+    reason = "INITIAL_STOP" if stage == 0 else ("RATCHET_LOCK" if stage == 1 else "RATCHET_TRAIL")
+    return stage, True, reason, updated
 
 
 def evaluate_single_contract(
@@ -801,12 +1055,14 @@ def evaluate_single_contract(
     if require_window and not (15_000 <= now - end <= 180_000):
         return None
     feats = []
+    eff_now = now if require_window else None
     for item in peer_inputs:
         f = contract_features(
             item["symbol"],
             item.get("bars", []),
             item.get("daily", []),
             end,
+            now=eff_now,
             buy_share=item.get("buy_share"),
             funding_rate=item.get("funding_rate"),
             spread_bps=item.get("spread_bps"),
@@ -834,8 +1090,13 @@ def evaluate_single_contract(
         if not (long_only and e_sc < 0):
             direction = "LONG" if e_sc > 0 else "SHORT"
 
+    sig_qty = (1 if direction == "LONG" else -1) if direction and not exit_signal else None
     profile = exit_profile(
-        target["r_unit"], settings, target["production_close"], apply_stop_cap=True,
+        target["r_unit"],
+        settings,
+        target["production_close"],
+        signed_quantity=sig_qty,
+        apply_stop_cap=True,
     )
     evidence = {
         "strategy_type": settings["strategy_type"],

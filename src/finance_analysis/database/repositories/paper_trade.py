@@ -244,7 +244,7 @@ def get_intent(intent_id):
         return intent_dict(row) if row else None
 
 
-def drive_ratchet(intent_id, stage, triggered, profile=None):
+def drive_ratchet(intent_id, stage, triggered, profile=None, reason=None):
     """Persist monotonic protection state on the claimed entry, not market cache."""
     with session_scope() as s:
         row = s.get(PaperIntent, intent_id, with_for_update=True)
@@ -252,19 +252,35 @@ def drive_ratchet(intent_id, stage, triggered, profile=None):
             raise ValueError("DRIVE_ENTRY_PROFILE_MISSING")
         stage = max(stage, row.payload.get("ratchet_stage", 0))
         triggered = triggered or row.payload.get("ratchet_triggered", False)
-        next_profile = profile if isinstance(profile, dict) else row.payload["exit_profile"]
+        saved_reason = reason or row.payload.get("ratchet_reason")
+        next_profile = dict(profile) if isinstance(profile, dict) else dict(row.payload["exit_profile"])
+        old_profile = row.payload.get("exit_profile") or {}
+        if old_profile.get("stop_price") and next_profile.get("stop_price"):
+            from decimal import Decimal
+
+            side = 1 if row.payload.get("direction") == "LONG" else -1
+            prev_s = Decimal(str(old_profile["stop_price"]))
+            cur_s = Decimal(str(next_profile["stop_price"]))
+            old_ep = old_profile.get("anchored_entry_price")
+            new_ep = next_profile.get("anchored_entry_price")
+            if old_ep is not None and new_ep is not None and Decimal(str(old_ep)) == Decimal(str(new_ep)):
+                next_profile["stop_price"] = str(max(prev_s, cur_s) if side > 0 else min(prev_s, cur_s))
         if (
             stage != row.payload.get("ratchet_stage", 0)
             or triggered != row.payload.get("ratchet_triggered", False)
+            or saved_reason != row.payload.get("ratchet_reason")
             or next_profile != row.payload.get("exit_profile")
         ):
-            row.payload = {
+            updated_payload = {
                 **row.payload,
                 "exit_profile": next_profile,
                 "ratchet_stage": stage,
                 "ratchet_triggered": triggered,
             }
-        return stage, triggered
+            if saved_reason:
+                updated_payload["ratchet_reason"] = saved_reason
+            row.payload = updated_payload
+        return (stage, triggered, saved_reason) if reason is not None or profile is not None else (stage, triggered)
 
 
 def transition(intent_id, state, reason=None, payload=None, expected=None):

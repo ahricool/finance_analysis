@@ -26,6 +26,7 @@ const reasons: Record<string, string> = {
   STOP_LOSS: '止损',
   MAX_LOSS: '亏损上限',
   OPPOSITE_SIGNAL: '反向信号',
+  REBALANCE_TRIM: '调仓减仓',
 };
 const stageLabels: Record<number, string> = {
   0: '初始保护',

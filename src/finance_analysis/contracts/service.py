@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 MINUTE = 60_000
 DAY = 86_400_000
 WINDOW = 1440 * MINUTE
+STRATEGY_PREFIX = 4 * MINUTE
 PREFIX = "futures:market:v1"
 
 
@@ -29,10 +30,37 @@ def window_start(now):
     return minute_start(now) - WINDOW + MINUTE
 
 
+def prefix_start(now):
+    return window_start(now) - STRATEGY_PREFIX
+
+
 def merge_minutes(previous, fresh, now):
     bars = {bar["timestamp"]: bar for bar in (*previous, *fresh)
             if window_start(now) <= bar["timestamp"] <= minute_start(now)}
     return [bars[key] for key in sorted(bars)]
+
+
+def merge_prefix_minutes(previous, fresh, now):
+    lo, hi = prefix_start(now), window_start(now)
+    bars = {
+        bar["timestamp"]: {**bar, "closed": True}
+        for bar in (*previous, *fresh)
+        if isinstance(bar, dict) and bar.get("closed") is True and lo <= bar["timestamp"] < hi
+    }
+    return [bars[stamp] for stamp in sorted(bars)]
+
+
+def merge_strategy_minutes(prefix_rows, minute_rows, now):
+    lo, cur = prefix_start(now), minute_start(now)
+    bars = {}
+    for bar in prefix_rows:
+        if isinstance(bar, dict) and bar.get("closed") is True and lo <= bar["timestamp"] < window_start(now):
+            bars[bar["timestamp"]] = bar
+    for bar in minute_rows:
+        if isinstance(bar, dict) and window_start(now) <= bar["timestamp"] <= cur:
+            if bar.get("closed") is not False or bar["timestamp"] == cur:
+                bars[bar["timestamp"]] = bar
+    return [bars[stamp] for stamp in sorted(bars)]
 
 
 def key(symbol, kind):
@@ -49,7 +77,18 @@ async def read_json(redis, name, default):
         # historical candle. Keep only the current forming minute.
         minute = minute_start(now_ms())
         return [bar for bar in value if bar.get("closed") is not False or bar["timestamp"] == minute]
+    if name.endswith(":minute-prefix"):
+        return [bar for bar in value if isinstance(bar, dict) and bar.get("closed") is True]
     return value
+
+
+async def read_strategy_minutes(redis, symbol, now=None):
+    eff_now = now_ms() if now is None else int(now)
+    prefix_rows, minute_rows = await asyncio.gather(
+        read_json(redis, key(symbol, "minute-prefix"), []),
+        read_json(redis, key(symbol, "minute"), []),
+    )
+    return merge_strategy_minutes(prefix_rows, minute_rows, eff_now)
 
 
 WS_MARKET = "wss://fstream.binance.com/market/stream"
@@ -61,12 +100,13 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def missing_minutes(bars, now):
+def missing_minutes(bars, now, *, start=None):
     """Check the actual natural-minute grid, not just the number of records."""
     indexed = {b["timestamp"]: b for b in bars}
     current = minute_start(now)
+    lo = window_start(now) if start is None else start
     return [
-        stamp for stamp in range(window_start(now), current + MINUTE, MINUTE)
+        stamp for stamp in range(lo, current + MINUTE, MINUTE)
         if stamp not in indexed or (stamp != current and not indexed[stamp].get("closed", True))
     ]
 
@@ -105,6 +145,7 @@ class ContractCollector:
         self.connect = connect or websockets.connect
         self.minute_slots = asyncio.Semaphore(4)
         self.minutes = {}
+        self.prefix = {}
         self.quotes = {}
         self.funding = {}
         self.daily_current = {}
@@ -115,6 +156,7 @@ class ContractCollector:
 
     async def load(self, symbols):
         self.minutes = {}
+        self.prefix = {}
         self.quotes, self.funding, self.daily_current = {}, {}, {}
         self.dirty.clear()
         now = now_ms()
@@ -122,6 +164,7 @@ class ContractCollector:
             mark = await read_json(self.redis, key(symbol, "mark"), None)
             if mark:
                 self.funding[symbol] = mark
+            prefix_rows = await read_json(self.redis, key(symbol, "minute-prefix"), [])
             rows = await read_json(self.redis, key(symbol, "minute"), [])
             cached = merge_minutes([], rows, now)
             # Legacy snapshots have no close flag. Their final historical bar
@@ -133,6 +176,8 @@ class ContractCollector:
                 }
                 for b in cached
             }
+            kept_prefix = merge_prefix_minutes(prefix_rows, rows, now)
+            self.prefix[symbol] = {b["timestamp"]: b for b in kept_prefix}
             if cached:
                 self.dirty.add((symbol, "analysis"))
             if cached and any("closed" not in b for b in cached):
@@ -140,6 +185,16 @@ class ContractCollector:
 
     def update_minute(self, symbol, row, now):
         stamp = row["timestamp"]
+        if prefix_start(now) <= stamp < window_start(now):
+            if row.get("closed") is not True:
+                return
+            p_rows = self.prefix.setdefault(symbol, {})
+            previous = p_rows.get(stamp)
+            if previous and all(previous.get(k) == value for k, value in row.items()):
+                return
+            p_rows[stamp] = {**row, "received_at_ms": now}
+            self.dirty.add((symbol, "minute"))
+            return
         if not window_start(now) <= stamp <= minute_start(now):
             return
         rows = self.minutes[symbol]
@@ -160,14 +215,15 @@ class ContractCollector:
     async def repair_minutes(self, symbol):
         async with self.minute_slots:
             now = now_ms()
-            missing = missing_minutes(self.minutes[symbol].values(), now)
+            combined = (*self.prefix.get(symbol, {}).values(), *self.minutes[symbol].values())
+            missing = missing_minutes(combined, now, start=prefix_start(now))
             if not missing:
                 return
             # Start at the earliest gap; do not refetch a full day for a short
             # disconnect. Incoming WS events continue meanwhile.
             start = missing[0]
             count = (minute_start(now) - start) // MINUTE + 1
-            fresh = await self.client.klines(symbol, "1m", start, limit=1500 if count == 1440 else count)
+            fresh = await self.client.klines(symbol, "1m", start, limit=1500 if count >= 1440 else count)
             for bar in fresh:
                 stamp = bar["timestamp"]
                 # A REST snapshot begun before live updates must not overwrite
@@ -232,10 +288,16 @@ class ContractCollector:
                 analyses[symbol] = sorted(self.minutes[symbol].values(), key=lambda b: b["timestamp"])
             elif kind == "minute":
                 rows = self.minutes[symbol]
+                p_rows = self.prefix.setdefault(symbol, {})
+                prefix_merged = merge_prefix_minutes(p_rows.values(), rows.values(), now)
+                self.prefix[symbol] = {row["timestamp"]: row for row in prefix_merged}
                 merged = merge_minutes([], rows.values(), now)
                 self.minutes[symbol] = {row["timestamp"]: row for row in merged}
                 if merged:
                     pipe.set(key(symbol, kind), json.dumps(merged), ex=MINUTE_TTL)
+                    writes += 1
+                if prefix_merged:
+                    pipe.set(key(symbol, "minute-prefix"), json.dumps(prefix_merged), ex=MINUTE_TTL)
                     writes += 1
             elif kind == "mark":
                 mark = self.funding[symbol]

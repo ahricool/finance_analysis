@@ -4,11 +4,15 @@ import json
 import logging
 import time
 
-from finance_analysis.contracts.service import key, read_json
+from finance_analysis.contracts.service import key, read_json, read_strategy_minutes
 from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS, SYMBOL, config, decision_period_ms
 from finance_analysis.crypto_strategy.service import active
 from finance_analysis.database.repositories import contracts, paper_trade
-from finance_analysis.paper_trade.strategies import FA_CORE_TYPES, fa_core_multiscale as fa_core, perpetual_drive as drive
+from finance_analysis.paper_trade.strategies import (
+    FA_CORE_TYPES,
+    fa_core_multiscale as fa_core,
+    perpetual_drive as drive,
+)
 from finance_analysis.paper_trade.strategy import MINUTE, STRATEGIES, closed_closes
 
 logger = logging.getLogger(__name__)
@@ -31,7 +35,8 @@ def _safe_json(raw):
 
 
 async def load_fa_peer_inputs(redis, symbols, now=None):
-    cutoff = (int(time.time() * 1000) if now is None else int(now)) // MINUTE * MINUTE
+    eff_now = int(time.time() * 1000) if now is None else int(now)
+    cutoff = eff_now // MINUTE * MINUTE
     ordered = sorted(set(symbols) | {SYMBOL})
     pipe = redis.pipeline(transaction=False)
     for sym in ordered:
@@ -39,8 +44,8 @@ async def load_fa_peer_inputs(redis, symbols, now=None):
         pipe.get(key(sym, "metrics"))
         pipe.get(key(sym, "book"))
     raw = await pipe.execute()
-    minute_lists = await asyncio.gather(*(read_json(redis, key(sym, "minute"), []) for sym in ordered))
-    daily_lists = await asyncio.gather(*(asyncio.to_thread(contracts.daily, sym, 16) for sym in ordered))
+    minute_lists = await asyncio.gather(*(read_strategy_minutes(redis, sym, eff_now) for sym in ordered))
+    daily_lists = await asyncio.gather(*(asyncio.to_thread(contracts.daily, sym, 20) for sym in ordered))
     peers = []
     for idx, sym in enumerate(ordered):
         quote = _safe_json(raw[3 * idx])
@@ -49,10 +54,16 @@ async def load_fa_peer_inputs(redis, symbols, now=None):
         buy_share = ((metrics or {}).get("list_metrics", {}).get("buy_share") or {}).get("value")
         if buy_share is None and isinstance(metrics, dict):
             buy_share = metrics.get("buy_share")
-        closed_bars = [
-            row for row in minute_lists[idx]
-            if isinstance(row, dict) and row.get("closed") is True and int(row.get("timestamp", cutoff)) < cutoff
-        ]
+        closed_bars = []
+        for row in minute_lists[idx]:
+            if not isinstance(row, dict) or row.get("closed") is not True:
+                continue
+            try:
+                ts = int(row["timestamp"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if ts < cutoff:
+                closed_bars.append(row)
         peers.append({
             "symbol": sym,
             "bars": closed_bars,
