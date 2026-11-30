@@ -19,7 +19,7 @@ from finance_analysis.integrations.crypto.account_records import usdt_perpetual_
 
 from .config import DemoConfig
 from .ledger import attributed_trades, ownership, performance
-from .strategies import WINDOW_STRATEGIES, perpetual_drive as drive
+from .strategies import FA_CORE_TYPES, WINDOW_STRATEGIES, fa_core_multiscale as fa_core, perpetual_drive as drive
 from .strategy import D, STRATEGIES, closed_closes, contract_rule, filters, floor_step, sized_quantity, validate_order
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,26 @@ TERMINAL = {
     "FINISHED": "FINISHED",
 }
 WEEK = 7 * 86400_000
+RECOVERABLE_PRECLAIM_CLOSE_REASONS = frozenset({
+    "INTENT_EXPIRED",
+    "POSITION_CHANGED_CONFIRM_AGAIN",
+    "DEMO_QUOTE_STALE",
+    "DEMO_TRADING_SESSION_UNVERIFIED",
+    "UNRESOLVED_ORDER",
+})
+
+
+def _signal_max_age_ms(strategy: dict | None) -> int:
+    return 180_000 if (strategy and strategy.get("strategy_type") in FA_CORE_TYPES) else 90_000
+
+
+def _can_retry_unclaimed_close(existing: dict | None) -> bool:
+    """Only replace a terminal close intent that was provably never claimed for exchange submission."""
+    if not existing or (existing.get("payload") or {}).get("exchange_request"):
+        return False
+    if existing["status"] == "BLOCKED":
+        return existing.get("reason") in RECOVERABLE_PRECLAIM_CLOSE_REASONS
+    return existing["status"] == "FAILED"
 
 
 def now_ms():
@@ -428,14 +448,19 @@ class PaperRuntime:
         i, symbol, payload = intent["id"], intent["symbol"], intent["payload"]
         if not await self.leader.renew():
             return
+        strategy = (
+            next((s for s in await db(repo.strategies) if s["symbol"] == intent["strategy"]), None)
+            if intent.get("strategy")
+            else None
+        )
+        max_signal_age = _signal_max_age_ms(strategy)
         if now_ms() - ms(intent["created_at"]) > 120_000 or (
-            intent["bar_time"] and now_ms() - intent["bar_time"] > 90_000
+            intent["bar_time"] and now_ms() - intent["bar_time"] > max_signal_age
         ):
             await db(repo.transition, i, "BLOCKED", "INTENT_EXPIRED", None, "QUEUED")
             return
         if now_ms() - self.view["sync_started"] > 60_000:
             return
-        strategy = next((s for s in await db(repo.strategies) if s["symbol"] == intent["strategy"]), None)
         pos = position_for(self.view["positions"], symbol)
         actual, managed, conflict = ownership(symbol, self.view["positions"], trades)
         claimed = False
@@ -501,6 +526,11 @@ class PaperRuntime:
                         payload.get("exit_profile"), strategy["stop_pct"]
                     ):
                         raise ValueError("DRIVE_ENTRY_PROFILE_MISSING")
+                elif strategy and strategy["strategy_type"] in FA_CORE_TYPES:
+                    if payload.get("strategy_type") != strategy["strategy_type"] or not fa_core.valid_profile(
+                        payload.get("exit_profile"), strategy["stop_pct"]
+                    ):
+                        raise ValueError("FA_CORE_PROFILE_MISSING")
                 if (
                     not strategy
                     or not strategy["enabled"]
@@ -603,7 +633,7 @@ class PaperRuntime:
                 recent = position_for(latest_positions, symbol)
                 if not recent or D(recent["positionAmt"]) != actual or D(recent["entryPrice"]) != D(pos["entryPrice"]):
                     raise ValueError("POSITION_CHANGED_CONFIRM_AGAIN")
-            if intent["bar_time"] and now_ms() - intent["bar_time"] > 90_000:
+            if intent["bar_time"] and now_ms() - intent["bar_time"] > max_signal_age:
                 raise ValueError("SIGNAL_EXPIRED")
             if not await self.leader.renew():
                 return
@@ -687,6 +717,76 @@ class PaperRuntime:
             return {"initial_stop": profile["initial_stop"]}, True
         return {"initial_stop": profile["initial_stop"]}, False
 
+    async def fa_core_position(self, symbol, position, actual, trades, active):
+        """Advance the frozen 2-tier 24h-ATR ratchet on exchange marks & post-fill closed minutes."""
+        entries = [
+            t for t in trades
+            if t["symbol"] == symbol and t["strategy"] == symbol and t.get("intent_action") == "SIGNAL"
+        ]
+        if not entries:
+            await db(repo.status, symbol, "FA_CORE_PROFILE_MISSING")
+            return {}, False
+        entry = max(entries, key=lambda t: (t["time"], int(t["id"])))
+        intent = await db(repo.get_intent, entry["intent_id"])
+        profile = (intent or {}).get("payload", {}).get("exit_profile")
+        if not fa_core.valid_profile(profile):
+            await db(repo.status, symbol, "FA_CORE_PROFILE_MISSING")
+            return {}, False
+        payload = intent["payload"]
+        stage = payload.get("ratchet_stage", 0)
+        intent_trades = [t for t in entries if t["intent_id"] == entry["intent_id"]]
+        fill_time = max(int(t["time"]) for t in intent_trades)
+        fill_entry = position["entryPrice"]
+        now_val = now_ms()
+        bars = await read_json(self.redis, key(symbol, "minute"), [])
+        profile, stage = fa_core.advance_peaks_from_bars(
+            profile,
+            stage,
+            fill_entry,
+            bars,
+            actual,
+            entry_time=fill_time,
+            now=now_val,
+        )
+        ext = fa_core.trailing_meso_extension(bars, (now_val // 60_000) * 60_000)
+        if ext is not None:
+            profile = {**profile, "meso_ext": f"{ext:.3f}"}
+        else:
+            profile = {k: v for k, v in profile.items() if k != "meso_ext"}
+        try:
+            climax = float(profile.get("meso_ext", 0.0) or 0.0) >= 3.2
+            stage, triggered, r_rsn, profile = fa_core.ratchet_check(
+                profile, stage, fill_entry, position["markPrice"], actual, climax=climax,
+            )
+        except (KeyError, ValueError, ArithmeticError):
+            await db(repo.status, symbol, "FA_CORE_MARK_UNAVAILABLE")
+            stage = payload.get("ratchet_stage", stage)
+            triggered = payload.get("ratchet_triggered", False)
+            r_rsn = payload.get("ratchet_reason") or "FA_CORE_RATCHET"
+        stage, triggered, saved_reason = await db(
+            repo.drive_ratchet, intent["id"], stage, triggered, profile, r_rsn,
+        )
+        if triggered:
+            if not any(i["action"] == "CLOSE" for i in active):
+                close_id = uuid.uuid5(
+                    uuid.NAMESPACE_URL, f"paper-facore-exit:{intent['id']}:{actual.normalize()}"
+                ).hex
+                existing = await db(repo.get_intent, close_id)
+                while _can_retry_unclaimed_close(existing):
+                    close_id = uuid.uuid5(uuid.NAMESPACE_URL, f"paper-facore-retry:{close_id}").hex
+                    existing = await db(repo.get_intent, close_id)
+                queued = existing or await db(
+                    repo.queue,
+                    close_id,
+                    symbol,
+                    "CLOSE",
+                    {"exit_reason": saved_reason or r_rsn or "FA_CORE_RATCHET", "entry_intent": intent["id"]},
+                    symbol,
+                )
+                await db(repo.status, symbol, "FA_CORE_EXIT_" + queued["status"])
+            return {"initial_stop": profile["initial_stop"]}, True
+        return {"initial_stop": profile["initial_stop"]}, False
+
     async def evaluate_strategy(self, strategy, trades, income):
         symbol = strategy["symbol"]
         actual, managed, conflict = ownership(symbol, self.view["positions"], trades)
@@ -715,6 +815,9 @@ class PaperRuntime:
             if strategy["strategy_type"] == drive.TYPE:
                 position = position_for(self.view["positions"], symbol)
                 protection_payload, drive_exit = await self.drive_position(symbol, position, actual, trades, active)
+            elif strategy["strategy_type"] in FA_CORE_TYPES:
+                position = position_for(self.view["positions"], symbol)
+                protection_payload, drive_exit = await self.fa_core_position(symbol, position, actual, trades, active)
             # Keep the already-created exchange protection alive while paused.
             protection = [i for i in active if i["action"] == "PROTECT"]
             entries = [t for t in trades if t["symbol"] == symbol and t["strategy"] == symbol]
@@ -758,37 +861,51 @@ class PaperRuntime:
         if symbol not in self.view["shared_symbols"]:
             await db(repo.status, symbol, "SIGNAL_SOURCE_REMOVED")
             return
-        bars = await read_json(self.redis, key(symbol, "minute"), [])
         stamp = now_ms()
-        if strategy["strategy_type"] == drive.TYPE:
-            if drive.BENCHMARK not in self.view["shared_symbols"]:
-                await db(repo.status, symbol, "DRIVE_BENCHMARK_REMOVED")
+        if strategy["strategy_type"] in FA_CORE_TYPES:
+            from finance_analysis.crypto_strategy.observe import load_fa_peer_inputs
+
+            period_ms = int(strategy.get("eval_minutes", 240)) * 60_000
+            if stamp // period_ms * period_ms <= strategy["cursor"]:
                 return
-            try:
-                rule = contract_rule(self.rules, symbol)
-            except ValueError as exc:
-                await db(repo.status, symbol, str(exc))
+            if not 15_000 <= stamp % period_ms <= 180_000:
                 return
-            if rule.get("underlyingType") != "COIN":
-                await db(repo.status, symbol, "DRIVE_CRYPTO_ONLY")
-                return
-            # Same durable closed-5m cursor as EMA; avoid daily reads between decisions.
-            if stamp // drive.PERIOD * drive.PERIOD <= strategy["cursor"]:
-                return
-            if not 15_000 <= stamp % drive.PERIOD <= 90_000:
-                return
-            benchmark = bars if symbol == drive.BENCHMARK else await read_json(
-                self.redis, key(drive.BENCHMARK, "minute"), []
-            )
-            daily = await db(contracts.daily, symbol, 17)
-            signal = WINDOW_STRATEGIES[strategy["strategy_type"]](bars, benchmark, daily, stamp, strategy)
+            peers = await load_fa_peer_inputs(self.redis, self.view.get("shared_symbols") or [symbol], stamp)
+            cur_side = 1 if (managed and actual > 0) else (-1 if (managed and actual < 0) else 0)
+            signal = fa_core.evaluate_single_contract(symbol, peers, stamp, strategy, current_side=cur_side)
         else:
-            closed = closed_closes(bars, stamp, strategy["slow"] * 3 + 1)
-            signal = None
-            if closed:
-                bar, closes = closed
-                direction, evidence = STRATEGIES[strategy["strategy_type"]](closes, strategy)
-                signal = bar, direction, {**evidence, "production_close": str(closes[-1]), "strategy_type": strategy["strategy_type"]}
+            bars = await read_json(self.redis, key(symbol, "minute"), [])
+            if strategy["strategy_type"] == drive.TYPE:
+                if drive.BENCHMARK not in self.view["shared_symbols"]:
+                    await db(repo.status, symbol, "DRIVE_BENCHMARK_REMOVED")
+                    return
+                try:
+                    rule = contract_rule(self.rules, symbol)
+                except ValueError as exc:
+                    await db(repo.status, symbol, str(exc))
+                    return
+                if rule.get("underlyingType") != "COIN":
+                    await db(repo.status, symbol, "DRIVE_CRYPTO_ONLY")
+                    return
+                # Same durable closed-5m cursor as EMA; avoid daily reads between decisions.
+                if stamp // drive.PERIOD * drive.PERIOD <= strategy["cursor"]:
+                    return
+                if not 15_000 <= stamp % drive.PERIOD <= 90_000:
+                    return
+                benchmark = bars if symbol == drive.BENCHMARK else await read_json(
+                    self.redis, key(drive.BENCHMARK, "minute"), []
+                )
+                daily = await db(contracts.daily, symbol, 17)
+                signal = WINDOW_STRATEGIES[strategy["strategy_type"]](bars, benchmark, daily, stamp, strategy)
+            else:
+                closed = closed_closes(bars, stamp, strategy["slow"] * 3 + 1)
+                signal = None
+                if closed:
+                    bar, closes = closed
+                    direction, evidence = STRATEGIES[strategy["strategy_type"]](closes, strategy)
+                    signal = bar, direction, {
+                        **evidence, "production_close": str(closes[-1]), "strategy_type": strategy["strategy_type"],
+                    }
         if not signal:
             if strategy["enabled"] and not managed and not conflict and not active:
                 await db(repo.status, symbol, "WAITING_FRESH_CLOSED_BARS")

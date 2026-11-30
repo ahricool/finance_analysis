@@ -5,7 +5,13 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from finance_analysis.core.time import utc_now
-from finance_analysis.crypto_strategy.catalog import CATALOG, INTERVAL_SECONDS, SYMBOL, config
+from finance_analysis.crypto_strategy.catalog import (
+    CATALOG,
+    INTERVAL_SECONDS,
+    SYMBOL,
+    config,
+    decision_period_ms,
+)
 from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod as Period
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot
 from finance_analysis.database.models.paper_trade import PaperAccountSnapshot, PaperIntent, PaperStrategy
@@ -38,8 +44,11 @@ def activate_paper(session, strategy, view, now):
     if selected is None:
         selected = PaperStrategy(symbol=SYMBOL)
         session.add(selected)
-    selected.config, selected.enabled, selected.updated_at = config(strategy), True, now
-    selected.status, selected.cursor = "WAITING", int(now.timestamp()) // 300 * 300_000
+    cfg = config(strategy)
+    period_ms = decision_period_ms(cfg)
+    selected.config, selected.enabled, selected.updated_at = cfg, True, now
+    selected.status = "WAITING"
+    selected.cursor = int(now.timestamp() * 1000) // period_ms * period_ms
 
 
 def switch(environment, strategy, actor):
@@ -67,7 +76,9 @@ def switch(environment, strategy, actor):
         if previous:
             previous.end_equity, previous.ended_at = equity, now
             session.flush()
-        session.add(Period(environment=environment, strategy=strategy, actor_id=actor, started_at=now, start_equity=equity))
+        session.add(
+            Period(environment=environment, strategy=strategy, actor_id=actor, started_at=now, start_equity=equity)
+        )
 
 
 def overview():
@@ -75,6 +86,8 @@ def overview():
         items = {k: dict(v, key=k, parameters=config(k), periods=[], paper=None, live=None) for k, v in CATALOG.items()}
         selected = {"paper": None, "live": None}
         for r in session.scalars(select(Period).order_by(Period.id.desc())):
+            if r.strategy not in items:
+                continue
             item = items[r.strategy]
             pnl = None if r.end_equity is None else r.end_equity - r.start_equity
             item["periods"].append(dict(environment=r.environment, start=r.started_at, end=r.ended_at, profit=pnl,

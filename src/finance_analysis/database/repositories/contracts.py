@@ -1,9 +1,39 @@
 """Contract universe and native confirmed daily candle persistence."""
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 
 from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.contracts import FuturesContract, FuturesDailyBar, FuturesMetricSample
+
+
+class ContractInUseError(Exception):
+    """Raised when a shared contract cannot be removed due to open simulation positions."""
+
+
+def delete_contract(session: Session, symbol: str) -> bool:
+    """Lock the target `FuturesContract` row `FOR UPDATE` and block removal if an open simulation trade exists."""
+    from finance_analysis.database.models.crypto_simulation import SimulationTrade
+    from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
+
+    target = symbol.upper().strip()
+    contract = session.get(FuturesContract, target, with_for_update=True)
+    if contract is None:
+        return False
+
+    open_strategy = session.scalar(
+        select(SimulationTrade.strategy)
+        .where(SimulationTrade.symbol == target, SimulationTrade.closed.is_(None))
+        .limit(1)
+    )
+    if open_strategy is not None:
+        raise ContractInUseError(f"合约 {target} 在模拟策略 {open_strategy} 中仍有未平仓持仓，请待平仓后再删除")
+
+    pref = session.get(MinuteForecastPreference, target)
+    if pref is not None:
+        session.delete(pref)
+    session.delete(contract)
+    return True
 
 
 def contracts():

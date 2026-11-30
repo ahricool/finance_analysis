@@ -7,8 +7,15 @@ from pydantic import BaseModel, Field, model_validator
 
 class StrategyConfig(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    strategy_type: Literal["ema_cross", "perpetual_drive"] = "ema_cross"
+    strategy_type: Literal[
+        "ema_cross",
+        "perpetual_drive",
+        "fa_core_elite_1x",
+        "fa_core_growth_155x",
+        "fa_strict_trigger_1h",
+    ] = "ema_cross"
     symbol: str = Field(pattern=r"^[A-Z0-9]{2,32}$")
+    eval_minutes: int = Field(default=5, ge=1, le=1440)
     fast: int | None = Field(default=None, ge=2, le=40)
     slow: int | None = Field(default=None, ge=3, le=90)
     drive_range_pct: Decimal = Field(default=Decimal("0.8"), gt=0, le=10)

@@ -76,13 +76,14 @@ async def add(payload: ContractCreate, db: Session = Depends(get_db)):
 
 @router.delete("/contracts/{symbol}", status_code=204, dependencies=[Depends(require_admin)])
 def delete(symbol: str, db: Session = Depends(get_db)):
-    contract = db.get(FuturesContract, symbol, with_for_update=True)
-    if contract is None:
+    try:
+        removed = repository.delete_contract(db, symbol)
+    except repository.ContractInUseError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    if not removed:
+        db.rollback()
         raise HTTPException(404, "合约不存在")
-    pref = db.get(MinuteForecastPreference, symbol)
-    if pref is not None:
-        db.delete(pref)
-    db.delete(contract)
     db.commit()
 
 

@@ -1,16 +1,180 @@
-"""Code-owned crypto strategy presets, shared by Demo and Live observation."""
+"""Code-owned crypto strategy presets, shared by Simulation, Demo and Live observation."""
+
 INTERVAL_SECONDS = 5
 SYMBOL = "ETHUSDT"
+
 CATALOG = {
-    "ema_cross": {"name": "EMA Cross", "description": "ETHUSDT · 闭合 5 分钟 EMA 9/21 交叉", "backtest": None},
-    "perpetual_drive": {"name": "Perpetual Drive", "description": "ETHUSDT · UTC 驱动窗口与相对 BTC 强度", "backtest": None},
+    "fa_core_elite_1x": {
+        "name": "FA 核心精选 1x",
+        "description": "全池分层 Top-3 · 4h 多尺度 Q̃(S,Ẽ,M,D) + 回踩/压缩突破 + 主动买盘/门控费率 + 24h-ATR 棘轮",
+        "backtest": 429.97,
+        "research": {
+            "cagr_pct": 48.35,
+            "max_dd_pct": 10.57,
+            "sharpe": 2.07,
+            "calmar": 4.57,
+            "eval_minutes": 240,
+            "scope": "全池 19 合约分层 Top-3（1.0× 无杠杆）",
+        },
+    },
+    "fa_core_growth_155x": {
+        "name": "FA 核心进取 1.55x",
+        "description": "14 原生合约 Top-3 · 4h 多尺度 Q̃ + 回踩/压缩突破 + 主动买盘/门控费率 + 24h-ATR 棘轮（1.55× 目标波动）",
+        "backtest": 480.80,
+        "research": {
+            "cagr_pct": 54.53,
+            "max_dd_pct": 15.09,
+            "sharpe": 1.85,
+            "calmar": 3.61,
+            "eval_minutes": 240,
+            "scope": "14 原生 1x 合约 Top-3（1.55× 进取）",
+        },
+    },
+    "fa_strict_trigger_1h": {
+        "name": "FA 顺势突破 1h",
+        "description": "全池分层 Top-4 · 1h 评估 · 宏观 Q̃ 同向下强制要求受控回踩恢复或波动压缩/测试边界突破触发",
+        "backtest": 302.50,
+        "research": {
+            "cagr_pct": 33.73,
+            "max_dd_pct": 9.48,
+            "sharpe": 1.67,
+            "calmar": 3.56,
+            "eval_minutes": 60,
+            "scope": "全池 19 合约分层 Top-4（1.0× 超低回撤）",
+        },
+    },
+    "ema_cross": {
+        "name": "EMA Cross",
+        "description": "ETHUSDT · 闭合 5 分钟 EMA 9/21 交叉",
+        "backtest": None,
+        "research": None,
+    },
+    "perpetual_drive": {
+        "name": "Perpetual Drive",
+        "description": "ETHUSDT · UTC 驱动窗口与相对 BTC 强度",
+        "backtest": None,
+        "research": None,
+    },
+}
+
+_PRESET_OVERRIDES = {
+    "fa_core_elite_1x": {
+        "portfolio": True,
+        "scope_symbol": "多合约 Top-3 (1.0x)",
+        "eval_minutes": 240,
+        "universe_policy": "all19_tiered",
+        "top_k": 3,
+        "cluster_cap": 2,
+        "w_macro": 0.46,
+        "w_meso": 0.34,
+        "w_cont": 0.24,
+        "w_brk": 0.16,
+        "w_flow": 0.10,
+        "w_carry": 0.16,
+        "entry_th": 0.30,
+        "hold_th": -0.08,
+        "incumbent_bonus": 0.06,
+        "max_gross_leverage": 1.00,
+        "max_slot_leverage": 0.45,
+        "target_port_vol": 0.30,
+        "sl_r": "2.30",
+        "t1_trig_r": "2.15",
+        "t1_lock_r": "0.35",
+        "t2_trig_r": "3.65",
+        "trail_r": "1.55",
+        "max_ext_atr": 2.40,
+        "require_trigger": False,
+        "leverage_limit": 2,
+        "stop_pct": "8",
+        "max_loss": "250",
+    },
+    "fa_core_growth_155x": {
+        "portfolio": True,
+        "scope_symbol": "14原生 Top-3 (1.55x)",
+        "eval_minutes": 240,
+        "universe_policy": "primary14_1x",
+        "top_k": 3,
+        "cluster_cap": 2,
+        "w_macro": 0.46,
+        "w_meso": 0.34,
+        "w_cont": 0.24,
+        "w_brk": 0.16,
+        "w_flow": 0.10,
+        "w_carry": 0.16,
+        "entry_th": 0.30,
+        "hold_th": -0.08,
+        "incumbent_bonus": 0.06,
+        "max_gross_leverage": 1.55,
+        "max_slot_leverage": 0.55,
+        "target_port_vol": 0.38,
+        "sl_r": "2.30",
+        "t1_trig_r": "2.15",
+        "t1_lock_r": "0.35",
+        "t2_trig_r": "3.65",
+        "trail_r": "1.55",
+        "max_ext_atr": 2.40,
+        "require_trigger": False,
+        "leverage_limit": 2,
+        "stop_pct": "8",
+        "max_loss": "300",
+    },
+    "fa_strict_trigger_1h": {
+        "portfolio": True,
+        "scope_symbol": "多合约 Top-4 (1h突破)",
+        "eval_minutes": 60,
+        "universe_policy": "all19_tiered",
+        "top_k": 4,
+        "cluster_cap": 2,
+        "w_macro": 0.50,
+        "w_meso": 0.35,
+        "w_cont": 0.25,
+        "w_brk": 0.25,
+        "w_flow": 0.0,
+        "w_carry": 0.0,
+        "entry_th": 0.30,
+        "hold_th": -0.08,
+        "incumbent_bonus": 0.06,
+        "max_gross_leverage": 1.00,
+        "max_slot_leverage": 0.45,
+        "target_port_vol": 0.30,
+        "sl_r": "2.30",
+        "t1_trig_r": "2.15",
+        "t1_lock_r": "0.35",
+        "t2_trig_r": "3.65",
+        "trail_r": "1.55",
+        "max_ext_atr": 2.40,
+        "require_trigger": True,
+        "leverage_limit": 2,
+        "stop_pct": "8",
+        "max_loss": "250",
+    },
 }
 
 
 def config(key):
-    return {
-        "symbol": SYMBOL, "strategy_type": key, "name": CATALOG[key]["name"], "direction": "BOTH",
-        "fast": 9, "slow": 21, "notional": "100", "margin": "100", "max_position": "100",
-        "leverage_limit": 10, "max_loss": "10", "stop_pct": "2", "drive_range_pct": "0.8",
-        "drive_move_pct": "1.2", "drive_efficiency": "0.48", "drive_relative_pct": "0.8",
+    base = {
+        "symbol": SYMBOL,
+        "strategy_type": key,
+        "name": CATALOG[key]["name"],
+        "direction": "BOTH",
+        "fast": 9,
+        "slow": 21,
+        "notional": "100",
+        "margin": "100",
+        "max_position": "100",
+        "leverage_limit": 10,
+        "max_loss": "10",
+        "stop_pct": "2",
+        "drive_range_pct": "0.8",
+        "drive_move_pct": "1.2",
+        "drive_efficiency": "0.48",
+        "drive_relative_pct": "0.8",
     }
+    if key in _PRESET_OVERRIDES:
+        base.update(_PRESET_OVERRIDES[key])
+    return base
+
+
+def decision_period_ms(cfg_or_key) -> int:
+    cfg = config(cfg_or_key) if isinstance(cfg_or_key, str) else cfg_or_key
+    return int(cfg.get("eval_minutes", 5)) * 60_000

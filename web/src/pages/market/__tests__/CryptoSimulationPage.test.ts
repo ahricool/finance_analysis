@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
 import { expect, it, vi } from 'vitest';
 import { loadSimulation } from '@/api/cryptoStrategy';
 import CryptoSimulationPage from '../CryptoSimulationPage.vue';
@@ -7,22 +8,51 @@ vi.mock('@/api/cryptoStrategy', async (original) => ({
   ...await original<typeof import('@/api/cryptoStrategy')>(), loadSimulation: vi.fn(),
 }));
 
-it('displays both accounts, polls and releases the request on navigation', async () => {
+it('displays portfolio and single-symbol accounts, open positions, polling and abort on unmount', async () => {
   vi.useFakeTimers();
-  const item = {
+  const singleItem = {
     strategy: 'ema_cross', name: 'EMA Cross', status: 'WAITING_QUOTE', symbol: 'ETHUSDT',
     started: 1000, evaluated: 1000, quote_time: null, price: null, realized: 0, unrealized: 0,
     equity: 1000, trades: [],
   };
+  const portfolioItem = {
+    strategy: 'fa_core_elite_1x',
+    name: 'FA 核心精选 1x',
+    symbol: '多合约 Top-3 (1.0x)',
+    portfolio: true,
+    research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '全池' },
+    status: 'RUNNING',
+    started: 1000,
+    evaluated: 2000,
+    quote_time: 2000,
+    price: 2500,
+    realized: 35,
+    unrealized: 12.5,
+    equity: 1047.5,
+    open_positions: [
+      { symbol: 'BTCUSDT', quantity: 0.005, entry: 90000, mark: 92500, unrealized: 12.5, stage: 1 },
+    ],
+    trades: [
+      { symbol: 'SOLUSDT', stage: 2, opened: 1000, closed: 1500, quantity: 2, entry: 180, exit: 197.5, profit: 35, reason: 'RATCHET_TRAIL' },
+      { symbol: 'BTCUSDT', stage: 1, opened: 1000, closed: 1800, quantity: 0.01, entry: 90000, exit: 92000, profit: 20, reason: 'REBALANCE_TRIM' },
+    ],
+  };
   vi.mocked(loadSimulation).mockResolvedValue({
-    initial_equity: 1000, items: [item, { ...item, strategy: 'perpetual_drive', name: 'Perpetual Drive' }],
+    initial_equity: 1000,
+    items: [portfolioItem, singleItem, { ...singleItem, strategy: 'perpetual_drive', name: 'Perpetual Drive' }],
   });
-  const wrapper = mount(CryptoSimulationPage);
+  const wrapper = mount(CryptoSimulationPage, { global: { plugins: [createPinia()] } });
   try {
     await flushPromises();
-    expect(wrapper.findAll('article')).toHaveLength(2);
+    expect(wrapper.findAll('article')).toHaveLength(3);
+    expect(wrapper.text()).toContain('FA 核心精选 1x');
+    expect(wrapper.text()).toContain('+48.35%');
+    expect(wrapper.text()).toContain('BTCUSDT');
+    expect(wrapper.text()).toContain('1档锁盈');
+    expect(wrapper.text()).toContain('2档峰值追踪');
+    expect(wrapper.text()).toContain('调仓减仓');
     expect(wrapper.text()).toContain('等待新报价');
-    expect(wrapper.text()).toContain('0.00%');
+    expect(wrapper.text()).toContain('4.75%');
     await vi.advanceTimersByTimeAsync(5000);
     expect(loadSimulation).toHaveBeenCalledTimes(2);
   } finally {

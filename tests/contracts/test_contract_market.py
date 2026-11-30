@@ -72,20 +72,22 @@ async def test_minute_initial_full_warmup_then_no_rest_when_complete(monkeypatch
     monkeypatch.setattr(service.time, "time", lambda: NOW / 1000)
     redis = Mock(get=AsyncMock(return_value=None), pipeline=Mock())
     redis.pipeline.return_value.execute = AsyncMock()
-    rows = [bar(t) for t in range(service.window_start(NOW), NOW + service.MINUTE, service.MINUTE)]
+    rows = [bar(t) for t in range(service.prefix_start(NOW), NOW + service.MINUTE, service.MINUTE)]
     client = Mock(klines=AsyncMock(return_value=rows))
     collector = service.ContractCollector(redis, client)
     await collector.load({"ETHUSDT"})
     await collector.repair_minutes("ETHUSDT")
-    client.klines.assert_awaited_once_with("ETHUSDT", "1m", service.window_start(NOW), limit=1500)
+    client.klines.assert_awaited_once_with("ETHUSDT", "1m", service.prefix_start(NOW), limit=1500)
     assert service.complete_minutes(collector.minutes["ETHUSDT"].values(), NOW)
     await collector.repair_minutes("ETHUSDT")
     assert client.klines.await_count == 1
     await collector.flush()
     pipe = redis.pipeline.return_value
     minute_write = next(call for call in pipe.set.call_args_list if call.args[0].endswith(":minute"))
+    prefix_write = next(call for call in pipe.set.call_args_list if call.args[0].endswith(":minute-prefix"))
     assert minute_write.kwargs["ex"] == 86400
     assert len(json.loads(minute_write.args[1])) == 1440
+    assert len(json.loads(prefix_write.args[1])) == 4
     assert not collector.minutes["ETHUSDT"][NOW]["closed"]
     assert collector.minutes["ETHUSDT"][NOW-service.MINUTE]["closed"]
 
@@ -187,8 +189,11 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     FuturesContract.__table__.create(engine)
     FuturesDailyBar.__table__.create(engine)
+    from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
     from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
     MinuteForecastPreference.__table__.create(engine)
+    SimulationAccount.__table__.create(engine)
+    SimulationTrade.__table__.create(engine)
     session_factory = sessionmaker(engine)
     api = FastAPI()
     api.include_router(crypto.router, prefix="/api/v1/crypto")
