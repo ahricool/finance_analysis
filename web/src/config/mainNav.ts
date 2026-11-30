@@ -84,6 +84,7 @@ export const cryptoNavItems: NavDestination[] = [
   { key: 'crypto-contracts', label: '合约行情', to: '/crypto/contracts', icon: Bitcoin },
   { key: 'crypto-paper-trade', label: 'Paper Trade', to: '/crypto/paper-trade', icon: FlaskConical, adminOnly: true },
   { key: 'crypto-live-trade', label: 'Live Trade', to: '/crypto/live-trade', icon: Wallet, adminOnly: true },
+  { key: 'crypto-simulation', label: '策略模拟', to: '/crypto/simulation', icon: ChartNoAxesCombined },
   { key: 'crypto-strategy', label: 'Strategy', to: '/crypto/strategy', icon: Sigma, adminOnly: true },
 ];
 

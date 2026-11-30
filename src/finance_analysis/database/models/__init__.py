@@ -168,3 +168,7 @@ __all__.append("MinuteForecastPreference")
 from .crypto_strategy import CryptoStrategyPeriod
 
 __all__.append("CryptoStrategyPeriod")
+
+from .crypto_simulation import SimulationAccount, SimulationTrade
+
+__all__.extend(["SimulationAccount", "SimulationTrade"])

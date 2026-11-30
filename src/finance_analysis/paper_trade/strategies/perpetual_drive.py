@@ -32,9 +32,9 @@ def candle(row):
     return o, h, low, c, volume, turnover
 
 
-def closed_window(bars, start, end, now):
+def closed_window(bars, start, end, now, *, require_forming=True):
     indexed = {row["timestamp"]: row for row in bars}
-    if now // MINUTE * MINUTE not in indexed:
+    if require_forming and now // MINUTE * MINUTE not in indexed:
         return None
     if any(t not in indexed or indexed[t].get("closed") is False for t in range(start, end, MINUTE)):
         return None
@@ -143,7 +143,7 @@ def qualifies(rows, market, config):
     }
 
 
-def evaluate(bars, benchmark, daily, now, config):
+def evaluate(bars, benchmark, daily, now, config, *, require_forming=True):
     """Only the first qualifying closed 5m decision in each causal hourly window.
 
     Overlapping hourly anchors last 120 minutes. The newest mature window wins
@@ -157,8 +157,8 @@ def evaluate(bars, benchmark, daily, now, config):
     for anchor in (newest, newest - HOUR):
         if not 12 * MINUTE <= end - anchor < 120 * MINUTE:
             continue
-        rows = closed_window(bars, anchor, end, now)
-        market = closed_window(benchmark, anchor, end, now)
+        rows = closed_window(bars, anchor, end, now, require_forming=require_forming)
+        market = closed_window(benchmark, anchor, end, now, require_forming=require_forming)
         if rows is None or market is None:
             return None
         atr = daily_atr(daily, anchor)
