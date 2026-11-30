@@ -13,14 +13,14 @@ def D(value):
     return result
 
 
-def closed_closes(bars, now, required):
+def closed_closes(bars, now, required, *, require_forming=True):
     # The collector refreshes the trailing minutes. Allow a short settling
     # interval and require a current-minute observation as evidence of refresh.
     end = now // PERIOD * PERIOD
     if now - end < 15_000 or now - end > 90_000:
         return None
     indexed = {bar["timestamp"]: bar for bar in bars}
-    if now // MINUTE * MINUTE not in indexed:
+    if require_forming and now // MINUTE * MINUTE not in indexed:
         return None
     start = end - required * PERIOD
     if any(stamp not in indexed or indexed[stamp].get("closed") is False

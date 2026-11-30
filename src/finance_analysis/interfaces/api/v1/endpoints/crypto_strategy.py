@@ -3,6 +3,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from finance_analysis.crypto_strategy import simulation
 from finance_analysis.crypto_strategy.service import overview, switch
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
 
@@ -24,3 +25,11 @@ def select_strategy(environment: Literal["paper", "live"], payload: Selection, u
         switch(environment, payload.strategy, user.id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
+
+
+simulation_router = APIRouter(dependencies=[Depends(private_no_store)])
+
+
+@simulation_router.get("")
+def simulations():
+    return simulation.overview()

@@ -98,11 +98,17 @@ async def test_trader_owns_independent_lease_and_stops_exchange_modules(monkeypa
         finally:
             stopped.add(name)
 
+    async def simulation():
+        started.add("simulation")
+        await service.stop_event.wait()
+        stopped.add("simulation")
+
     monkeypatch.setattr(service, "_run_options", options)
+    monkeypatch.setattr(service, "_run_simulation", simulation)
     monkeypatch.setattr(service, "_run_paper", lambda: exchange("paper"))
     monkeypatch.setattr(service, "_run_live", lambda: exchange("live"))
     task = asyncio.create_task(service.run())
-    await wait_until(lambda: keys.TRADER_HEARTBEAT_KEY in redis.hashes and len(started) == 3)
+    await wait_until(lambda: keys.TRADER_HEARTBEAT_KEY in redis.hashes and len(started) == 4)
     assert await redis.get(keys.LEADER_LOCK_KEY) == "market"
     assert await redis.get(keys.TRADER_LEADER_LOCK_KEY) == service.leader.token
     assert redis.hashes[keys.TRADER_HEARTBEAT_KEY]["lease_token"] == service.leader.token

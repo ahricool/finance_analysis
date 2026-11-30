@@ -125,6 +125,10 @@ class TraderService:
         from finance_analysis.intraday_options.scheduler import run
         await run(self.repository, {}, self.stop_event, bar_source=ConfirmedBarCache(self.repository))
 
+    async def _run_simulation(self):
+        from finance_analysis.crypto_strategy.simulation import run
+        await run(self.redis, self.stop_event)
+
     async def _run_paper(self):
         from finance_analysis.paper_trade.runtime import run_paper_trade
         await run_paper_trade(self.redis, self.leader)
@@ -149,6 +153,7 @@ class TraderService:
             logger.info("Trader leader acquired: %s", self.instance_id)
             jobs = [
                 asyncio.create_task(self._supervise("intraday_options", self._run_options), name="trader-options"),
+                asyncio.create_task(self._supervise("contract_simulation", self._run_simulation)),
                 asyncio.create_task(self._supervise("paper_trade", self._run_paper), name="trader-paper"),
                 asyncio.create_task(self._supervise("live_monitor", self._run_live), name="trader-live"),
             ]
@@ -162,7 +167,7 @@ class TraderService:
             self.request_stop()
             # Stop all exchange I/O immediately. The options scheduler already
             # owns a stop_event and drains its bounded computation pool.
-            for task in jobs[1:] + control:
+            for task in jobs[2:] + control:
                 task.cancel()
             await asyncio.gather(*jobs, *control, return_exceptions=True)
             try:

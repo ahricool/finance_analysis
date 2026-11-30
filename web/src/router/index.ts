@@ -76,6 +76,7 @@ const router = createRouter({
             { path: '', redirect: redirectWithQuery('/crypto/contracts') },
             { path: 'contracts', name: 'crypto-contracts', component: ContractsPage, meta: { title: '合约行情' } },
             { path: 'paper-trade', name: 'crypto-paper-trade', component: () => import('@/pages/market/PaperTradePage.vue'), meta: { title: 'Paper Trade', admin: true } },
+            { path: 'simulation', name: 'crypto-simulation', component: () => import('@/pages/market/CryptoSimulationPage.vue'), meta: { title: '策略模拟' } },
             { path: 'strategy', name: 'crypto-strategy', component: () => import('@/pages/market/CryptoStrategyPage.vue'), meta: { title: 'Strategy', admin: true } },
             { path: 'live-trade', name: 'crypto-live-trade', component: () => import('@/pages/market/LiveTradePage.vue'), meta: { title: 'Live Trade', admin: true } },
           ],

@@ -123,6 +123,7 @@ from .endpoints import prediction_markets
 router.include_router(prediction_markets.router, prefix='/prediction-markets', tags=['Prediction Markets'])
 
 from .endpoints import crypto_strategy
+router.include_router(crypto_strategy.simulation_router, prefix="/crypto/simulation", tags=["Crypto Simulation"])
 router.include_router(crypto_strategy.router, prefix="/crypto/strategy", tags=["Crypto Strategy"])
 
 from .endpoints import paper_trade
