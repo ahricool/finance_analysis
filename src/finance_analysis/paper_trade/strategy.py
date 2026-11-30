@@ -1,9 +1,8 @@
-"""Pure signal and Decimal order sizing; no exchange or persistence I/O."""
+"""Decimal order validation and sizing; no exchange or persistence I/O."""
 
 from decimal import Decimal, ROUND_DOWN
 
 MINUTE = 60_000
-PERIOD = 5 * MINUTE
 
 
 def D(value):
@@ -11,41 +10,6 @@ def D(value):
     if not result.is_finite():
         raise ValueError("Non-finite quantity or price")
     return result
-
-
-def closed_closes(bars, now, required, *, require_forming=True):
-    # The collector refreshes the trailing minutes. Allow a short settling
-    # interval and require a current-minute observation as evidence of refresh.
-    end = now // PERIOD * PERIOD
-    if now - end < 15_000 or now - end > 90_000:
-        return None
-    indexed = {bar["timestamp"]: bar for bar in bars}
-    if require_forming and now // MINUTE * MINUTE not in indexed:
-        return None
-    start = end - required * PERIOD
-    if any(stamp not in indexed or indexed[stamp].get("closed") is False
-           for stamp in range(start, end, MINUTE)):
-        return None
-    return end, [D(indexed[stamp - MINUTE]["close"]) for stamp in range(start + PERIOD, end + 1, PERIOD)]
-
-
-def ema(values, period):
-    alpha = D(2) / D(period + 1)
-    result = values[0]
-    for value in values[1:]:
-        result += alpha * (value - result)
-    return result
-
-
-def ema_cross(closes, config):
-    fast, slow = config["fast"], config["slow"]
-    pf, ps = ema(closes[:-1], fast), ema(closes[:-1], slow)
-    cf, cs = ema(closes, fast), ema(closes, slow)
-    direction = "LONG" if pf <= ps and cf > cs else "SHORT" if pf >= ps and cf < cs else None
-    return direction, {"fast_ema": str(cf), "slow_ema": str(cs), "previous_fast": str(pf), "previous_slow": str(ps)}
-
-
-STRATEGIES = {"ema_cross": ema_cross}
 
 
 def contract_rule(rules, symbol):

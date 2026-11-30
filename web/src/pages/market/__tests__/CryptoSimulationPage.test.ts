@@ -8,10 +8,10 @@ vi.mock('@/api/cryptoStrategy', async (original) => ({
   ...await original<typeof import('@/api/cryptoStrategy')>(), loadSimulation: vi.fn(),
 }));
 
-it('displays portfolio and single-symbol accounts, open positions, polling and abort on unmount', async () => {
+it('displays active and waiting portfolio accounts, open positions, polling and abort on unmount', async () => {
   vi.useFakeTimers();
-  const singleItem = {
-    strategy: 'ema_cross', name: 'EMA Cross', status: 'WAITING_QUOTE', symbol: 'ETHUSDT',
+  const waitingItem = {
+    strategy: 'fa_core_growth_155x', name: 'FA 核心进取 1.55x', status: 'WAITING_QUOTE', symbol: '14原生 Top-3 (1.55x)', portfolio: true,
     started: 1000, evaluated: 1000, quote_time: null, price: null, realized: 0, unrealized: 0,
     equity: 1000, trades: [],
   };
@@ -39,7 +39,7 @@ it('displays portfolio and single-symbol accounts, open positions, polling and a
   };
   vi.mocked(loadSimulation).mockResolvedValue({
     initial_equity: 1000,
-    items: [portfolioItem, singleItem, { ...singleItem, strategy: 'perpetual_drive', name: 'Perpetual Drive' }],
+    items: [portfolioItem, waitingItem, { ...waitingItem, strategy: 'fa_strict_trigger_1h', name: 'FA 顺势突破 1h', symbol: '多合约 Top-4 (1h突破)' }],
   });
   const wrapper = mount(CryptoSimulationPage, { global: { plugins: [createPinia()] } });
   try {

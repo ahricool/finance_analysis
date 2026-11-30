@@ -59,7 +59,7 @@ def data():
             owner = linked.get((row["symbol"], str(row["orderId"])))
         row["source"] = "STRATEGY" if owner and owner["strategy"] else "FA_MANUAL" if owner else "EXTERNAL"
     for s in strategies:
-        s["performance"] = performance(s["symbol"], trades, income, s.get("strategy_type", "ema_cross"))
+        s["performance"] = performance(s["symbol"], trades, income, s["strategy_type"])
         stats = s["performance"]
         stats["win_rate_pct"] = (
             str((D(stats["win_rate"]) * 100).quantize(D("0.01"))) if stats["win_rate"] is not None else None

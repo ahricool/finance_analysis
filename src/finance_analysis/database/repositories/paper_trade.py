@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from finance_analysis.core.time import utc_now
+from finance_analysis.crypto_strategy.catalog import decision_period_ms
 from finance_analysis.database import DatabaseManager
 from finance_analysis.integrations.crypto.account_records import normalize_ids, equity_history_point
 from finance_analysis.database.models.paper_trade import (
@@ -62,10 +63,6 @@ def opens_position(action, payload):
     return action == "SIGNAL" or (action == "MANUAL" and payload.get("reduce_only") is not True)
 
 
-def _strategy_period_ms(cfg: dict | None) -> int:
-    return max(300_000, int((cfg or {}).get("eval_minutes", 5)) * 60_000)
-
-
 def set_trade_control(enabled):
     with session_scope() as s:
         row = locked_trade_control(s)
@@ -73,7 +70,7 @@ def set_trade_control(enabled):
             row.enabled, row.updated_at = enabled, utc_now()
             now_ms_val = int(time.time() * 1000)
             for strategy in s.scalars(select(PaperStrategy).with_for_update()):
-                p_ms = _strategy_period_ms(strategy.config)
+                p_ms = decision_period_ms(strategy.config)
                 strategy.cursor = max(strategy.cursor, now_ms_val // p_ms * p_ms)
             if not enabled:
                 for intent in s.scalars(select(PaperIntent).where(PaperIntent.status == "QUEUED").with_for_update()):
@@ -131,7 +128,7 @@ def save_strategy(symbol, config):
             s.add(row)
         else:
             row.config = config
-            p_ms = _strategy_period_ms(config)
+            p_ms = decision_period_ms(config)
             row.cursor = max(row.cursor, int(time.time() * 1000) // p_ms * p_ms)
             row.updated_at = utc_now()
         s.flush()
@@ -144,7 +141,7 @@ def control(symbol, enabled):
         if row is None:
             raise ValueError("STRATEGY_NOT_FOUND")
         row.enabled = enabled
-        p_ms = _strategy_period_ms(row.config)
+        p_ms = decision_period_ms(row.config)
         row.cursor = max(row.cursor, int(time.time() * 1000) // p_ms * p_ms)
         row.status = "WAITING" if enabled else "PAUSED"
         if not enabled:
@@ -244,16 +241,16 @@ def get_intent(intent_id):
         return intent_dict(row) if row else None
 
 
-def drive_ratchet(intent_id, stage, triggered, profile=None, reason=None):
+def save_ratchet(intent_id, stage, triggered, profile, reason):
     """Persist monotonic protection state on the claimed entry, not market cache."""
     with session_scope() as s:
         row = s.get(PaperIntent, intent_id, with_for_update=True)
         if not row or row.action != "SIGNAL" or not row.payload.get("exit_profile"):
-            raise ValueError("DRIVE_ENTRY_PROFILE_MISSING")
+            raise ValueError("FA_CORE_PROFILE_MISSING")
         stage = max(stage, row.payload.get("ratchet_stage", 0))
         triggered = triggered or row.payload.get("ratchet_triggered", False)
         saved_reason = reason or row.payload.get("ratchet_reason")
-        next_profile = dict(profile) if isinstance(profile, dict) else dict(row.payload["exit_profile"])
+        next_profile = dict(profile)
         old_profile = row.payload.get("exit_profile") or {}
         if old_profile.get("stop_price") and next_profile.get("stop_price"):
             from decimal import Decimal
@@ -280,7 +277,7 @@ def drive_ratchet(intent_id, stage, triggered, profile=None, reason=None):
             if saved_reason:
                 updated_payload["ratchet_reason"] = saved_reason
             row.payload = updated_payload
-        return (stage, triggered, saved_reason) if reason is not None or profile is not None else (stage, triggered)
+        return stage, triggered, saved_reason
 
 
 def transition(intent_id, state, reason=None, payload=None, expected=None):
@@ -288,6 +285,9 @@ def transition(intent_id, state, reason=None, payload=None, expected=None):
         row = s.get(PaperIntent, intent_id, with_for_update=True)
         if not row or (expected and row.status != expected):
             return False
+        if row.action == "RECONCILE" and state in {"FILLED", "FINISHED", "CANCELED", "FAILED"}:
+            s.delete(row)
+            return True
         row.status, row.reason, row.updated_at = state, reason, utc_now()
         if payload is not None:
             row.payload = payload
@@ -383,10 +383,11 @@ def snapshots():
         )
 
 
-def skip_previous_bars(bar):
+def skip_previous_bars(now_ms):
     with session_scope() as s:
         for row in s.scalars(select(PaperStrategy).with_for_update()):
-            row.cursor = max(row.cursor, bar)
+            period = decision_period_ms(row.config)
+            row.cursor = max(row.cursor, now_ms // period * period)
         # Old signals from a previous process are not replayed. An uncertain
         # submission remains in the reconciliation queue, never resubmitted.
         for row in s.scalars(

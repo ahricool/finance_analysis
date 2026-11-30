@@ -8,7 +8,7 @@ vi.mock('@/api/cryptoStrategy', async (original) => ({
   ...await original<typeof import('@/api/cryptoStrategy')>(), loadCatalog: vi.fn(),
 }));
 
-it('renders research metrics for FA-core presets and preserves legacy presets', async () => {
+it('renders research metrics for FA-core presets', async () => {
   vi.mocked(loadCatalog).mockResolvedValue({
     interval_seconds: 5,
     selected: { paper: 'fa_core_elite_1x', live: null },
@@ -45,17 +45,6 @@ it('renders research metrics for FA-core presets and preserves legacy presets', 
         },
         periods: [],
       },
-      {
-        key: 'ema_cross',
-        name: 'EMA Cross',
-        description: 'ETHUSDT · 闭合 5 分钟 EMA 9/21 交叉',
-        backtest: null,
-        paper: null,
-        live: null,
-        research: null,
-        parameters: { symbol: 'ETHUSDT', notional: '100', stop_pct: '2', max_loss: '10', leverage_limit: 10 },
-        periods: [],
-      },
     ],
   });
 
@@ -66,5 +55,4 @@ it('renders research metrics for FA-core presets and preserves legacy presets', 
   expect(wrapper.text()).toContain('429.97 USDT');
   expect(wrapper.text()).toContain('Paper 使用中');
   expect(wrapper.text()).toContain('Sharpe 2.07');
-  expect(wrapper.text()).toContain('EMA Cross');
 });

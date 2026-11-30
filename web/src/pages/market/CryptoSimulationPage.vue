@@ -22,7 +22,6 @@ const reasons: Record<string, string> = {
   RATCHET_LOCK: '1档棘轮锁盈',
   RATCHET_TRAIL: '2档峰值追踪',
   TREND_EXIT: '趋势转弱退出',
-  DRIVE_STOP: '驱动策略保护退出',
   STOP_LOSS: '止损',
   MAX_LOSS: '亏损上限',
   OPPOSITE_SIGNAL: '反向信号',
@@ -37,9 +36,7 @@ const stamp = (v: number | null) => v == null ? '—' : formatDateTime(new Date(
 
 function holdingLabel(item: SimulationAccount): string {
   const openList = item.open_positions ?? item.trades.filter(t => t.closed === null);
-  if (!openList.length) return '空仓';
-  if (item.portfolio) return `持仓 ${openList.length} 笔`;
-  return openList[0].quantity > 0 ? '持有多仓' : '持有空仓';
+  return openList.length ? `持仓 ${openList.length} 笔` : '空仓';
 }
 
 async function refresh() {
@@ -110,7 +107,7 @@ onUnmounted(() => { clearTimeout(timer); controller.abort(); });
         </dl>
 
         <div
-          v-if="item.portfolio && item.open_positions?.length"
+          v-if="item.open_positions?.length"
           class="space-y-1 rounded-md bg-muted/40 p-3 text-xs"
         >
           <p class="font-medium text-foreground">
