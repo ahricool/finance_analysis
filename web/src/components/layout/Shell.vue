@@ -337,7 +337,7 @@ watch(
     >
       <SheetContent
         side="left"
-        class="w-[min(20rem,85vw)] p-0"
+        class="w-[min(20rem,85vw)] gap-0 p-0"
         data-testid="mobile-nav-sheet"
       >
         <SheetHeader class="h-14 shrink-0 justify-center border-b px-4 py-0 text-left">
@@ -353,45 +353,63 @@ watch(
           </SheetTitle>
         </SheetHeader>
         <nav
-          class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3"
+          class="min-h-0 flex-1 overflow-y-auto p-3"
           aria-label="移动端主导航"
           data-testid="mobile-main-nav"
         >
-          <template
-            v-for="item in mobileMainNavItems"
-            :key="item.key"
-          >
-            <template v-if="item.children">
-              <p class="px-3 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-                {{ item.label }}
-              </p>
+          <ul>
+            <li
+              v-for="item in mobileMainNavItems"
+              :key="item.key"
+              class="border-t border-border py-2 first:border-t-0 first:pt-0 last:pb-0"
+            >
+              <template v-if="item.children">
+                <p
+                  :id="`mobile-nav-${item.key}`"
+                  class="flex items-center gap-2 px-3 py-2 text-sm font-semibold"
+                  :class="isNavItemActive(item) ? 'text-foreground' : 'text-muted-foreground'"
+                >
+                  <component
+                    :is="item.icon"
+                    class="size-4 shrink-0"
+                  />{{ item.label }}
+                </p>
+                <ul
+                  :aria-labelledby="`mobile-nav-${item.key}`"
+                  class="ml-5 space-y-1 border-l border-border pl-2"
+                >
+                  <li
+                    v-for="child in item.children"
+                    :key="child.key"
+                  >
+                    <RouterLink
+                      :to="child.to"
+                      class="flex items-center gap-2 rounded-md px-3 py-2.5 text-sm transition-colors hover:bg-muted"
+                      :class="isDestinationActive(child) && 'bg-muted font-medium text-foreground'"
+                      :aria-current="isDestinationActive(child) ? 'page' : undefined"
+                    >
+                      <component
+                        :is="child.icon"
+                        class="size-4 shrink-0"
+                      />{{ child.label }}
+                    </RouterLink>
+                  </li>
+                </ul>
+              </template>
               <RouterLink
-                v-for="child in item.children"
-                :key="child.key"
-                :to="child.to"
-                class="flex items-center gap-2 rounded-md px-3 py-2.5 text-sm transition-colors hover:bg-muted"
-                :class="isDestinationActive(child) && 'bg-muted font-medium text-foreground'"
-                :aria-current="isDestinationActive(child) ? 'page' : undefined"
+                v-else
+                :to="item.to"
+                class="flex items-center gap-2 rounded-md px-3 py-2.5 text-sm font-semibold transition-colors hover:bg-muted"
+                :class="isNavItemActive(item) && 'bg-muted text-foreground'"
+                :aria-current="isNavItemActive(item) ? 'page' : undefined"
               >
                 <component
-                  :is="child.icon"
+                  :is="item.icon"
                   class="size-4 shrink-0"
-                />{{ child.label }}
+                />{{ item.label }}
               </RouterLink>
-            </template>
-            <RouterLink
-              v-else
-              :to="item.to"
-              class="flex items-center gap-2 rounded-md px-3 py-2.5 text-sm transition-colors hover:bg-muted"
-              :class="isNavItemActive(item) && 'bg-muted font-medium text-foreground'"
-              :aria-current="isNavItemActive(item) ? 'page' : undefined"
-            >
-              <component
-                :is="item.icon"
-                class="size-4 shrink-0"
-              />{{ item.label }}
-            </RouterLink>
-          </template>
+            </li>
+          </ul>
         </nav>
       </SheetContent>
     </Sheet>

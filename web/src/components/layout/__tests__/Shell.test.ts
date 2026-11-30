@@ -4,6 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Shell from '../Shell.vue';
 import { theme, systemPrefersDark } from '@/composables/useTheme';
+import { mainNavItems, profileNavItems } from '@/config/mainNav';
 import { useAuthStore } from '@/stores/authStore';
 
 function createTestRouter() {
@@ -227,5 +228,41 @@ describe('Shell navigation', () => {
     expect(wrapper.get('a[aria-label="回到动态"]').attributes('href')).toBe('/dashboard');
     expect(wrapper.get('[data-testid="desktop-main-nav"] a[aria-label="市场动态"]').attributes('aria-current')).toBe('page');
     wrapper.unmount();
+  });
+
+  it.each(['admin', 'user'])('keeps each mobile destination under its own top-level entry for %s', async (role) => {
+    useAuthStore().currentUser = {
+      uid: 1, username: 'Tester', email: 'tester@example.test', avatarUrl: null, role,
+    };
+    const { wrapper } = await mountShell('/timeline');
+    try {
+      await wrapper.get('[data-testid="mobile-nav-trigger"]').trigger('click');
+      const selector = '[data-testid="mobile-main-nav"] > ul > li';
+      await vi.waitFor(() => expect(document.body.querySelectorAll(selector)).toHaveLength(8));
+      const entries = [...document.body.querySelectorAll<HTMLElement>(selector)];
+      const expected = [
+        ...mainNavItems,
+        { key: 'profile', label: '个人中心', children: profileNavItems },
+      ];
+      expect(entries.map(entry => entry.querySelector(':scope > p, :scope > a')?.textContent?.trim()))
+        .toEqual(['市场动态', '市场', '时间线', '研究', '策略', '加密货币', '任务中心', '个人中心']);
+
+      expected.forEach((item, index) => {
+        const entry = entries[index]!;
+        if (item.children) {
+          const group = entry.querySelector(':scope > ul');
+          expect(group?.getAttribute('aria-labelledby')).toBe(entry.querySelector(':scope > p')?.id);
+          expect([...group!.querySelectorAll('a')].map(link => link.getAttribute('href')))
+            .toEqual(item.children.filter(child => !child.adminOnly || role === 'admin').map(child => child.to));
+        } else if ('to' in item) {
+          expect(entry.querySelector(':scope > ul')).toBeNull();
+          expect(entry.querySelector(':scope > a')?.getAttribute('href')).toBe(item.to);
+        }
+      });
+      expect(entries[2]!.querySelector(':scope > a')?.getAttribute('aria-current')).toBe('page');
+      expect(document.body.querySelectorAll('[data-testid="mobile-main-nav"] a[aria-current="page"]')).toHaveLength(1);
+    } finally {
+      wrapper.unmount();
+    }
   });
 });
