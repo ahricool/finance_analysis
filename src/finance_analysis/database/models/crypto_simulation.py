@@ -11,6 +11,7 @@ class SimulationAccount(Base):
     started = Column(BigInteger, nullable=False)
     evaluated = Column(BigInteger, nullable=False)
     decision = Column(BigInteger)
+    signal_state = Column(JSON)  # Strategy-specific state committed with the decision and fills
     quote_time = Column(BigInteger)
     price = Column(Numeric)
     realized = Column(Numeric, nullable=False)

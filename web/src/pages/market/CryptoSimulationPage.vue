@@ -18,6 +18,7 @@ const status: Record<string, string> = {
   MAX_LOSS: '已达亏损上限',
 };
 const reasons: Record<string, string> = {
+  CHANNEL_STOP: '海龟保护止损',
   INITIAL_STOP: 'ATR 初始止损',
   RATCHET_LOCK: '1档棘轮锁盈',
   RATCHET_TRAIL: '2档峰值追踪',
@@ -32,6 +33,7 @@ const stageLabels: Record<number, string> = {
   1: '1档锁盈',
   2: '2档追踪',
 };
+const positionStage = (stage: number, units?: number | null) => units ? `金字塔 ${units}/3 单元` : stageLabels[stage] ?? `阶段${stage}`;
 const stamp = (v: number | null) => v == null ? '—' : formatDateTime(new Date(v).toISOString());
 
 function holdingLabel(item: SimulationAccount): string {
@@ -63,7 +65,7 @@ onUnmounted(() => { clearTimeout(timer); controller.abort(); });
       v-if="snapshot"
       class="text-sm text-muted-foreground"
     >
-      每个策略初始权益 {{ usdt(snapshot.initial_equity) }}，每 5 秒按最新合约报价更新估值与棘轮保护，按各策略闭合窗口独立决策。手续费、滑点和资金费均为零。
+      每个策略初始权益 {{ usdt(snapshot.initial_equity) }}，每 5 秒按最新合约报价更新估值与持仓保护，按各策略闭合窗口独立决策。手续费、滑点和资金费均为零。
     </p>
     <AppApiErrorAlert
       v-if="error"
@@ -90,7 +92,7 @@ onUnmounted(() => { clearTimeout(timer); controller.abort(); });
               v-if="item.research"
               class="text-xs text-muted-foreground"
             >
-              2026 回测年化 +{{ item.research.cagr_pct.toFixed(2) }}% · 最大回撤 {{ item.research.max_dd_pct.toFixed(2) }}% · {{ item.research.eval_minutes }}m 窗口
+              2026 研究回测年化 +{{ item.research.cagr_pct.toFixed(2) }}% · 最大回撤 {{ item.research.max_dd_pct.toFixed(2) }}% · {{ item.research.eval_minutes }}m 窗口
             </p>
           </div>
           <span class="text-sm">{{ item.symbol }} · {{ status[item.status] ?? item.status }}</span>
@@ -120,9 +122,9 @@ onUnmounted(() => { clearTimeout(timer); controller.abort(); });
           >
             <span>
               {{ pos.symbol }} · {{ pos.quantity > 0 ? '做多' : '做空' }} {{ Math.abs(pos.quantity).toPrecision(5) }}
-              ({{ stageLabels[pos.stage] ?? `阶段${pos.stage}` }})
+              ({{ positionStage(pos.stage, pos.units) }})
             </span>
-            <span>开仓 {{ usdt(pos.entry) }} → 现价 {{ usdt(pos.mark) }} · 浮盈 {{ usdt(pos.unrealized) }}</span>
+            <span>开仓 {{ usdt(pos.entry) }} → 现价 {{ usdt(pos.mark) }} · 浮盈 {{ usdt(pos.unrealized) }}<template v-if="pos.units && pos.stop_price"> · 保护价 {{ usdt(Number(pos.stop_price)) }}</template></span>
           </p>
         </div>
 
@@ -157,7 +159,7 @@ onUnmounted(() => { clearTimeout(timer); controller.abort(); });
                 {{ reasons[trade.reason ?? ''] ?? trade.reason }} · 平仓 {{ usdt(trade.exit) }} · {{ stamp(trade.closed) }} · 盈亏 {{ usdt(trade.profit) }}
               </p>
               <p v-else>
-                持仓中 ({{ stageLabels[trade.stage ?? 0] ?? '保护中' }})
+                持仓中 ({{ positionStage(trade.stage ?? 0, trade.units) }})
               </p>
             </li>
           </ol>

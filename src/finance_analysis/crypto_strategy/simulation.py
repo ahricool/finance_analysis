@@ -8,10 +8,13 @@ import time
 from sqlalchemy import select
 
 from finance_analysis.contracts.service import key, read_strategy_minutes
+from finance_analysis.crypto_strategy import turtle
 from finance_analysis.crypto_strategy.catalog import (
-    CATALOG,
+    CORR_SWING,
     INTERVAL_SECONDS,
+    SIMULATION_CATALOG,
     SYMBOL,
+    TURTLE,
     config,
     decision_period_ms,
 )
@@ -149,7 +152,7 @@ def _liquidate_for_max_loss(
 
 
 def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: int):
-    """Advance a multi-contract FA-core portfolio preset on 5s marks and `eval_minutes` boundaries."""
+    """Mark and protect one simulated portfolio, then act on its own closed-bar schedule."""
     account = session.get(SimulationAccount, strategy, with_for_update=True)
     is_new_account = account is None
     if account is None:
@@ -242,6 +245,21 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         session.flush()
         return
 
+    equity = INITIAL_EQUITY + account.realized + total_floating
+    if strategy == TURTLE:
+        turtle.advance(session, account, snapshots, valid_quotes, {t.symbol: t for t in open_trades},
+                       equity, now, _contract_tradable_in_db)
+        session.flush()
+        return
+
+    drawdown = 0.0
+    if strategy == CORR_SWING:
+        peak = D((account.signal_state or {}).get("peak_equity", INITIAL_EQUITY))
+        if equity > peak:
+            peak = equity
+            account.signal_state = {"peak_equity": str(peak)}
+        drawdown = float(1 - equity / peak)
+
     closed_protective_now: set[str] = set()
     for t in open_trades:
         q = valid_quotes.get(t.symbol)
@@ -260,7 +278,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             )
             t.profile = prof
         reason = None
-        if fl <= -abs(t.quantity) * t.entry * D(settings["stop_pct"]) / D(100):
+        if "stop_pct" in settings and fl <= -abs(t.quantity) * t.entry * D(settings["stop_pct"]) / D(100):
             reason = "STOP_LOSS"
         elif r_triggered:
             reason = r_rsn
@@ -289,11 +307,12 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     if not (15_000 <= now - end <= PORTFOLIO_WINDOW_MS) or account.decision == end:
         return
 
+    cooldown_start = end - int(settings.get("cooldown_minutes", 0)) * MINUTE
     stopped_this_window = closed_protective_now | set(session.scalars(
         select(SimulationTrade.symbol).where(
             SimulationTrade.strategy == strategy,
             SimulationTrade.closed.is_not(None),
-            SimulationTrade.closed >= end,
+            SimulationTrade.closed >= cooldown_start,
             SimulationTrade.reason.in_(PROTECTIVE_REASONS),
         )
     ))
@@ -345,6 +364,10 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         sym for sym in scored
         if sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window)
     }
+    risk_inputs = {}
+    if strategy == CORR_SWING:
+        closes = contracts.hourly_closes(session, list(scored), end - 21 * fa_core.DAY, end)
+        risk_inputs = {"hourly_closes": closes, "end": end, "drawdown": drawdown}
     targets = fa_core.select_portfolio(
         scored,
         incumbents,
@@ -353,6 +376,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         initial_clusters=frozen_clusters,
         initial_pair_groups=frozen_pgs,
         blocked_symbols=frozen_syms | unexecutable_new,
+        **risk_inputs,
     )
 
     # 3a. Close scoreable incumbents that genuinely lost signal (`tgt_w == 0`) or flipped sign
@@ -404,7 +428,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             slot_caps[sym] = s_cap
             desired_notional[sym] = min(D(str(f"{abs(w):.8f}")), s_cap) * equity
 
-    avail_gross = max(D(0), max_gross * equity - frozen_gross)
+    reserved = frozen_gross
+    if strategy == CORR_SWING:
+        # M02 keeps the original size and ratchet on a retained leg. Allocate only the remaining cash to new legs.
+        for sym, trade in rebalanceable.items():
+            desired_notional.pop(sym, None)
+            reserved += abs(trade.quantity) * _trade_mark_price(trade)
+    avail_gross = max(D(0), max_gross * equity - reserved)
     total_desired = sum(desired_notional.values(), D(0))
     gross_scale = min(D(1), avail_gross / total_desired) if total_desired > D(0) else D(0)
     final_notional = {sym: nav * gross_scale for sym, nav in desired_notional.items()}
@@ -612,26 +642,25 @@ async def _shared_symbols() -> list[str]:
 
 
 async def _daily_bars_cached(symbols: list[str], now: int) -> dict[str, list[dict]]:
-    hour_bucket = now // fa_core.HOUR
-    stale_keys = [k for k, (hb, _) in _DAILY_CACHE.items() if hb != hour_bucket]
-    for k in stale_keys:
-        _DAILY_CACHE.pop(k, None)
-    missing = [s for s in symbols if s not in _DAILY_CACHE]
-    if missing:
-        fetched = await asyncio.gather(*(asyncio.to_thread(contracts.daily, s, 20) for s in missing))
-        for sym, rows in zip(missing, fetched):
-            _DAILY_CACHE[sym] = (hour_bucket, rows)
-    return {s: _DAILY_CACHE.get(s, (hour_bucket, []))[1] for s in symbols}
+    # The 00:30 UTC daily sync can finish partway through the first hour.
+    interval = 5 * MINUTE if now % fa_core.DAY < fa_core.HOUR else fa_core.HOUR
+    expires = (now // interval + 1) * interval
+    for sym in _DAILY_CACHE.keys() - set(symbols):
+        del _DAILY_CACHE[sym]
+    missing = [s for s in symbols if _DAILY_CACHE.get(s, (0, []))[0] <= now]
+    fetched = await asyncio.gather(*(asyncio.to_thread(contracts.daily, s, 120) for s in missing),
+                                   return_exceptions=True)
+    for sym, rows in zip(missing, fetched):
+        if isinstance(rows, Exception):
+            logger.warning("Simulation daily history unavailable for %s", sym, exc_info=rows)
+            # Other contracts and quote-only stops still advance. Retry the failed symbol independently.
+            _DAILY_CACHE[sym] = (now + MINUTE, [])
+        else:
+            _DAILY_CACHE[sym] = (expires, rows)
+    return {s: _DAILY_CACHE[s][1] for s in symbols}
 
 
-def _in_any_portfolio_window(now: int) -> bool:
-    for strat in CATALOG:
-        if 15_000 <= now % decision_period_ms(strat) <= PORTFOLIO_WINDOW_MS:
-            return True
-    return False
-
-
-async def load_market_snapshots(redis, symbols: list[str], now: int, *, include_daily: bool) -> dict[str, dict]:
+async def load_market_snapshots(redis, symbols: list[str], now: int, *, include_daily: bool = True) -> dict[str, dict]:
     pipe = redis.pipeline(transaction=False)
     for sym in symbols:
         pipe.get(key(sym, "quote"))
@@ -677,15 +706,13 @@ async def run(redis, stop):
         try:
             symbols = await _shared_symbols()
             now = time.time_ns() // 1_000_000
-            snapshots = await load_market_snapshots(
-                redis, symbols, now, include_daily=_in_any_portfolio_window(now),
-            )
+            snapshots = await load_market_snapshots(redis, symbols, now)
             tasks = [
                 asyncio.to_thread(settle_portfolio, strategy, snapshots, now)
-                for strategy in CATALOG
+                for strategy in SIMULATION_CATALOG
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)
-            for strategy, result in zip(CATALOG, results):
+            for strategy, result in zip(SIMULATION_CATALOG, results):
                 if isinstance(result, Exception):
                     logger.error("Contract simulation %s failed", strategy, exc_info=result)
         except Exception:
@@ -700,7 +727,7 @@ def overview():
     items = []
     now = time.time_ns() // 1_000_000
     with DatabaseManager.get_instance().get_session() as session:
-        for strategy, preset in CATALOG.items():
+        for strategy, preset in SIMULATION_CATALOG.items():
             cfg = config(strategy)
             rows = session.execute(
                 select(SimulationAccount, SimulationTrade)
@@ -733,6 +760,8 @@ def overview():
                         "mark": mark,
                         "unrealized": unrl,
                         "stage": pos.stage,
+                        "units": (pos.profile or {}).get("units"),
+                        "stop_price": (pos.profile or {}).get("stop_price"),
                     })
             items.append({
                 "strategy": strategy,
@@ -757,6 +786,7 @@ def overview():
                     {
                         "symbol": t.symbol,
                         "stage": t.stage,
+                        "units": (t.profile or {}).get("units"),
                         **{k: getattr(t, k) for k in (
                             "opened", "closed", "quantity", "entry", "exit", "reason", "profit",
                         )},
