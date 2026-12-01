@@ -109,23 +109,27 @@ test('ordinary user cannot access live account data', async ({ page }) => {
 });
 
 for (const env of ['paper', 'live'] as const) {
-  test(`${env} manual leverage requires symbol, integer level and account confirmation`, async ({ page }) => {
+  test(`${env} unified leverage slider confirms the entire strategy pool and reports partial results`, async ({ page }) => {
     const endpoint = '/api/v1/crypto/' + env + '-trade';
     const writes: Record<string, unknown>[] = [];
-    let currentLeverage = 20;
+    let batch: { request_id: string; leverage: number; items: { symbol: string; status: string; reason: string | null }[] } | null = null;
     await page.route('**/api/v1/**', async route => {
       const url = new URL(route.request().url());
       if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
         loggedIn: true, user: { uid: 1, username: 'Tester', role: 'admin' },
       } });
       if (url.pathname === endpoint + '/execution') return route.fulfill({ json: {
-        fresh: true, leverages: { ETHUSDT: currentLeverage }, commands: [], target: null,
+        fresh: true, leverages: { ETHUSDT: batch ? 2 : 20, BTCUSDT: 5, OUTSIDEUSDT: 8 },
+        strategy_symbols: ['BTCUSDT', 'ETHUSDT'], leverage_batch: batch, commands: [], target: null,
       } });
-      if (url.pathname === endpoint + '/leverage') {
+      if (url.pathname === endpoint + '/leverage/batch') {
         const payload = route.request().postDataJSON();
         writes.push(payload);
-        currentLeverage = payload.leverage;
-        return route.fulfill({ status: 202, json: { status: 'QUEUED' } });
+        batch = { request_id: payload.request_id, leverage: payload.leverage, items: [
+          { symbol: 'ETHUSDT', status: 'CONFIRMED', reason: null },
+          { symbol: 'BTCUSDT', status: 'FAILED', reason: '交易所拒绝调整' },
+        ] };
+        return route.fulfill({ status: 202, json: batch });
       }
       if (url.pathname === endpoint) return route.fulfill({ json: {
         ...initial, trade_control: { enabled: false, updated_at: null }, strategies: [], intents: [],
@@ -137,21 +141,27 @@ for (const env of ['paper', 'live'] as const) {
       return route.fulfill({ json: dashboardResponse(url) });
     });
     await page.goto('/crypto/' + env + '-trade');
-    const button = page.getByRole('button', { name: '调整杠杆', exact: true });
-    await expect(button).toBeDisabled();
-    await page.getByRole('combobox', { name: '合约', exact: true }).click();
-    await page.getByRole('option', { name: 'ETHUSDT', exact: true }).click();
-    await page.getByRole('combobox', { name: '目标杠杆' }).click();
-    await expect(page.getByRole('option')).toHaveCount(10);
-    await page.getByRole('option', { name: '2×', exact: true }).click();
+    const panel = page.locator('section').filter({ has: page.getByRole('heading', { name: '统一合约杠杆' }) });
+    const button = panel.getByRole('button', { name: '统一调整杠杆' });
+    const slider = panel.getByRole('slider', { name: '目标杠杆' });
+    await expect(panel.getByRole('combobox')).toHaveCount(0);
+    await expect(slider).toHaveAttribute('min', '1');
+    await expect(slider).toHaveAttribute('max', '10');
+    await expect(slider).toHaveAttribute('step', '1');
+    await slider.press('Home');
+    await slider.press('ArrowRight');
+    await expect(slider).toHaveValue('2');
     await button.click();
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toContainText(env === 'live' ? '真实账户' : 'Demo 账户');
+    await expect(dialog).toContainText('BTCUSDT、ETHUSDT');
+    await expect(dialog).not.toContainText('OUTSIDEUSDT');
     await dialog.getByRole('button', { name: '取消' }).click();
     expect(writes).toEqual([]);
     await button.click();
     await dialog.getByRole('button', { name: '确认调整' }).click();
-    await expect(page.getByRole('status').filter({ hasText: '当前 2×' })).toBeVisible();
-    expect(writes).toEqual([{ symbol: 'ETHUSDT', leverage: 2, request_id: expect.any(String) }]);
+    await expect(panel.getByRole('status').filter({ hasText: '已确认 1/2' })).toContainText('未成功 1');
+    await expect(panel).toContainText('BTCUSDT · 交易所拒绝调整');
+    expect(writes).toEqual([{ symbols: ['BTCUSDT', 'ETHUSDT'], leverage: 2, request_id: expect.any(String) }]);
   });
 }

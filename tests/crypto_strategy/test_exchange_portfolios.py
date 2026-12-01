@@ -14,6 +14,7 @@ from finance_analysis.core.time import utc_now
 from finance_analysis.crypto_strategy import commands, execution
 from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.crypto_strategy.simulation import publish_allocation
+from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import LiveTradeControl
@@ -29,7 +30,7 @@ from finance_analysis.paper_trade.config import DemoConfig
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for table in (SimulationAccount, SimulationTrade, ContractExecution, CryptoStrategyPeriod, LiveTradeControl,
-                  PaperTradeControl):
+                  PaperTradeControl, FuturesContract):
         table.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False)
     @contextmanager
@@ -298,6 +299,9 @@ async def test_common_universe_excludes_venue_specific_symbols_but_preserves_old
     monkeypatch.setattr(simulation.contracts, "contracts", lambda: [{"symbol": s} for s in ("BTCUSDT", "SOLUSDT", "ETHUSDT", "OLDUSDT")])
     monkeypatch.setattr(simulation, "_open_simulation_symbols", lambda: {"OLDUSDT"})
     assert await simulation._shared_symbols() == (["BTCUSDT", "OLDUSDT"], {"BTCUSDT"})
+    assert simulation.current_strategy_symbols() == ["BTCUSDT"]
+    monkeypatch.setattr(simulation, "_UNIVERSE_CACHE", (simulation.time.monotonic() - 91, ["OLDUSDT"], {"BTCUSDT"}))
+    assert simulation.current_strategy_symbols() == []
     assert len(calls) == 2
 
 
@@ -314,15 +318,86 @@ def test_admin_leverage_api_validates_range_and_deduplicates_requests(env, db, m
     app.include_router((live if env == "live" else paper).router, prefix=path)
     monkeypatch.setattr(contract_execution, "account_settings", lambda _: ({"BTCUSDT": 20}, True))
     payload = {"symbol": "BTCUSDT", "leverage": 3, "request_id": str(uuid4())}
+    batch = {"symbols": ["BTCUSDT"], "leverage": 3, "request_id": str(uuid4())}
     def denied():
         raise HTTPException(403)
     app.dependency_overrides[require_admin] = denied
     with TestClient(app) as client:
         assert client.post(path + "/leverage", json=payload).status_code == 403
+        assert client.post(path + "/leverage/batch", json=batch).status_code == 403
         app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1)
         for invalid in [0, 11, True, 1.5]:
             assert client.post(path + "/leverage", json={**payload, "leverage": invalid}).status_code == 422
+            assert client.post(path + "/leverage/batch", json={**batch, "leverage": invalid}).status_code == 422
         result = client.post(path + "/leverage", json=payload)
         assert result.status_code == 202 and result.json()["environment"] == env
         assert client.post(path + "/leverage", json=payload).json()["id"] == result.json()["id"]
         assert len(commands.recent(env)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(db, env):
+    from finance_analysis.crypto_strategy import leverage
+    from finance_analysis.database.models.live_trade import LiveAccountSnapshot
+    from finance_analysis.database.models.paper_trade import PaperAccountSnapshot
+
+    table = PaperAccountSnapshot if env == "paper" else LiveAccountSnapshot
+    symbols = ["BADUSDT", "BTCUSDT", "ETHUSDT", "NEWUSDT", "SOLUSDT"]
+    exchange = Exchange(500, 4)
+    request = uuid4()
+    view = {**await exchange.view(), "synced_at": utc_now().isoformat(), "complete": True,
+            "strategy_symbols": symbols, "tradable_symbols": [*symbols, "OUTSIDEUSDT"]}
+    with db() as session:
+        table.__table__.create(session.connection())
+        session.add(table(payload=view))
+        session.add_all(FuturesContract(symbol=s, category="COIN") for s in symbols)
+    with pytest.raises(ValueError, match="合约池已变化"):
+        leverage.queue_batch(env, 4, [*symbols, "OUTSIDEUSDT"], request, 1)
+    result = leverage.queue_batch(env, 4, list(reversed(symbols)), request, 1)
+    assert [r["symbol"] for r in result["items"]] == symbols
+    assert leverage.queue_batch(env, 4, symbols, request, 1) == result
+    with pytest.raises(ValueError, match="其他操作"):
+        leverage.queue_batch(env, 5, symbols, request, 1)
+    with pytest.raises(ValueError, match="待核对"):
+        leverage.queue_batch(env, 5, symbols, uuid4(), 1)
+    with pytest.raises(ValueError, match="待核对"):
+        commands.queue_leverage(env, "OUTSIDEUSDT", 2, uuid4(), 1)
+    with db() as session:
+        session.delete(session.get(FuturesContract, "NEWUSDT"))
+    assert "NEWUSDT" not in leverage.snapshot(env)["strategy_symbols"]
+    async def adjust(symbol, value):
+        if symbol == "BADUSDT":
+            raise DemoError(-2019)
+        if symbol == "SOLUSDT":
+            raise DemoError("NETWORK", uncertain=True)
+        return {"symbol": symbol, "leverage": value}
+    exchange.set_leverage.side_effect = adjust
+    leader = AsyncMock()
+    leader.renew.return_value = True
+    for _ in range(3):
+        await execution.run_cycle(env, exchange, leader, view, [rule(s) for s in symbols])
+    assert sorted(args.args[0] for args in exchange.set_leverage.await_args_list) == ["BADUSDT", "ETHUSDT", "SOLUSDT"]
+    view["symbol_config"].append({"symbol": "SOLUSDT", "leverage": 4})
+    await execution.run_cycle(env, exchange, leader, view, [rule(s) for s in symbols])
+    latest = leverage.snapshot(env)["leverage_batch"]
+    assert {row["symbol"]: row["status"] for row in latest["items"]} == {
+        "BTCUSDT": "CONFIRMED", "ETHUSDT": "CONFIRMED", "BADUSDT": "FAILED", "NEWUSDT": "BLOCKED", "SOLUSDT": "CONFIRMED",
+    }
+    assert not commands.active_commands(env) and exchange.set_leverage.await_count == 3
+    with db() as session:
+        session.add(table(payload={"complete": False}))
+    assert leverage.queue_batch(env, 4, symbols, request, 1) == latest
+    with pytest.raises(ValueError, match="快照"):
+        leverage.queue_batch(env, 4, symbols, uuid4(), 1)
+    assert not commands.recent("paper" if env == "live" else "live")
+
+
+def test_static_backtests_expose_only_code_owned_historical_fields():
+    from finance_analysis.interfaces.api.v1.endpoints.crypto_strategy import backtests
+
+    result = backtests()["items"]
+    assert [row["key"] for row in result] == list(CATALOG)
+    for row in result:
+        assert row == {"key": row["key"], **{k: CATALOG[row["key"]][k]
+                                            for k in ("name", "description", "research", "backtest")}}

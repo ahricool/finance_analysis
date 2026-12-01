@@ -21,6 +21,9 @@ test('admin Demo page has independent status, strategy selection and no exchange
     if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
       loggedIn: true, user: { uid: 1, username: 'Tester', email: 'test@example.com', role: 'admin' },
     } });
+    if (url.pathname === '/api/v1/crypto/strategy/backtests') return route.fulfill({ json: { items: [
+      { key: 'fa_core_elite_1x', name: 'FA 核心精选', description: 'Top-3', research: null, backtest: 429.97 },
+    ] } });
     if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
       selected: { paper: selected, live: null }, interval_seconds: 5,
       items: [{ key: 'fa_core_elite_1x', name: 'FA 核心精选 1x', periods: [], paper: null, live: null, backtest: null }],
@@ -93,8 +96,8 @@ test('admin Demo page has independent status, strategy selection and no exchange
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.goto('/crypto/strategy');
-  await page.locator('summary').filter({ hasText: 'FA 核心精选 1x' }).click();
-  await expect(page.getByText('Paper Trade 收益', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'FA 核心精选' })).toBeVisible();
+  await expect(page.getByText('回测净收益', { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   expect(requests.some(url => /binance\.(com|vision)/.test(url))).toBe(false);
 });

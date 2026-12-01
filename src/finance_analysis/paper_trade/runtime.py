@@ -11,6 +11,7 @@ import uuid
 import websockets
 from redis.exceptions import RedisError
 
+from finance_analysis.crypto_strategy.simulation import current_strategy_symbols
 from finance_analysis.crypto_strategy import execution
 from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS
 from finance_analysis.contracts.service import key, read_json
@@ -416,6 +417,7 @@ class PaperRuntime:
             "open_algos": algos,
             "synced_at": datetime.now(timezone.utc).isoformat(),
             "shared_symbols": [r["symbol"] for r in shared],
+            "strategy_symbols": current_strategy_symbols(),
             "demo_symbols": demo_symbols,
         }
         await db(repo.save_snapshot, self.view)

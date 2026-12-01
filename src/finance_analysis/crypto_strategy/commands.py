@@ -2,9 +2,10 @@
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
+from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount
 from finance_analysis.database.models.crypto_strategy import ContractExecution as Command, CryptoStrategyPeriod as Period
 from finance_analysis.database.repositories import live_trade, paper_trade
@@ -28,13 +29,13 @@ def selection(session, env):
 def as_dict(row):
     return {k: getattr(row, k) for k in (
         "id", "environment", "symbol", "action", "revision", "status", "reason", "payload", "period_id",
-    )} | {"created_at": utc_isoformat(row.created_at)}
+    )} | {"created_at": utc_isoformat(row.created_at), "updated_at": utc_isoformat(row.updated_at)}
 
 
 def recent(env):
     with scope(env) as session:
         return [as_dict(r) for r in session.scalars(select(Command).where(
-            Command.environment == env,
+            Command.environment == env, Command.action != "LEVERAGE_BATCH",
         ).order_by(Command.created_at.desc()).limit(100))]
 
 
@@ -51,10 +52,11 @@ def queue_leverage(env, symbol, leverage, request_id, actor):
                 raise ValueError("请求标识已用于其他操作")
         else:
             if session.scalar(select(Command.id).where(
-                Command.environment == env, Command.symbol == symbol, Command.action == "LEVERAGE",
+                Command.environment == env, Command.action == "LEVERAGE",
+                or_(Command.symbol == symbol, Command.payload["batch_id"].as_string().is_not(None)),
                 Command.status.in_(PENDING),
             ).limit(1)):
-                raise ValueError("该合约已有待核对的杠杆调整")
+                raise ValueError("已有待核对的杠杆调整")
             now = utc_now()
             row = Command(id=key, environment=env, symbol=symbol, action="LEVERAGE", payload=payload,
                           status="QUEUED", created_at=now, updated_at=now)
@@ -69,10 +71,10 @@ def active_commands(env):
         ).order_by(Command.created_at))]
 
 
-def transition(env, key, status, reason=None, result=None):
+def transition(env, key, status, reason=None, result=None, *, expected=None):
     with scope(env) as session:
         row = session.get(Command, key, with_for_update=True)
-        if not row or row.environment != env or row.status not in TRACKED:
+        if not row or row.environment != env or row.status not in TRACKED or (expected and row.status != expected):
             return
         row.status, row.reason, row.updated_at = status, reason, utc_now()
         if result:
@@ -84,6 +86,11 @@ def claim_leverage(env, key):
         control(session, env)
         row = session.get(Command, key, with_for_update=True)
         if not row or row.environment != env or row.status != "QUEUED":
+            return False
+        if row.payload.get("batch_id") and session.scalar(select(FuturesContract.symbol).where(
+            FuturesContract.symbol == row.symbol,
+        ).with_for_update(read=True)) is None:
+            row.status, row.reason, row.updated_at = "BLOCKED", "合约已移出策略池", utc_now()
             return False
         row.status, row.updated_at = "SENDING", utc_now()
         return True

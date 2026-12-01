@@ -672,6 +672,12 @@ def _open_simulation_symbols() -> set[str]:
         ))
 
 
+def current_strategy_symbols():
+    """Eligible directory from this Trader leader, excluding legacy positions retained only for marks."""
+    checked, _, eligible = _UNIVERSE_CACHE
+    return sorted(eligible) if checked and time.monotonic() - checked < 90 else []
+
+
 async def _shared_symbols() -> tuple[list[str], set[str]]:
     global _UNIVERSE_CACHE
     mono = time.monotonic()

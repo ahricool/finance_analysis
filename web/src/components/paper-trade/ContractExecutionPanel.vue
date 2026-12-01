@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import { Button } from '@/components/ui/button';
-import FieldSelect from '@/components/forms/FieldSelect.vue';
 import PaperTable from './PaperTable.vue';
 import AppConfirmDialog from '@/components/app/AppConfirmDialog.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
@@ -11,40 +10,79 @@ import { loadExecution, changeLeverage, type Environment, type ExecutionView } f
 const props = defineProps<{ environment: Environment }>();
 const data = ref<ExecutionView>();
 const error = ref<ParsedApiError | null>(null);
-const symbol = ref('');
-const leverage = ref('');
+const sliderId = useId();
+const leverage = ref(1);
+const edited = ref(false);
 const busy = ref(false);
 const confirming = ref(false);
+const submissionError = ref<ParsedApiError | null>(null);
+const visibleError = computed(() => submissionError.value ?? error.value);
 const account = computed(() => props.environment === 'live' ? '真实账户' : 'Demo 账户');
-const current = computed(() => data.value?.leverages[symbol.value]);
-const symbols = computed(() => Object.keys(data.value?.leverages ?? {}).sort().map(s => ({ value: s, label: s })));
-const levels = Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: (i + 1) + '×' }));
+const symbols = computed(() => data.value?.strategy_symbols ?? []);
+const values = computed(() => symbols.value.map(s => data.value?.leverages[s] ?? null));
+const uniform = computed(() => values.value.length && values.value.every(v => v === values.value[0]) ? values.value[0] : null);
+const currentLabel = computed(() => {
+  if (!data.value?.fresh || !values.value.length) return '等待同步';
+  if (uniform.value != null) return uniform.value + '×';
+  if (values.value.includes(null)) return '部分合约倍数未知';
+  return '各合约倍数不同';
+});
+const batch = computed(() => data.value?.leverage_batch);
+const pendingStates = new Set(['QUEUED', 'SENDING', 'UNKNOWN', 'ACCEPTED']);
+const waiting = computed(() => batch.value?.items.filter(r => pendingStates.has(r.status)).length ?? 0);
+const failures = computed(() => batch.value?.items.filter(r => r.status !== 'CONFIRMED' && !pendingStates.has(r.status)) ?? []);
+const confirmed = computed(() => batch.value?.items.filter(r => r.status === 'CONFIRMED').length ?? 0);
+const disabled = computed(() => busy.value || !data.value?.fresh || !symbols.value.length ||
+  waiting.value > 0 || leverage.value === uniform.value);
+type Adjustment = { value: number; symbols: string[]; id: string };
+const attempt = ref<Adjustment>();
+function openConfirmation() {
+  if (disabled.value) return;
+  const previous = attempt.value;
+  if (!previous || previous.value !== leverage.value || previous.symbols.join(',') !== symbols.value.join(',')) {
+    attempt.value = { value: leverage.value, symbols: [...symbols.value], id: crypto.randomUUID() };
+  }
+  confirming.value = true;
+}
 const rows = computed(() => data.value?.commands.map(row => ({
   ...row, value: row.action === 'LEVERAGE' ? row.payload.leverage + '×' :
     (Number(row.payload.weight) * 100).toFixed(2) + '%',
 })) ?? []);
-const pending = computed(() => data.value?.commands.some(r => r.action === 'LEVERAGE' &&
-  r.symbol === symbol.value && ['QUEUED', 'SENDING', 'UNKNOWN', 'ACCEPTED'].includes(r.status)));
-const disabled = computed(() => busy.value || !data.value?.fresh || !symbol.value || !(symbol.value in data.value.leverages) ||
-  !leverage.value || Number(leverage.value) === current.value || pending.value);
 let timer: ReturnType<typeof setInterval>;
 let generation = 0;
 async function refresh() {
   const id = ++generation;
   try {
     const result = await loadExecution(props.environment);
-    if (id === generation) { data.value = result; error.value = null; }
+    if (id === generation) {
+      data.value = result;
+      error.value = null;
+      if (!edited.value && !confirming.value && !busy.value) {
+        const suggested = result.leverage_batch?.leverage ?? uniform.value;
+        leverage.value = suggested != null && suggested >= 1 && suggested <= 10 ? suggested : 1;
+      }
+    }
   } catch (err) {
     if (id === generation) { data.value = undefined; error.value = getParsedApiError(err); }
   }
 }
 async function submit() {
-  if (disabled.value) return;
+  const request = attempt.value;
+  if (!request || busy.value) return;
   confirming.value = false;
   busy.value = true;
-  try { await changeLeverage(props.environment, symbol.value, Number(leverage.value)); leverage.value = ''; await refresh(); }
-  catch (err) { error.value = getParsedApiError(err); }
-  finally { busy.value = false; }
+  submissionError.value = null;
+  generation++;
+  try {
+    const result = await changeLeverage(props.environment, request.value, request.symbols, request.id);
+    if (data.value) data.value = { ...data.value, leverage_batch: result };
+    attempt.value = undefined;
+    edited.value = false;
+    await refresh();
+  } catch (err) {
+    submissionError.value = getParsedApiError(err);
+    await refresh();
+  } finally { busy.value = false; }
 }
 onMounted(() => { void refresh(); timer = setInterval(refresh, 10_000); });
 onBeforeUnmount(() => { generation++; clearInterval(timer); });
@@ -53,48 +91,83 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
 <template>
   <section class="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
     <h2 class="text-lg font-semibold">
-      合约杠杆
+      统一合约杠杆
     </h2>
-    <div class="grid items-end gap-3 sm:grid-cols-[2fr_1fr_auto]">
-      <FieldSelect
-        v-model="symbol"
-        label="合约"
-        :options="symbols"
-        @change="leverage = ''"
-      />
-      <FieldSelect
-        v-model="leverage"
-        label="目标杠杆"
-        :options="levels"
-        :disabled="!symbol"
-      />
-      <Button
-        variant="outline"
-        :disabled="disabled"
-        @click="confirming = true"
-      >
-        调整杠杆
-      </Button>
-    </div>
     <p
-      v-if="symbol"
       class="text-sm text-muted-foreground"
       role="status"
     >
-      {{ account }} · {{ symbol }} · 当前 {{ current == null ? '—' : current + '×' }}
+      策略池 {{ symbols.length }} 个合约 · 当前{{ currentLabel }}
     </p>
+    <div class="flex flex-wrap items-end gap-x-6 gap-y-4">
+      <div class="w-full space-y-2 sm:max-w-sm">
+        <div class="flex items-baseline justify-between">
+          <label
+            :for="sliderId"
+            class="text-sm font-medium"
+          >目标杠杆</label>
+          <output
+            :for="sliderId"
+            class="font-semibold tabular-nums"
+          >{{ leverage }}×</output>
+        </div>
+        <input
+          :id="sliderId"
+          v-model.number="leverage"
+          type="range"
+          min="1"
+          max="10"
+          step="1"
+          :aria-valuetext="leverage + '倍'"
+          :disabled="busy || !data?.fresh || !symbols.length || waiting > 0"
+          class="block h-6 w-full cursor-pointer accent-primary disabled:cursor-default"
+          @input="edited = true"
+        >
+        <div
+          aria-hidden="true"
+          class="flex justify-between text-xs tabular-nums text-muted-foreground"
+        >
+          <span>1×</span><span>10×</span>
+        </div>
+      </div>
+      <Button
+        :disabled="disabled"
+        @click="openConfirmation"
+      >
+        统一调整杠杆
+      </Button>
+    </div>
     <AppApiErrorAlert
-      v-if="error"
-      :error="error"
-      @dismiss="error = null"
+      v-if="visibleError"
+      :error="visibleError"
+      @dismiss="submissionError = null; error = null"
     />
     <AppConfirmDialog
       v-model:open="confirming"
-      :title="'调整' + account + '合约杠杆'"
-      :description="symbol + ' · ' + (current == null ? '当前倍数未知' : current + '×') + ' → ' + leverage + '×'"
+      :title="'统一调整' + account + '杠杆'"
+      :description="`将 ${attempt?.symbols.length} 个策略合约设为 ${attempt?.value}×。合约包括 ${attempt?.symbols.join('、')}。`"
       confirm-text="确认调整"
       @confirm="submit"
     />
+    <div
+      v-if="batch"
+      class="space-y-1 text-sm"
+    >
+      <p role="status">
+        最近调整至 {{ batch.leverage }}× · 已确认 {{ confirmed }}/{{ batch.items.length }} · 待核对 {{ waiting }} · 未成功 {{ failures.length }}
+      </p>
+      <ul
+        v-if="failures.length"
+        class="text-muted-foreground"
+      >
+        <li
+          v-for="item in failures"
+          :key="item.symbol"
+        >
+          {{ item.symbol }} · {{ item.reason || item.status }}
+        </li>
+      </ul>
+    </div>
     <template v-if="data?.target">
       <h3 class="text-sm font-medium">
         策略目标仓位

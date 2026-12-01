@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from finance_analysis.crypto_strategy import simulation
+from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.crypto_strategy.service import overview, switch
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
 
@@ -17,6 +18,13 @@ class Selection(BaseModel):
 @router.get("")
 def catalog():
     return overview()
+
+
+@router.get("/backtests")
+def backtests():
+    return {"items": [{"key": key, "name": preset["name"], "description": preset["description"],
+                       "research": preset["research"], "backtest": preset["backtest"]}
+                      for key, preset in CATALOG.items()]}
 
 
 @router.put("/{environment}", status_code=204)
