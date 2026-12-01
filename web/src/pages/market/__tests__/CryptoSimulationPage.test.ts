@@ -39,12 +39,21 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
   };
   vi.mocked(loadSimulation).mockResolvedValue({
     initial_equity: 1000,
-    items: [portfolioItem, waitingItem, { ...waitingItem, strategy: 'fa_strict_trigger_1h', name: 'FA 顺势突破 1h', symbol: '多合约 Top-4 (1h突破)' }],
+    items: [portfolioItem, waitingItem, {
+      ...waitingItem, strategy: 'fa_corr_swing_12h_1x', name: 'FA 相关性波段 12h · 1x',
+    }, {
+      ...portfolioItem, strategy: 'turtle_border_pyramid_1x', name: '海龟边界金字塔 · 1x',
+      open_positions: [{ ...portfolioItem.open_positions[0], units: 2, stop_price: '90750' }],
+      trades: [{ ...portfolioItem.trades[0], reason: 'CHANNEL_STOP' }],
+    }, { ...waitingItem, strategy: 'fa_strict_trigger_1h', name: 'FA 顺势突破 1h', symbol: '多合约 Top-4 (1h突破)' }],
   });
   const wrapper = mount(CryptoSimulationPage, { global: { plugins: [createPinia()] } });
   try {
     await flushPromises();
-    expect(wrapper.findAll('article')).toHaveLength(3);
+    expect(wrapper.findAll('article')).toHaveLength(5);
+    expect(wrapper.text()).toContain('金字塔 2/3 单元');
+    expect(wrapper.text()).toContain('保护价 90750.00 USDT');
+    expect(wrapper.text()).toContain('海龟保护止损');
     expect(wrapper.text()).toContain('FA 核心精选 1x');
     expect(wrapper.text()).toContain('+48.35%');
     expect(wrapper.text()).toContain('BTCUSDT');

@@ -45,7 +45,44 @@ CATALOG = {
     },
 }
 
+CORR_SWING = "fa_corr_swing_12h_1x"
+TURTLE = "turtle_border_pyramid_1x"
+
+# Only the simulation runner exposes these portfolio models. Exchange selectors use CATALOG.
+SIMULATION_CATALOG = {
+    **CATALOG,
+    CORR_SWING: {
+        "name": "FA 相关性波段 12h · 1x",
+        "research": {
+            "cagr_pct": 133.10, "max_dd_pct": 11.39, "sharpe": 3.16, "calmar": 11.69,
+            "eval_minutes": 720, "scope": "FA19 相关性波段 Top-4",
+        },
+    },
+    TURTLE: {
+        "name": "海龟边界金字塔 · 1x",
+        "research": {
+            "cagr_pct": 56.20, "max_dd_pct": 21.29, "sharpe": 1.34, "calmar": 2.64,
+            "eval_minutes": 1, "scope": "原生合约 20 日边界试仓",
+        },
+    },
+}
+
 _PRESET_OVERRIDES = {
+    CORR_SWING: {
+        "portfolio": True, "scope_symbol": "多合约 Top-4 (1.0x)",
+        "eval_minutes": 720, "universe_policy": "all19_tiered",
+        "top_k": 4, "cluster_cap": 2, "w_macro": 0.45, "w_meso": 0.35,
+        "w_cont": 0.24, "w_brk": 0.16, "w_flow": 0.10, "w_carry": 0.16,
+        "entry_th": 0.28, "hold_th": -0.12, "incumbent_bonus": 0.27,
+        "max_gross_leverage": 1.0, "max_slot_leverage": 0.42, "target_port_vol": 0.40,
+        "sl_r": "3.20", "t1_trig_r": "3.50", "t1_lock_r": "0.30",
+        "t2_trig_r": "5.00", "trail_r": "2.80", "max_ext_atr": 2.50,
+        "cooldown_minutes": 360, "max_loss": "1000",
+    },
+    TURTLE: {
+        "portfolio": True, "scope_symbol": "原生合约 · 最多 3 单元",
+        "eval_minutes": 1, "max_loss": "1000",
+    },
     "fa_core_elite_1x": {
         "portfolio": True,
         "scope_symbol": "多合约 Top-3 (1.0x)",
@@ -143,7 +180,7 @@ def config(key):
     return {
         "symbol": SYMBOL,
         "strategy_type": key,
-        "name": CATALOG[key]["name"],
+        "name": SIMULATION_CATALOG[key]["name"],
         "direction": "BOTH",
         "notional": "100",
         "margin": "100",

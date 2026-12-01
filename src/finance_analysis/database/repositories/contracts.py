@@ -118,3 +118,19 @@ def sample_times(symbol, source, start, end):
             model.symbol == symbol, model.period == "5m", model.timestamp.between(start, end),
             getattr(model, source).is_not(None),
         )))
+
+
+def hourly_closes(session: Session, symbols, start: int, end: int) -> dict[str, dict[int, float]]:
+    """Use confirmed 5-minute ending boundaries to sample one close per UTC hour."""
+    from finance_analysis.contracts.metrics import HOUR
+
+    model = FuturesMetricSample
+    result = {}
+    rows = session.execute(select(model.symbol, model.timestamp, model.price).where(
+        model.symbol.in_(symbols), model.period == "5m", model.timestamp.between(start, end),
+        model.timestamp % HOUR == 0, model.price.is_not(None),
+    ).order_by(model.symbol, model.timestamp))
+    for symbol, timestamp, price in rows:
+        if price and price.get("close") is not None:
+            result.setdefault(symbol, {})[timestamp] = price["close"]
+    return result

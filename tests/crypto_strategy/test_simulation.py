@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import pytest
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -78,8 +79,15 @@ def test_migration_matches_registered_metadata(monkeypatch):
     with create_engine("sqlite://").begin() as connection:
         monkeypatch.setattr(module, "op", Operations(MigrationContext.configure(connection)))
         module.upgrade()
+        state_module = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0107_simulation_signal_state").module
+        monkeypatch.setattr(state_module, "op", module.op)
+        connection.exec_driver_sql("INSERT INTO crypto_simulation_account (strategy, started, evaluated, realized, status)"
+                                   " VALUES ('fa_core_elite_1x', 1, 2, 25, 'RUNNING')")
+        state_module.upgrade()
+        assert connection.exec_driver_sql("SELECT realized, signal_state FROM crypto_simulation_account").one() == (25, None)
         for table in (SimulationAccount.__table__, SimulationTrade.__table__):
             assert set(table.columns.keys()) == {c["name"] for c in inspect(connection).get_columns(table.name)}
+        state_module.downgrade()
         module.downgrade()
         assert inspect(connection).get_table_names() == []
 
@@ -238,7 +246,7 @@ def test_overview_uses_latest_mark_and_keeps_idle_presets(monkeypatch):
     response = TestClient(app).get("/crypto/simulation")
     assert response.status_code == 200
     by_key = {item["strategy"]: item for item in response.json()["items"]}
-    assert set(by_key) == set(sim.CATALOG)
+    assert set(by_key) == set(sim.SIMULATION_CATALOG)
 
     idle = by_key["fa_core_growth_155x"]
     assert idle["status"] == "WAITING" and idle["equity"] is None and idle["trades"] == []
@@ -672,3 +680,185 @@ def test_delete_contract_blocks_open_simulation_position_409_and_prevents_race()
         assert "NVDAUSDT" not in open_syms
         assert "BTCUSDT" in open_syms
     engine.dispose()
+
+
+def _channel_snapshot(end, side, price, *, minute=True):
+    from finance_analysis.contracts.metrics import DAY
+
+    day = end // DAY * DAY
+    daily = []
+    for n in range(30):
+        base = 100 + side * (n - 29)
+        daily.append(dict(timestamp=day - (30 - n) * DAY, open=base, high=base + 2, low=base - 2,
+                          close=base, turnover=100, volume=1))
+    bar = dict(timestamp=end - sim.MINUTE, open=price, high=price, low=price, close=price,
+               volume=1, turnover=price, closed=True)
+    return {"daily": daily, "quote": {"price": price, "timestamp": end + 1000}, "bars": [bar] if minute else []}
+
+
+def test_turtle_long_and_short_pyramids_restart_stop_and_latch():
+    from finance_analysis.contracts.metrics import DAY
+
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    sessions = _prod_session_factory(engine)
+    start = 365 * DAY + sim.MINUTE
+    for index in range(4):
+        end = start + index * sim.MINUTE
+        snaps = {sym: _channel_snapshot(end, side, 100 + 2 * side * (index + 1))
+                 for sym, side in [("BTCUSDT", 1), ("ETHUSDT", -1), ("SOXLUSDT", 1)]}
+        with sessions.begin() as session:
+            sim.advance_portfolio(session, sim.TURTLE, snaps, end + 1000)
+        with sessions.begin() as session:
+            sim.advance_portfolio(session, sim.TURTLE, snaps, end + 2000)
+            trades = list(session.scalars(select(SimulationTrade).order_by(SimulationTrade.symbol)))
+            assert [t.symbol for t in trades] == ["BTCUSDT", "ETHUSDT"]
+            assert all(t.profile["units"] == min(3, index + 1) for t in trades)
+            assert trades[0].quantity > 0 > trades[1].quantity
+            assert all(abs(t.quantity) * D(t.profile["mark_price"]) <= 360 for t in trades)
+    with sessions.begin() as session:
+        for trade in session.scalars(select(SimulationTrade)):
+            side = 1 if trade.quantity > 0 else -1
+            assert D(trade.profile["stop_price"]) == D(100 - 2 * side)
+    # Cross each existing stop with no daily or minute data. Keep the prior edge latched through restart.
+    end += sim.MINUTE
+    with sessions.begin() as session:
+        sim.advance_portfolio(session, sim.TURTLE, {
+            sym: {"quote": {"price": price, "timestamp": end}} for sym, price in [("BTCUSDT", 97), ("ETHUSDT", 103)]
+        }, end)
+    for index, price in enumerate((102, 98, 102)):
+        end += sim.MINUTE
+        snap = _channel_snapshot(end, 1, price)
+        with sessions.begin() as session:
+            sim.advance_portfolio(session, sim.TURTLE, {"BTCUSDT": snap}, end + 1000)
+            closed = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_not(None))))
+            assert len(closed) == 2 and all(t.reason == "CHANNEL_STOP" for t in closed)
+            assert abs(session.get(SimulationAccount, sim.TURTLE).realized - sum(t.profit for t in closed)) < D("1e-8")
+            positions = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_(None))))
+            assert len(positions) == int(index == 2)
+
+
+def test_turtle_ignores_incomplete_days_minutes_and_pre_signal_quotes():
+    from finance_analysis.contracts.metrics import DAY
+
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    end = 365 * DAY + sim.MINUTE
+    snap = _channel_snapshot(end, 1, 101)
+    levels = sim.turtle.daily_levels(snap["daily"], end - sim.MINUTE)
+    assert levels.upper == 102 and levels.atr == 4
+    current = dict(snap["daily"][-1], timestamp=end - sim.MINUTE, high=999999)
+    assert sim.turtle.daily_levels([*snap["daily"], current], end - sim.MINUTE) == levels
+    assert sim.turtle.daily_levels(snap["daily"][:-1], end - sim.MINUTE) is None
+    cases = [
+        lambda s, e: {**s, "quote": {"timestamp": e - 500, "price": 101}},
+        lambda s, e: {**s, "bars": [dict(s["bars"][0], closed=False)]},
+        lambda s, e: {**s, "bars": [dict(s["bars"][0], turnover=0)]},
+    ]
+    for update in cases:
+        with Session(engine) as session, session.begin():
+            bad = update(_channel_snapshot(end, 1, 101), end)
+            sim.advance_portfolio(session, sim.TURTLE, {"BTCUSDT": bad}, end + 1000)
+            assert not list(session.scalars(select(SimulationTrade)))
+        end += sim.MINUTE
+
+
+def test_swing_risk_uses_signed_aligned_hourly_returns_and_causal_cutoff():
+    from finance_analysis.contracts.metrics import HOUR
+    from finance_analysis.crypto_strategy import swing_risk
+
+    end = HOUR * 500
+    cfg = sim.config(sim.CORR_SWING)
+    closes = {h * HOUR: 100 * (1.005 if h % 2 else 1.0) for h in range(500)}
+    history = {"A": closes.copy(), "B": closes.copy()}
+    def target(side, source, dd=0):
+        chosen = [("A", 1, 1.0, {"r_unit": 0.08}), ("B", side, 1.0, {"r_unit": 0.08})]
+        return swing_risk.gross_target(chosen, [0.5, 0.5], source, end, dd, 2, 2, cfg)
+
+    prior = target(1, {})
+    assert target(1, history) < prior < target(-1, history)
+    assert target(1, {"A": closes}) == prior
+    assert target(-1, history, 0.20) < target(-1, history)
+    before = target(1, history)
+    history["A"][end + HOUR] = 5000
+    assert target(1, history) == before
+
+
+def test_swing_rebalance_retains_same_side_quantity_and_uses_isolated_catalog():
+    from finance_analysis.crypto_strategy.catalog import CATALOG
+    from finance_analysis.database.models.contracts import FuturesMetricSample
+    from finance_analysis.database.repositories.contracts import hourly_closes
+
+    assert sim.CORR_SWING not in CATALOG and sim.TURTLE not in CATALOG
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    FuturesMetricSample.__table__.create(engine)
+    period = 720 * sim.MINUTE
+    end = 40_000 * period
+    snap = _make_trending_snapshot("BTCUSDT", end)
+    with Session(engine) as session, session.begin():
+        for stamp in (end, end + 5 * sim.MINUTE, end + 60 * sim.MINUTE):
+            session.add(FuturesMetricSample(symbol="BTCUSDT", timestamp=stamp, period="5m", price={"close": 100}))
+        session.flush()
+        assert hourly_closes(session, ["BTCUSDT"], end - period, end + 5 * sim.MINUTE) == {"BTCUSDT": {end: 100}}
+        sim.advance_portfolio(session, sim.CORR_SWING, {"BTCUSDT": snap}, end + 20_000)
+        trade = session.scalars(select(SimulationTrade)).one()
+        qty = trade.quantity
+        assert 0 < qty * trade.entry <= 420
+    with Session(engine) as session, session.begin():
+        end += period
+        snap = _make_trending_snapshot("BTCUSDT", end, base=101)
+        sim.advance_portfolio(session, sim.CORR_SWING, {"BTCUSDT": snap}, end + 20_000)
+        trade = session.scalars(select(SimulationTrade)).one()
+        assert trade.closed is None and abs(trade.quantity - qty) < D("1e-8")
+        acct = session.get(SimulationAccount, sim.CORR_SWING)
+        assert acct.decision == end and D(acct.signal_state["peak_equity"]) > sim.INITIAL_EQUITY
+
+
+def test_swing_keeps_low_weight_winner_and_blocks_recent_stop_across_restart():
+    from finance_analysis.database.models.contracts import FuturesMetricSample
+
+    cfg = sim.config(sim.CORR_SWING)
+    data = {s: {"entry_score": 0.6, "hold_score": 0.6, "allow_entry": True, "r_unit": r,
+                "cluster": i, "pair_group": 0, "wrapper_mult": 1.0}
+            for i, (s, r) in enumerate([("A", .012), ("B", .012), ("C", .012), ("D", .12)])}
+    # The selection is independent of the minimum size for opening new legs.
+    weights = sim.fa_core.select_portfolio(data, {"D": 1}, {**cfg, "target_port_vol": 0.02}, drawdown=.25)
+    assert 0 < weights["D"] < .02
+
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    FuturesMetricSample.__table__.create(engine)
+    end = 40_000 * 720 * sim.MINUTE
+    with Session(engine) as session, session.begin():
+        session.add(SimulationAccount(strategy=sim.CORR_SWING, started=1, evaluated=end - sim.MINUTE,
+                                      realized=0, status="RUNNING"))
+        session.add(SimulationTrade(strategy=sim.CORR_SWING, symbol="BTCUSDT", opened=1, entry=100, quantity=1,
+                                    closed=end - 300 * sim.MINUTE, exit=98, reason="INITIAL_STOP", profit=-2, stage=0))
+    with Session(engine) as session, session.begin():
+        sim.advance_portfolio(session, sim.CORR_SWING, {"BTCUSDT": _make_trending_snapshot("BTCUSDT", end)},
+                              end + 20_000)
+        assert not list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_(None))))
+
+
+@pytest.mark.asyncio
+async def test_daily_cache_retries_one_failed_contract_without_losing_other_snapshots(monkeypatch):
+    from finance_analysis.contracts.metrics import DAY, HOUR
+    attempts = []
+
+    def fetch(symbol, limit):
+        attempts.append(symbol)
+        if symbol == "ETHUSDT" and attempts.count(symbol) == 1:
+            raise RuntimeError("history unavailable")
+        return [{"timestamp": DAY}]
+
+    monkeypatch.setattr(sim, "_DAILY_CACHE", {})
+    monkeypatch.setattr(sim.contracts, "daily", fetch)
+    now = 40 * DAY + 12 * HOUR
+    symbols = ["BTCUSDT", "ETHUSDT"]
+    rows = await sim._daily_bars_cached(symbols, now)
+    assert rows == {"BTCUSDT": [{"timestamp": DAY}], "ETHUSDT": []}
+    assert await sim._daily_bars_cached(symbols, now + 5000) == rows
+    rows = await sim._daily_bars_cached(symbols, now + sim.MINUTE)
+    assert rows["ETHUSDT"] == rows["BTCUSDT"]
+    assert attempts.count("BTCUSDT") == 1 and attempts.count("ETHUSDT") == 2

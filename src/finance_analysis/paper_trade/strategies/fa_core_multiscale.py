@@ -5,6 +5,9 @@ from __future__ import annotations
 from decimal import Decimal
 import math
 
+from finance_analysis.crypto_strategy.catalog import CORR_SWING
+from finance_analysis.crypto_strategy import swing_risk
+
 ELITE_1X = "fa_core_elite_1x"
 GROWTH_155X = "fa_core_growth_155x"
 STRICT_BRK_1H = "fa_strict_trigger_1h"
@@ -594,7 +597,9 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
     policy = settings.get("universe_policy", "all19_tiered")
     req_trig = bool(settings.get("require_trigger", False))
 
-    w_slow_den = max(w_mac + w_mes + 0.5 * w_flw + w_cry, 1e-6)
+    is_swing = settings.get("strategy_type") == CORR_SWING
+    slow_flow_weight = w_flw if is_swing else 0.5 * w_flw
+    w_slow_den = max(w_mac + w_mes + slow_flow_weight + w_cry, 1e-6)
     scored: dict[str, dict] = {}
     for f, r1, r3 in zip(features_list, rs1, rs3):
         sym = f["symbol"]
@@ -616,10 +621,14 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
             cz = 0.65 * fr_raw[sym] + 0.35 * (fr_raw[sym] - fr_med)
             cry = _clip(cz / 2.5, -1.0, 1.0)
             # Trend-gated carry: block positive-funding retail long trap during strong macro downtrend
-            if mac < -0.20 and (f.get("funding_rate") or 0.0) > 0.0:
+            if is_swing:
+                slow_ref = 0.55 * mac + 0.45 * mes
+                if abs(slow_ref) > 0.18 and slow_ref * cry < 0:
+                    cry = 0.0
+            elif mac < -0.20 and (f.get("funding_rate") or 0.0) > 0.0:
                 cry = 0.0
 
-        hold_sc = (w_mac * mac + w_mes * mes + 0.5 * w_flw * flw + w_cry * cry) / w_slow_den
+        hold_sc = (w_mac * mac + w_mes * mes + slow_flow_weight * flw + w_cry * cry) / w_slow_den
         h_sign = 1.0 if hold_sc > 0.04 else (-1.0 if hold_sc < -0.04 else 0.0)
 
         cont_trig = _clip(
@@ -632,7 +641,13 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
         brk_trig = _clip(0.70 * (f["comp_brk"] / 100.0) + 0.30 * f["opp_alert95"], -1.0, 1.0)
         aligned_brk = brk_trig if brk_trig * h_sign > 0.0 else 0.0
 
-        entry_sc = hold_sc + w_cnt * aligned_cont + w_brk * aligned_brk + 0.5 * w_flw * flw
+        if is_swing:
+            entry_sc = hold_sc + w_cnt * cont_trig + w_brk * (brk_trig if brk_trig * hold_sc > 0 else 0)
+            if sym in WRAPPER_MULT:
+                hold_sc = math.copysign(max(0, abs(hold_sc) - 0.10), hold_sc)
+                entry_sc = math.copysign(max(0, abs(entry_sc) - 0.14), entry_sc)
+        else:
+            entry_sc = hold_sc + w_cnt * aligned_cont + w_brk * aligned_brk + 0.5 * w_flw * flw
 
         is_wrap = sym in WRAPPER_MULT
         allow = True
@@ -671,6 +686,9 @@ def select_portfolio(
     initial_clusters: dict[int, int] | None = None,
     initial_pair_groups: set[int] | None = None,
     blocked_symbols: set[str] | None = None,
+    hourly_closes: dict | None = None,
+    end: int = 0,
+    drawdown: float = 0.0,
 ) -> dict[str, float]:
     """Select Top-K signed target weights (`[-max_slot, +max_slot]`) with hysteresis and risk parity."""
     if not scored:
@@ -749,23 +767,28 @@ def select_portfolio(
     w_sum = sum(raw_w)
     norm_w = [w / w_sum for w in raw_w]
 
-    var_s = 0.0
-    for i, (_, _, _, item_i) in enumerate(chosen):
-        vi = norm_w[i] * max(item_i["r_unit"], 0.012) * math.sqrt(365.0)
-        var_s += vi * vi
-        for k in range(i + 1, len(chosen)):
-            vk = norm_w[k] * max(chosen[k][3]["r_unit"], 0.012) * math.sqrt(365.0)
-            var_s += 2.0 * 0.45 * vi * vk
-    est_vol = math.sqrt(max(var_s, 1e-8))
-    gross = min(max_gross, target_vol / est_vol) if target_vol > 0.0 else max_gross
-    if len(scored) >= 4 and strong_cnt < 2:
-        gross *= 0.55
+    if settings.get("strategy_type") == CORR_SWING:
+        gross = swing_risk.gross_target(
+            chosen, norm_w, hourly_closes or {}, end, drawdown, strong_cnt, len(scored), settings,
+        )
+    else:
+        var_s = 0.0
+        for i, (_, _, _, item_i) in enumerate(chosen):
+            vi = norm_w[i] * max(item_i["r_unit"], 0.012) * math.sqrt(365.0)
+            var_s += vi * vi
+            for k in range(i + 1, len(chosen)):
+                vk = norm_w[k] * max(chosen[k][3]["r_unit"], 0.012) * math.sqrt(365.0)
+                var_s += 2.0 * 0.45 * vi * vk
+        est_vol = math.sqrt(max(var_s, 1e-8))
+        gross = min(max_gross, target_vol / est_vol) if target_vol > 0.0 else max_gross
+        if len(scored) >= 4 and strong_cnt < 2:
+            gross *= 0.55
 
     targets: dict[str, float] = {}
     for idx, (sym, side, _, item) in enumerate(chosen):
         slot_cap = max_slot / item["wrapper_mult"] if tiered else max_slot
         w_mag = min(norm_w[idx] * gross, slot_cap)
-        if w_mag >= 0.02:
+        if w_mag >= 0.02 or settings.get("strategy_type") == CORR_SWING:
             targets[sym] = side * w_mag
     return targets
 

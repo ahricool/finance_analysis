@@ -28,10 +28,10 @@ export async function selectStrategy(env: Environment, strategy: string) {
 export const usdt = (value: number | null) => value == null ? '—' : Number(value).toFixed(2) + ' USDT';
 
 export interface OpenSimulationPosition {
-  symbol: string; quantity: number; entry: number; mark: number; unrealized: number; stage: number;
+  symbol: string; quantity: number; entry: number; mark: number; unrealized: number; stage: number; units?: number | null; stop_price?: string | null;
 }
 export interface SimulationTrade {
-  symbol?: string; stage?: number;
+  symbol?: string; stage?: number; units?: number | null;
   opened: number; closed: number | null; quantity: number; entry: number;
   exit: number | null; profit: number | null; reason: string | null;
 }
