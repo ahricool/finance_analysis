@@ -40,7 +40,7 @@ def gross_target(chosen, norm_weights, hourly_closes, end, drawdown, strong_coun
             phi = max(0.35, min(0.98, variance(series)))
             estimate = 0.60 * phi * total ** 2 + 0.40 * prior
     target_vol = settings["target_port_vol"] * max(0.35, 1 - max(0, drawdown - 0.04) / 0.18)
-    cap = settings["max_gross_leverage"] * min(1.0, len(chosen) / max(2, settings["top_k"] * 0.65))
+    cap = settings["max_gross_weight"] * min(1.0, len(chosen) / max(2, settings["top_k"] * 0.65))
     if universe_size >= 4 and strong_count / universe_size < 0.15:
         cap *= 0.65
     return min(cap, target_vol / math.sqrt(max(estimate, 1e-4)))

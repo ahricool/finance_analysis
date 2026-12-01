@@ -88,7 +88,7 @@ onMounted(load);
           v-if="item.research"
           class="mb-2 text-xs text-muted-foreground"
         >
-          研究范围：{{ item.research.scope }} · 信号窗口 {{ item.research.eval_minutes }} 分钟 ·
+          历史回测范围：{{ item.research.scope }} · 信号窗口 {{ item.research.eval_minutes }} 分钟 ·
           Sharpe {{ item.research.sharpe.toFixed(2) }} · Calmar {{ item.research.calmar.toFixed(2) }}
         </p>
 
@@ -96,12 +96,10 @@ onMounted(load);
           v-if="item.parameters"
           class="text-sm text-muted-foreground"
         >
-          <template v-if="item.parameters.portfolio">
-            组合上限 {{ item.parameters.max_gross_leverage }}× · 最多 {{ item.parameters.top_k }} 槽 ·
-            24h-ATR 棘轮 ({{ item.parameters.sl_r }}R 止损 / {{ item.parameters.t1_trig_r }}R→+{{ item.parameters.t1_lock_r }}R / {{ item.parameters.t2_trig_r }}R→追踪 {{ item.parameters.trail_r }}R) ·
+          组合目标总仓位上限为账户权益的 100%。
+          <template v-if="item.parameters.top_k">
+            最多持有 {{ item.parameters.top_k }} 个合约。
           </template>
-          Demo 名义额度 {{ item.parameters.notional }} USDT · 杠杆上限 {{ item.parameters.leverage_limit }}× ·
-          止损上限 {{ item.parameters.stop_pct }}% · 最大亏损 {{ item.parameters.max_loss }} USDT
         </p>
         <h3 class="mt-4 font-medium">
           切换记录

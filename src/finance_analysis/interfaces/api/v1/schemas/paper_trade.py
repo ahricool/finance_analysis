@@ -5,32 +5,6 @@ from uuid import UUID
 from pydantic import BaseModel, Field, model_validator
 
 
-class StrategyConfig(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
-    strategy_type: Literal[
-        "fa_core_elite_1x",
-        "fa_core_growth_155x",
-        "fa_strict_trigger_1h",
-    ]
-    symbol: str = Field(pattern=r"^[A-Z0-9]{2,32}$")
-    eval_minutes: int = Field(ge=1, le=1440)
-    direction: Literal["LONG", "BOTH"]
-    notional: Decimal = Field(gt=0, max_digits=20, decimal_places=8)
-    margin: Decimal = Field(gt=0, max_digits=20, decimal_places=8)
-    max_position: Decimal = Field(gt=0, max_digits=20, decimal_places=8)
-    leverage_limit: int = Field(ge=1, le=125)
-    max_loss: Decimal = Field(gt=0, max_digits=20, decimal_places=8)
-    stop_pct: Decimal = Field(gt=0, lt=100, decimal_places=4)
-
-    @model_validator(mode="after")
-    def validate_limits(self):
-        if self.notional > self.max_position:
-            raise ValueError("Notional cannot exceed maximum position")
-        if self.notional * self.stop_pct / 100 > self.max_loss:
-            raise ValueError("Planned stop loss exceeds loss limit")
-        return self
-
-
 class StrategyControl(BaseModel):
     enabled: bool
 

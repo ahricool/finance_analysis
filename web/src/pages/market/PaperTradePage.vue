@@ -2,6 +2,7 @@
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { Button } from '@/components/ui/button';
+import ContractExecutionPanel from '@/components/paper-trade/ContractExecutionPanel.vue';
 import TradeControlCard from '@/components/paper-trade/TradeControlCard.vue';
 import EquityChart from '@/components/paper-trade/EquityChart.vue';
 import AppConfirmDialog from '@/components/app/AppConfirmDialog.vue';
@@ -160,6 +161,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         unit="USDT"
       />
     </div>
+    <ContractExecutionPanel environment="paper" />
     <section class="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
       <div class="flex flex-wrap justify-between gap-3">
         <h2 class="text-lg font-semibold">

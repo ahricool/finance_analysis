@@ -42,7 +42,8 @@ const labels: Record<string, string> = {
   WAITING: '等待信号', NEW: '挂单', TRIGGERED: '已触发', EXPIRED: '已失效', REJECTED: '已拒绝',
   LONG: '多头', SHORT: '空头', BOTH: '双向 / 净头寸', BUY: '买', SELL: '卖',
   SIGNAL: '开仓信号', CLOSE: '平仓', PROTECT: '保护单', CANCEL: '撤单', MANUAL: '手动委托',
-  RECONCILE: '仅核对交易所状态',
+  CHECK: '执行条件', STOP: '组合保护单', WORKING: '保护单生效', CANCELING: '撤销中', LEVERAGE: '调整杠杆', MARKET: '组合市价单', SENDING: '发送中', ACCEPTED: '交易所已受理',
+  CONFIRMED: '已确认', UNCONFIRMED: '未确认', RECONCILE: '仅核对交易所状态',
 };
 function display(row: Row, column: Column) {
   const value = sortField(row, column.key);

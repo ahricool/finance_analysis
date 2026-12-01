@@ -135,7 +135,7 @@ class TraderService:
 
     async def _run_live(self):
         from finance_analysis.live_trade.runtime import run_live_monitor
-        await run_live_monitor(self.redis)
+        await run_live_monitor(self.redis, self.leader)
 
     async def run(self):
         from finance_analysis.database.session import DatabaseManager

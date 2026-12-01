@@ -13,6 +13,7 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from finance_analysis.database.models.crypto_strategy import ContractExecution
 from finance_analysis.database.models.paper_trade import (
     PaperStrategy,
     PaperIntent,
@@ -57,7 +58,7 @@ SYMBOL = "BTCUSDT"
 @pytest.fixture
 def db_repo(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot, PaperTradeControl):
+    for model in (PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot, PaperTradeControl, ContractExecution):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
 
@@ -251,7 +252,7 @@ async def test_submission_uncertain_never_retried_and_manual_conflict(db_repo):
 
 @pytest.mark.asyncio
 async def test_retired_requests_reconcile_until_exchange_and_algo_child_are_terminal(db_repo, monkeypatch):
-    from finance_analysis.crypto_strategy.service import activate_paper
+    from finance_analysis.crypto_strategy.service import retire_legacy_entries
     from finance_analysis.database.repositories import contracts
 
     symbol = "ETHUSDT"
@@ -277,7 +278,7 @@ async def test_retired_requests_reconcile_until_exchange_and_algo_child_are_term
     assert repo.get_intent("entry") is None
     assert repo.get_intent("stop")["status"] == "UNKNOWN"
     with repo.session_scope() as session, pytest.raises(ValueError, match="待核对"):
-        activate_paper(session, "fa_core_elite_1x", runtime.view, datetime.now(timezone.utc))
+        retire_legacy_entries(session, runtime.view, datetime.now(timezone.utc))
 
     child = {"symbol": symbol, "orderId": "789", "status": "PARTIALLY_FILLED", "updateTime": 1}
     repo.put_records("order", [child])
@@ -401,11 +402,12 @@ async def test_reconcile_normal_algo_stream_and_app_records(db_repo, monkeypatch
             "direction": "LONG", "production_close": "10000", "strategy_type": cfg["strategy_type"],
             "exit_profile": fa_core.exit_profile(0.02, cfg, 10000, apply_stop_cap=True),
         }, SYMBOL)
-        await runtime.submit(intent, trades)
-        assert repo.intents()[0]["status"] == "SUBMITTED"
-        assert len(submits) == 1
-        # Crash after exchange ACK, before the process records it as submitted.
-        repo.transition(intent["id"], "SUBMITTING")
+        # Existing exchange ACK from the pre-portfolio runtime; recover it without a new legacy entry.
+        historical_order = {"symbol": SYMBOL, "newClientOrderId": intent["id"], "side": "BUY",
+                            "type": "MARKET", "quantity": "0.002"}
+        assert repo.claim(intent["id"], SYMBOL, "SIGNAL", {**intent["payload"], "algo": False,
+                                                            "exchange_request": historical_order})
+        await client.submit(historical_order)
         runtime = PaperRuntime(Mock(), client, Mock(renew=AsyncMock(return_value=True)))
         await runtime.sync()
         assert repo.intents()[0]["status"] == "SUBMITTED" and len(submits) == 1
@@ -761,6 +763,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     switch("paper", "fa_core_elite_1x", 1)
     switch("paper", "fa_core_elite_1x", 2)
     switch("live", "fa_strict_trigger_1h", 2)
+    repo.save_strategy("ETHUSDT", {**config("fa_core_elite_1x"), "symbol": "ETHUSDT"})
     repo.save_snapshot({**view, "positions": [{"symbol": "ETHUSDT", "positionAmt": "0.1"}]})
     with pytest.raises(ValueError, match="持仓"):
         switch("paper", "fa_strict_trigger_1h", 1)
@@ -771,7 +774,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     elite = next(item for item in result["items"] if item["key"] == "fa_core_elite_1x")
     assert elite["paper"] == D("-0.135")
     assert elite["live"] is None and elite["backtest"] is not None and len(elite["periods"]) == 1
-    assert repo.strategies()[0]["strategy_type"] == "fa_strict_trigger_1h"
+    assert not repo.strategies()[0]["enabled"]  # legacy rows only protect previously held positions
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()

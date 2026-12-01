@@ -339,7 +339,6 @@ LLM允许web_search，但只能建议已有position；BUY为加仓，数量不�
 
 ## Binance Live Trade
 
-`integrations/crypto/binance_live.py` 为生产账户独立只读 client，固定生产域名，只允许特定 GET 与 listenKey 订阅生命周期。
-`live_trade/` 独立于 Demo，后台仅同步、无交易执行 transport，空策略注册集合及内部 fail-closed 网关。
-`/api/v1/crypto/live-trade` 全部管理员权限，仅 GET 及 PUT 本地持久化交易开关，审计 actor/前后状态。
-详见 `docs/binance-live-trade.md`。
+Live 使用独立签名 client。Trader leader 通过 `crypto_strategy/execution.py` 对 Paper/Live 使用同一组合执行规则，
+以已确认的成交核对持仓，按环境控制自动委托。管理员可在两个账户页单独按合约设置 1–10 倍杠杆。
+见 `docs/binance-live-trade.md`。

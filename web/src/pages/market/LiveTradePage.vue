@@ -2,7 +2,9 @@
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import EquityChart from '@/components/paper-trade/EquityChart.vue';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
+import AppConfirmDialog from '@/components/app/AppConfirmDialog.vue';
 import { Button } from '@/components/ui/button';
+import ContractExecutionPanel from '@/components/paper-trade/ContractExecutionPanel.vue';
 import TradeControlCard from '@/components/paper-trade/TradeControlCard.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
@@ -14,6 +16,7 @@ const snapshot = ref<LiveSnapshot | null>(null);
 const control = ref<LiveControl | null>(null);
 const loading = ref(false);
 const updating = ref(false);
+const confirmingEnable = ref(false);
 const error = ref<ParsedApiError | null>(null);
 const failed = ref(false);
 const account = computed(() => snapshot.value?.view?.account ?? {});
@@ -25,7 +28,7 @@ const statusLabels: Record<string, string> = {
 const connectionStatus = computed(() => failed.value ? '本站连接暂不可用' :
   snapshot.value ? statusLabels[snapshot.value.connection.status] ?? snapshot.value.connection.status : '加载中');
 const switchStatus = computed(() => control.value == null ? '交易开关状态未知' : control.value.enabled
-  ? '交易已启用 · 只读观察'
+  ? '策略自动交易已启用'
   : '自动交易已关闭 · ' + connectionStatus.value);
 const accountValues = computed(() => [
   ['账户权益', account.value.totalMarginBalance], ['钱包余额', account.value.totalWalletBalance],
@@ -114,22 +117,23 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :enabled="control?.enabled ?? false"
         :disabled="loading || updating || control == null"
         :status="switchStatus"
-        @change="changeControl"
+        @change="enabled => enabled ? (confirmingEnable = true) : changeControl(false)"
       >
-        <p>策略使用公共行情进行只读观察。开关仅控制 FA 后续自动指令，已有挂单、持仓和 App 手动交易保持独立。</p>
+        <p>开启后，所选策略可按目标仓位向币安真实账户提交订单。关闭后停止自动委托，账户继续同步。</p>
       </TradeControlCard>
       <EquityChart
         :points="snapshot?.equity ?? []"
         unit="USDT / USD"
       />
     </div>
-    <p
-      v-if="snapshot?.connection.observation"
-      class="text-sm text-muted-foreground"
-    >
-      最近评估 · {{ snapshot.connection.observation.strategy }} · {{ formatFullDateTimeWithTimezone(snapshot.connection.observation.evaluated_at) }}
-      · {{ snapshot.connection.observation.direction ?? '暂无信号' }}
-    </p>
+    <AppConfirmDialog
+      v-model:open="confirmingEnable"
+      title="开启实盘自动交易"
+      description="所选策略将按账户权益的目标比例向币安真实账户下单。"
+      confirm-text="确认开启"
+      @confirm="changeControl(true)"
+    />
+    <ContractExecutionPanel environment="live" />
     <section class="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
       <h2 class="text-lg font-semibold">
         账户概览
@@ -206,7 +210,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         历史订单与成交
       </h2>
       <p class="text-sm text-muted-foreground">
-        首版所有记录均来自 Binance App / 网站或其他外部来源，不归属 FA 实盘策略。
+        交易所成交记录按订单关联对应的策略指令。
       </p>
       <h3 class="text-sm font-medium">
         普通订单

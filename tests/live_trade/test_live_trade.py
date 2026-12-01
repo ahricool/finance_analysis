@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from finance_analysis.database.models.crypto_strategy import ContractExecution
 from finance_analysis.database.models.live_trade import (
     LiveTradeControl,
     LiveTradeControlEvent,
@@ -18,12 +19,11 @@ from finance_analysis.database.models.live_trade import (
 )
 from finance_analysis.database.models.paper_trade import PaperIntent, PaperTradeControl, PaperStrategy
 from finance_analysis.database.repositories import live_trade as repo, contracts
-from finance_analysis.integrations.crypto.binance_live import LiveReader, LiveReadError
+from finance_analysis.integrations.crypto.binance_live import LiveReader, LiveReadError, LiveExecutionClient
 from finance_analysis.interfaces.api.deps import require_admin
 from finance_analysis.interfaces.api.middlewares.auth import add_auth_middleware
 from finance_analysis.interfaces.api.v1.endpoints import live_trade
 from finance_analysis.live_trade.config import LiveConfig
-from finance_analysis.live_trade.gateway import Action, LiveIntent, LiveGateway, ExecutionDenied, STRATEGIES
 from finance_analysis.live_trade.runtime import LiveMonitor, now_ms
 
 MODELS = (LiveTradeControl, LiveTradeControlEvent, LiveExchangeRecord, LiveAccountSnapshot)
@@ -32,7 +32,7 @@ MODELS = (LiveTradeControl, LiveTradeControlEvent, LiveExchangeRecord, LiveAccou
 @pytest.fixture
 def live_db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (*MODELS, PaperIntent, PaperTradeControl, PaperStrategy):
+    for model in (*MODELS, ContractExecution, PaperIntent, PaperTradeControl, PaperStrategy):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
 
@@ -49,27 +49,18 @@ def live_db(monkeypatch):
     engine.dispose()
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_gateway_all_actions_denied_with_empty_registry(enabled):
-    assert not STRATEGIES
-    gateway = LiveGateway(state_reader=lambda: {"enabled": enabled})
-    for action in Action:
-        intent = LiveIntent("unregistered", "BTCUSDT", action, "mock-request")
-        with pytest.raises(
-            ExecutionDenied, match="LIVE_STRATEGY_NOT_REGISTERED" if enabled else "LIVE_TRADING_DISABLED"
-        ):
-            gateway.submit(intent)
-    assert not hasattr(gateway, "client")
-    with pytest.raises(ExecutionDenied, match="LIVE_EXECUTION_NOT_IMPLEMENTED"):
-        LiveGateway(state_reader=lambda: {"enabled": True}, registry={"mock": object()}).submit(
-            LiveIntent("mock", "BTCUSDT", Action.CLOSE, "mock-request")
-        )
-
-    def broken():
-        raise IOError("database unavailable")
-
-    with pytest.raises(ExecutionDenied, match="LIVE_CONTROL_UNAVAILABLE"):
-        LiveGateway(state_reader=broken).submit(LiveIntent("mock", "BTCUSDT", Action.OPEN, "id"))
+@pytest.mark.asyncio
+async def test_live_writer_rejects_unsupported_orders_before_exchange_io():
+    def unexpected(request):
+        pytest.fail("Unexpected exchange request")
+    writer = LiveExecutionClient(LiveConfig("unit", "unit"), httpx.MockTransport(unexpected))
+    try:
+        with pytest.raises(ValueError, match="INVALID_PORTFOLIO_ORDER"):
+            await writer.submit({"type": "LIMIT", "positionSide": "BOTH"})
+        with pytest.raises(ValueError, match="INVALID_PROTECTION_ORDER"):
+            await writer.protect({"type": "STOP_MARKET", "reduceOnly": "false"})
+    finally:
+        await writer.close()
 
 
 def test_control_default_persistence_audit_account_isolation(live_db):
@@ -267,7 +258,7 @@ async def test_monitor_sync_with_switch_off_on_restart_and_existing_positions(li
         await monitor.event(event)
         assert len(repo.records("trade")) == 1
         result = live_trade.data()
-        assert result["environment"] == "LIVE" and result["strategy_count"] == 0
+        assert result["environment"] == "LIVE" and result["strategy_count"] == 5
         assert result["realized_net"] == "-0.01"
         assert all(t["source"] == "EXTERNAL" for t in result["trades"])
         assert all(r.method == "GET" for r in calls)
@@ -304,8 +295,9 @@ def test_live_admin_api_only_local_state_no_order_routes(live_db, monkeypatch):
         assert client.put(path + "/control", json={"enabled": "true"}).status_code == 422
         assert client.put(path + "/control", json={"enabled": True}).json()["enabled"] is True
         assert client.get(path + "/control").json()["enabled"] is True
-        assert client.get(path).json()["strategy_count"] == 0
-        for endpoint in ("orders", "cancel", "close", "leverage", "conditional"):
+        assert client.get(path).json()["strategy_count"] == 5
+        assert client.post(path + "/leverage", json={}).status_code == 422
+        for endpoint in ("orders", "cancel", "close", "conditional"):
             assert client.post(path + "/" + endpoint, json={}).status_code == 404
         assert client.put(path + "/control", json={"enabled": False}).json()["enabled"] is False
         assert len(repo.events()) == 2
@@ -318,7 +310,7 @@ async def test_missing_credentials_does_not_construct_reader(monkeypatch):
     monkeypatch.setenv("BINANCE_LIVE_API_KEY", "")
     monkeypatch.setenv("BINANCE_LIVE_API_SECRET", "")
     constructor = Mock(side_effect=AssertionError("must not construct reader"))
-    monkeypatch.setattr(runtime, "LiveReader", constructor)
+    monkeypatch.setattr(runtime, "LiveExecutionClient", constructor)
     await runtime.run_live_monitor(Mock())
     constructor.assert_not_called()
 
@@ -364,7 +356,7 @@ async def test_auth_failure_state_does_not_create_stream_or_write():
 
     async def report(status, reason=None):
         assert status == "AUTH_FAILED"
-        assert reason == "Binance Live read error (-2015)"
+        assert reason == "Binance Live error (-2015)"
         reported.set()
 
     monitor.report = report

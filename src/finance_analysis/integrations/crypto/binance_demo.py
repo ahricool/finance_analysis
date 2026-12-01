@@ -67,6 +67,8 @@ class DemoClient:
         allowed = (
             (method == "GET" and path in READ_PATHS)
             or (method in {"POST", "DELETE"} and path in {"/fapi/v1/order", "/fapi/v1/algoOrder"})
+            or (method == "POST" and path == "/fapi/v1/leverage" and type((params or {}).get("leverage")) is int
+                and 1 <= params["leverage"] <= 10)
             or (method in {"POST", "PUT"} and path == "/fapi/v1/listenKey")
         )
         if not allowed:
@@ -122,6 +124,9 @@ class DemoClient:
     async def quote(self, symbol):
         return await self.request("GET", "/fapi/v2/ticker/price", {"symbol": symbol}, signed=False)
 
+    async def set_leverage(self, symbol, leverage):
+        return await self.request("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": leverage})
+
     async def funding(self, symbol):
         return await self.request("GET", "/fapi/v1/premiumIndex", {"symbol": symbol}, signed=False)
 
@@ -148,3 +153,12 @@ class DemoClient:
 
     async def listen(self, method="POST"):
         return await self.request(method, "/fapi/v1/listenKey", signed=False)
+
+    async def protect(self, order):
+        return await self.submit(order, algo=True)
+
+    async def cancel_stop(self, algo_id):
+        return await self.request("DELETE", "/fapi/v1/algoOrder", {"algoId": algo_id})
+
+    async def order_by_id(self, symbol, order_id):
+        return await self.request("GET", "/fapi/v1/order", {"symbol": symbol, "orderId": order_id})

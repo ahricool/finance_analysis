@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, Index, Integer, Numeric, String, text
+from sqlalchemy import BigInteger, JSON, Column, DateTime, Index, Integer, Numeric, String, text
 
 from finance_analysis.database.base import Base
 
@@ -16,3 +16,21 @@ class CryptoStrategyPeriod(Base):
     ended_at = Column(DateTime(timezone=True))
     start_equity = Column(Numeric(), nullable=False)
     end_equity = Column(Numeric())
+
+
+class ContractExecution(Base):
+    """One durable exchange instruction. The exchange client ID is the primary key."""
+    __tablename__ = "contract_execution"
+    __table_args__ = (Index("ix_contract_exec_env_status", "environment", "status"),)
+
+    id = Column(String(36), primary_key=True)
+    environment = Column(String(8), nullable=False)
+    period_id = Column(Integer)
+    revision = Column(BigInteger)
+    symbol = Column(String(32), nullable=False)
+    action = Column(String(16), nullable=False)
+    status = Column(String(20), nullable=False)
+    payload = Column(JSON, nullable=False)
+    reason = Column(String(128))
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False)

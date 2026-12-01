@@ -1,0 +1,328 @@
+from contextlib import contextmanager
+from datetime import timedelta
+from decimal import Decimal
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from finance_analysis.core.time import utc_now
+from finance_analysis.crypto_strategy import commands, execution
+from finance_analysis.crypto_strategy.catalog import CATALOG
+from finance_analysis.crypto_strategy.simulation import publish_allocation
+from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
+from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
+from finance_analysis.database.models.live_trade import LiveTradeControl
+from finance_analysis.database.models.paper_trade import PaperTradeControl
+from finance_analysis.database.repositories import live_trade, paper_trade
+from finance_analysis.integrations.crypto.binance_demo import DemoClient, DemoError
+from finance_analysis.integrations.crypto.binance_live import LiveExecutionClient
+from finance_analysis.live_trade.config import LiveConfig
+from finance_analysis.paper_trade.config import DemoConfig
+
+
+@pytest.fixture
+def db(monkeypatch):
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for table in (SimulationAccount, SimulationTrade, ContractExecution, CryptoStrategyPeriod, LiveTradeControl,
+                  PaperTradeControl):
+        table.__table__.create(engine)
+    factory = sessionmaker(bind=engine, autoflush=False)
+    @contextmanager
+    def scope():
+        with factory.begin() as session:
+            yield session
+    monkeypatch.setattr(live_trade, "session_scope", scope)
+    monkeypatch.setattr(paper_trade, "session_scope", scope)
+    yield scope
+    engine.dispose()
+
+
+def rule(symbol):
+    return {"symbol": symbol, "quoteAsset": "USDT", "marginAsset": "USDT", "contractType": "PERPETUAL",
+            "status": "TRADING", "underlyingType": "COIN", "orderTypes": ["MARKET"],
+            "filters": [{"filterType": "LOT_SIZE", "minQty": ".001", "maxQty": "1000", "stepSize": ".001"}]}
+
+
+class Exchange:
+    def __init__(self, equity, leverage):
+        self.equity = equity
+        self.leverage = leverage
+        self.held = {}
+        self.orders = []
+        self.by_id = {}
+        self.timeout = False
+        self.set_leverage = AsyncMock()
+        self.open_orders = AsyncMock(return_value=[])
+
+    async def positions(self):
+        return [{"symbol": k, "positionAmt": str(v), "positionSide": "BOTH"} for k, v in self.held.items() if v]
+
+    async def view(self):
+        return {"configuration": {"dualSidePosition": False, "canTrade": True}, "account": {"totalMarginBalance": self.equity},
+                "positions": await self.positions(), "open_orders": [], "open_algos": [],
+                "symbol_config": [{"symbol": "BTCUSDT", "leverage": self.leverage}]}
+
+    async def quote(self, symbol):
+        return {"price": "100", "time": execution.millis()}
+
+    async def submit(self, order):
+        self.orders.append(order)
+        sym = order["symbol"]
+        qty = Decimal(order["quantity"])
+        self.held[sym] = self.held.get(sym, 0) + (qty if order["side"] == "BUY" else -qty)
+        row = {"clientOrderId": order["newClientOrderId"], "orderId": len(self.orders), "symbol": sym,
+               "status": "FILLED", "executedQty": str(qty)}
+        self.by_id[row["clientOrderId"]] = row
+        if self.timeout:
+            raise DemoError("NETWORK", uncertain=True)
+        return row
+
+    async def query(self, symbol, key):
+        return self.by_id[key]
+
+
+def seed(db, preset):
+    now = utc_now()
+    stamp = int(now.timestamp() * 1000)
+    with db() as s:
+        for env, control in (("paper", PaperTradeControl), ("live", LiveTradeControl)):
+            s.add(control(id=1, enabled=True, updated_at=now - timedelta(seconds=3)))
+            s.add(CryptoStrategyPeriod(environment=env, strategy=preset, actor_id=1,
+                                       started_at=now - timedelta(seconds=3), start_equity=1000))
+        acct = SimulationAccount(strategy=preset, started=stamp, evaluated=stamp, realized=0, status="RUNNING")
+        s.add(acct)
+        s.flush()
+        for sym, quantity in (("BTCUSDT", 2), ("SOLUSDT", -1)):
+            s.add(SimulationTrade(strategy=preset, symbol=sym, quantity=quantity, entry=100,
+                                  opened=stamp, stage=0, profile={"mark_price": "100"}))
+        publish_allocation(s, preset, stamp)
+    return stamp
+
+
+async def cycle(env, exchange):
+    leader = AsyncMock()
+    leader.renew.return_value = True
+    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("SOLUSDT")])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preset", CATALOG)
+async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_each_preset(db, preset):
+    stamp = seed(db, preset)
+    venues = {"paper": Exchange(500, 20), "live": Exchange(2500, 7)}
+    for env, client in venues.items():
+        await cycle(env, client)
+        await cycle(env, client)
+        await cycle(env, client)
+        assert len(client.orders) == 2
+        assert {s: q * 100 / client.equity for s, q in client.held.items()} == {
+            "BTCUSDT": Decimal(".2"), "SOLUSDT": Decimal("-.1"),
+        }
+        client.set_leverage.assert_not_awaited()
+    with db() as session:
+        acct = session.get(SimulationAccount, preset)
+        acct.evaluated = stamp + 1
+        trade = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "SOLUSDT"))
+        trade.closed, trade.exit, trade.profit = stamp + 1, 100, 0
+        publish_allocation(session, preset, stamp + 1)
+    for env, client in venues.items():
+        await cycle(env, client)
+        assert client.orders[-1]["reduceOnly"] == "true"
+        assert not client.held["SOLUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_order_reconciled_only_once_and_external_position_left_alone(db):
+    seed(db, "fa_core_elite_1x")
+    client = Exchange(500, 10)
+    client.held["SOLUSDT"] = Decimal(2)
+    client.timeout = True
+    assert await cycle("live", client)
+    assert commands.recent("live")[0]["status"] == "UNKNOWN"
+    await cycle("live", client)
+    await cycle("live", client)
+    rows = commands.recent("live")
+    assert len(client.orders) == 1 and any(r["action"] == "MARKET" and r["status"] == "FILLED" for r in rows)
+    assert [r["reason"] for r in rows if r["action"] == "CHECK"] == ["交易所持仓与策略成交记录不一致"]
+    assert client.held["SOLUSDT"] == Decimal(2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_only_manual_command_adjusts_leverage_with_switch_off(db, env):
+    request = uuid4()
+    row = commands.queue_leverage(env, "BTCUSDT", 3, request, 1)
+    assert commands.queue_leverage(env, "BTCUSDT", 3, request, 1)["id"] == row["id"]
+    with pytest.raises(ValueError):
+        commands.queue_leverage(env, "BTCUSDT", 5, request, 1)
+    with pytest.raises(ValueError):
+        commands.queue_leverage(env, "SOLUSDT", 11, uuid4(), 1)
+    client = Exchange(1000, 20)
+    client.set_leverage.return_value = {"symbol": "BTCUSDT", "leverage": 3}
+    assert await cycle(env, client)
+    await cycle(env, client)
+    client.set_leverage.assert_awaited_once_with("BTCUSDT", 3)
+    assert commands.recent(env)[0]["status"] == "CONFIRMED" and client.orders == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env,host", [("paper", "demo-fapi.binance.com"), ("live", "fapi.binance.com")])
+async def test_leverage_request_uses_environment_credentials(env, host):
+    calls = []
+    def handler(request):
+        calls.append(request)
+        assert request.method == "POST" and request.url.host == host and request.url.path == "/fapi/v1/leverage"
+        assert request.headers["X-MBX-APIKEY"] == env and request.url.params["leverage"] == "4"
+        assert request.url.params["signature"] and request.url.params["symbol"] == "BTCUSDT"
+        return httpx.Response(200, json={"symbol": "BTCUSDT", "leverage": 4})
+    transport = httpx.MockTransport(handler)
+    client = (DemoClient(DemoConfig(env, "test"), transport) if env == "paper" else
+              LiveExecutionClient(LiveConfig(env, "test"), transport))
+    try:
+        for bad in (0, 11, True, 2.5):
+            with pytest.raises((ValueError, DemoError)):
+                await client.set_leverage("BTCUSDT", bad)
+        await client.set_leverage("BTCUSDT", 4)
+        assert len(calls) == 1
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db):
+    seed(db, "fa_core_elite_1x")
+    with db() as session:
+        acct = session.get(SimulationAccount, "fa_core_elite_1x")
+        plan = dict(acct.allocation)
+        plan["targets"] = {"BTCUSDT": {**plan["targets"]["BTCUSDT"], "stop_price": "95"}}
+        acct.allocation = plan
+    client = Exchange(500, 20)
+    client.protect = AsyncMock(side_effect=lambda order: {**order, "algoId": "123", "algoStatus": "NEW"})
+    leader = AsyncMock()
+    leader.renew.return_value = True
+    rules = [rule("BTCUSDT")]
+    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
+    async def process(opened=None):
+        view = await client.view()
+        view["open_algos"] = [opened] if opened else []
+        return await execution.run_cycle("live", client, leader, view, rules)
+    await process()
+    await process()
+    stop = client.protect.await_args.args[0]
+    assert stop["reduceOnly"] == "true" and stop["side"] == "SELL" and Decimal(stop["quantity"]) == 1
+    opened = {**stop, "algoId": "123", "algoStatus": "NEW"}
+    await process(opened)
+    assert commands.recent("live")[0]["status"] == "WORKING"
+    client.query = AsyncMock(return_value={**opened, "algoStatus": "FINISHED", "actualOrderId": "345"})
+    client.order_by_id = AsyncMock(return_value={"orderId": "345", "symbol": "BTCUSDT",
+                                                 "executedQty": "1", "status": "FILLED"})
+    client.held.clear()
+    await process()
+    await process()
+    assert commands.recent("live")[0]["status"] == "FILLED"
+    assert len(client.orders) == 1
+    with db() as session:
+        assert not commands.owned_quantities(commands.fills(session, "live"))
+
+
+@pytest.mark.asyncio
+async def test_switch_and_model_revision_rechecked_at_durable_claim(db):
+    seed(db, "fa_core_elite_1x")
+    client = Exchange(500, 20)
+    async def pause():
+        with db() as session:
+            session.get(LiveTradeControl, 1).enabled = False
+        return True
+    leader = AsyncMock()
+    leader.renew.side_effect = pause
+    await execution.run_cycle("live", client, leader, await client.view(), [rule("BTCUSDT"), rule("SOLUSDT")])
+    assert not client.orders and not commands.recent("live")
+
+
+@pytest.mark.asyncio
+async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat_diagnostic(db):
+    preset = "fa_core_elite_1x"
+    seed(db, preset)
+    with db() as session:
+        acct = session.get(SimulationAccount, preset)
+        acct.allocation = {**acct.allocation, "revision": acct.evaluated - 60_000}
+    client = Exchange(500, 20)
+    await cycle("paper", client)
+    await cycle("paper", client)
+    assert not client.orders
+    assert [r["reason"] for r in commands.recent("paper")] == ["等待策略下一次决策"] * 2
+    with db() as session:
+        acct = session.get(SimulationAccount, preset)
+        acct.allocation = {**acct.allocation, "revision": execution.millis()}
+    assert await cycle("paper", client)
+    assert len(client.orders) == 1
+
+
+@pytest.mark.asyncio
+async def test_blocked_reduction_cannot_finance_opening_with_exchange_leverage(db):
+    preset = "fa_core_elite_1x"
+    seed(db, preset)
+    client = Exchange(500, 20)
+    await cycle("paper", client)
+    with db() as session:
+        acct = session.get(SimulationAccount, preset)
+        acct.allocation = {**acct.allocation, "revision": acct.evaluated + 1,
+                           "targets": {"SOLUSDT": {"weight": "1", "price": "100"}}}
+    view = await client.view()
+    view["positions"][0]["markPrice"] = "100"
+    view["open_orders"] = [{"symbol": "BTCUSDT", "clientOrderId": "external"}]
+    client.positions = AsyncMock(return_value=view["positions"])
+    leader = AsyncMock()
+    leader.renew.return_value = True
+    assert not await execution.run_cycle("paper", client, leader, view, [rule("BTCUSDT"), rule("SOLUSDT")])
+    assert len(client.orders) == 1
+    assert "等待释放组合仓位额度" in {r["reason"] for r in commands.recent("paper")}
+
+
+@pytest.mark.asyncio
+async def test_common_universe_excludes_venue_specific_symbols_but_preserves_old_marks(monkeypatch):
+    from finance_analysis.crypto_strategy import simulation
+    factory = httpx.AsyncClient
+    calls = []
+    def directory(request):
+        calls.append(request.url.host)
+        symbols = ["BTCUSDT", "SOLUSDT"] if request.url.host.startswith("demo") else ["BTCUSDT", "ETHUSDT"]
+        return httpx.Response(200, json={"symbols": [rule(s) for s in symbols] + [{**rule("OLDUSDT"), "status": "BREAK"}]})
+    monkeypatch.setattr(simulation.httpx, "AsyncClient", lambda **kw: factory(transport=httpx.MockTransport(directory), **kw))
+    monkeypatch.setattr(simulation, "_UNIVERSE_CACHE", (0, [], set()))
+    monkeypatch.setattr(simulation.contracts, "contracts", lambda: [{"symbol": s} for s in ("BTCUSDT", "SOLUSDT", "ETHUSDT", "OLDUSDT")])
+    monkeypatch.setattr(simulation, "_open_simulation_symbols", lambda: {"OLDUSDT"})
+    assert await simulation._shared_symbols() == (["BTCUSDT", "OLDUSDT"], {"BTCUSDT"})
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("env", ["paper", "live"])
+def test_admin_leverage_api_validates_range_and_deduplicates_requests(env, db, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI, HTTPException
+    from fastapi.testclient import TestClient
+    from finance_analysis.interfaces.api.deps import require_admin
+    from finance_analysis.interfaces.api.v1.endpoints import contract_execution, live_trade as live, paper_trade as paper
+
+    app = FastAPI()
+    path = f"/api/v1/crypto/{env}-trade"
+    app.include_router((live if env == "live" else paper).router, prefix=path)
+    monkeypatch.setattr(contract_execution, "account_settings", lambda _: ({"BTCUSDT": 20}, True))
+    payload = {"symbol": "BTCUSDT", "leverage": 3, "request_id": str(uuid4())}
+    def denied():
+        raise HTTPException(403)
+    app.dependency_overrides[require_admin] = denied
+    with TestClient(app) as client:
+        assert client.post(path + "/leverage", json=payload).status_code == 403
+        app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1)
+        for invalid in [0, 11, True, 1.5]:
+            assert client.post(path + "/leverage", json={**payload, "leverage": invalid}).status_code == 422
+        result = client.post(path + "/leverage", json=payload)
+        assert result.status_code == 202 and result.json()["environment"] == env
+        assert client.post(path + "/leverage", json=payload).json()["id"] == result.json()["id"]
+        assert len(commands.recent(env)) == 1

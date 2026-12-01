@@ -11,7 +11,8 @@ import uuid
 import websockets
 from redis.exceptions import RedisError
 
-from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS, decision_period_ms
+from finance_analysis.crypto_strategy import execution
+from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS
 from finance_analysis.contracts.service import key, read_json
 from finance_analysis.database.repositories import contracts, paper_trade as repo
 from finance_analysis.integrations.crypto.binance_demo import DemoClient, DemoError, WS
@@ -20,7 +21,7 @@ from finance_analysis.integrations.crypto.account_records import usdt_perpetual_
 from .config import DemoConfig
 from .ledger import attributed_trades, ownership, performance
 from .strategies import fa_core_multiscale as fa_core
-from .strategy import D, contract_rule, filters, floor_step, sized_quantity, validate_order
+from .strategy import D, contract_rule, filters, floor_step, validate_order
 
 logger = logging.getLogger(__name__)
 STATUS_KEY = "futures:paper:v1:connection"
@@ -498,43 +499,7 @@ class PaperRuntime:
                     "reduceOnly": "true",
                 }
             elif intent["action"] == "SIGNAL":
-                if (
-                    not strategy
-                    or strategy.get("strategy_type") not in fa_core.FA_CORE_TYPES
-                    or not strategy["enabled"]
-                    or conflict
-                    or actual
-                    or symbol not in self.view["shared_symbols"]
-                ):
-                    raise ValueError("STRATEGY_PAUSED_OR_POSITION_CONFLICT")
-                if payload.get("strategy_type") != strategy["strategy_type"] or not fa_core.valid_profile(
-                    payload.get("exit_profile"), strategy["stop_pct"]
-                ):
-                    raise ValueError("FA_CORE_PROFILE_MISSING")
-                if any(r["symbol"] == symbol for r in self.view["open_orders"] + self.view["open_algos"]):
-                    raise ValueError("OPEN_ORDER_CONFLICT")
-                c = next((r for r in self.view["symbol_config"] if r["symbol"] == symbol), {})
-                leverage = D(c.get("leverage", 0))
-                if not 0 < leverage <= strategy["leverage_limit"]:
-                    raise ValueError("LEVERAGE_LIMIT")
-                notional = D(strategy["notional"])
-                margin = notional / leverage
-                if (
-                    notional > D(strategy["max_position"])
-                    or margin > D(strategy["margin"])
-                    or margin > D(self.view["account"]["availableBalance"])
-                ):
-                    raise ValueError("MARGIN_LIMIT")
-                if abs(price / D(payload["production_close"]) - 1) > D("0.02"):
-                    raise ValueError("DEMO_PRICE_DIVERGENCE")
-                if payload["direction"] == "SHORT" and strategy["direction"] == "LONG":
-                    raise ValueError("DIRECTION_DISABLED")
-                qty = sized_quantity(rule, notional, price)
-                order = {
-                    "type": "MARKET",
-                    "quantity": str(qty),
-                    "side": "BUY" if payload["direction"] == "LONG" else "SELL",
-                }
+                raise ValueError("STRATEGY_UPGRADED")
             elif intent["action"] == "PROTECT":
                 if not pos or not managed:
                     raise ValueError("NO_OWNED_POSITION")
@@ -584,24 +549,9 @@ class PaperRuntime:
                 order.update(algoType="CONDITIONAL", clientAlgoId=i)
             else:
                 order.update(newClientOrderId=i, newOrderRespType="ACK")
-            # Recheck pause immediately before an opening order. The durable
-            # SUBMITTING transition precedes network I/O, including crashes.
-            if intent["action"] == "SIGNAL" and not any(
-                s["symbol"] == symbol and s["enabled"] for s in await db(repo.strategies)
-            ):
-                raise ValueError("PAUSED")
             payload = {**payload, "algo": algo, "exchange_request": order}
             latest_positions = await self.client.positions()
-            if intent["action"] == "SIGNAL":
-                if any(p["symbol"] == symbol and D(p["positionAmt"]) for p in latest_positions):
-                    raise ValueError("EXTERNAL_POSITION_CONFLICT")
-                if any(
-                    r["symbol"] == symbol for r in await self.client.open_orders() + await self.client.open_orders(True)
-                ):
-                    raise ValueError("OPEN_ORDER_CONFLICT")
-                if D((await self.client.account())["availableBalance"]) < margin:
-                    raise ValueError("MARGIN_LIMIT")
-            elif intent["action"] in {"CLOSE", "PROTECT"}:
+            if intent["action"] in {"CLOSE", "PROTECT"}:
                 recent = position_for(latest_positions, symbol)
                 if not recent or D(recent["positionAmt"]) != actual or D(recent["entryPrice"]) != D(pos["entryPrice"]):
                     raise ValueError("POSITION_CHANGED_CONFIRM_AGAIN")
@@ -782,49 +732,6 @@ class PaperRuntime:
                     close_id = uuid.uuid5(uuid.NAMESPACE_URL, f"paper-risk:{symbol}:{last_entry}").hex
                     await db(repo.queue, close_id, symbol, "CLOSE", {}, symbol)
                 return
-        if symbol not in self.view["shared_symbols"]:
-            await db(repo.status, symbol, "SIGNAL_SOURCE_REMOVED")
-            return
-        stamp = now_ms()
-        from finance_analysis.crypto_strategy.observe import load_fa_peer_inputs
-
-        period_ms = decision_period_ms(strategy)
-        if stamp // period_ms * period_ms <= strategy["cursor"]:
-            return
-        if not 15_000 <= stamp % period_ms <= 180_000:
-            return
-        peers = await load_fa_peer_inputs(self.redis, self.view.get("shared_symbols") or [symbol], stamp)
-        cur_side = 1 if (managed and actual > 0) else (-1 if (managed and actual < 0) else 0)
-        signal = fa_core.evaluate_single_contract(symbol, peers, stamp, strategy, current_side=cur_side)
-        if not signal:
-            if strategy["enabled"] and not managed and not conflict and not active:
-                await db(repo.status, symbol, "WAITING_FRESH_CLOSED_BARS")
-            return
-        bar, direction, evidence = signal
-        if not direction:
-            await db(repo.signal, symbol, bar, {}, None, None, strategy["updated_at"])
-            return
-        reason = "EXTERNAL_POSITION_CONFLICT" if conflict else None
-        action = "SIGNAL"
-        if managed:
-            if (actual > 0 and direction == "SHORT") or (actual < 0 and direction == "LONG"):
-                action = "CLOSE"
-            else:
-                reason = "POSITION_ALREADY_OPEN"
-        if any(i["action"] != "PROTECT" or i["status"] in {"UNKNOWN", "SUBMITTING"} for i in active):
-            reason = "PENDING_INTENT"
-        stats = performance(symbol, trades, income, strategy["strategy_type"])
-        if not managed and stats["net"] is not None and D(stats["net"]) <= -D(strategy["max_loss"]):
-            reason = "MAX_LOSS_REACHED"
-        await db(
-            repo.signal,
-            symbol,
-            bar,
-            {**evidence, "direction": direction},
-            action,
-            reason,
-            strategy["updated_at"],
-        )
 
     async def evaluate_until_reconcile(self, trades, income):
         # Keep private REST reconciliation near its previous 20s cadence. A
@@ -865,6 +772,9 @@ class PaperRuntime:
                     if queued and not self.changed.is_set():
                         await self.submit(queued[0], trades)
                         self.changed.set()
+                    if not queued and not self.changed.is_set():
+                        if await execution.run_cycle("paper", self.client, self.leader, self.view, self.rules):
+                            self.changed.set()
                     await self.evaluate_until_reconcile(trades, income)
                 except DemoError as exc:
                     if self.basic_view:

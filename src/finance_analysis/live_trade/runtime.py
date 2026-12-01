@@ -1,4 +1,4 @@
-"""Live account monitoring and read-only public-market strategy observation."""
+"""Live account reconciliation and execution of committed portfolio targets."""
 
 import asyncio
 import json
@@ -11,10 +11,10 @@ import websockets
 from redis.exceptions import RedisError
 
 from finance_analysis.database.repositories import contracts, live_trade as repo
-from finance_analysis.integrations.crypto.binance_live import LiveReader, LiveReadError, WS
+from finance_analysis.integrations.crypto.binance_live import LiveExecutionClient, LiveReadError, WS
 from finance_analysis.integrations.crypto.account_records import usdt_perpetual_symbols, reconciliation_orders
 
-from finance_analysis.crypto_strategy import observe
+from finance_analysis.crypto_strategy import execution
 
 from .config import LiveConfig
 
@@ -36,7 +36,9 @@ async def db(fn, *args):
 
 
 class LiveMonitor:
-    def __init__(self, redis, reader):
+    def __init__(self, redis, reader, leader=None):
+        self.leader = leader
+        self.rules = []
         self.redis, self.reader = redis, reader
         self.changed = asyncio.Event()
         self.stream_connected = False
@@ -157,6 +159,7 @@ class LiveMonitor:
 
     async def sync(self):
         self.partial = None
+        sync_started = now_ms()
         await self.reader.sync_clock()
         account = await self.reader.account()
         raw_positions = await self.reader.positions()
@@ -180,7 +183,8 @@ class LiveMonitor:
             "synced_at": synced_at,
             "last_reconciled_at": (previous or {}).get("last_reconciled_at"),
         }
-        self.symbols = usdt_perpetual_symbols(await self.reader.rules())
+        self.rules = await self.reader.rules()
+        self.symbols = usdt_perpetual_symbols(self.rules)
         positions = [dict(p) for p in raw_positions if p["symbol"] in self.symbols and Decimal(p["positionAmt"])]
         self.partial["positions"] = positions
         configs = {r["symbol"]: r for r in await self.reader.symbol_config()}
@@ -261,6 +265,9 @@ class LiveMonitor:
                         raise
         view = {
             **self.partial,
+            "symbol_config": list(configs.values()),
+            "tradable_symbols": sorted(usdt_perpetual_symbols(r for r in self.rules if r.get("status") == "TRADING")),
+            "sync_started": sync_started,
             "reconcile_open_orders": [],
             "complete": True,
             "synced_at": datetime.now(timezone.utc).isoformat(),
@@ -274,17 +281,16 @@ class LiveMonitor:
         return view
 
     async def run(self):
-        observer = None
         stream = None
         try:
             while True:
                 try:
-                    await self.sync()
-                    if observer is None:
-                        observer = asyncio.create_task(observe.run(self.redis))
+                    view = await self.sync()
                     if stream is None:
                         stream = asyncio.create_task(self.stream())
                     await self.report("CONNECTED")
+                    if self.leader and await execution.run_cycle("live", self.reader, self.leader, view, self.rules):
+                        self.changed.set()
                 except LiveReadError as exc:
                     if self.partial:
                         await db(repo.save_snapshot, self.partial)
@@ -313,23 +319,20 @@ class LiveMonitor:
                 self.changed.clear()
                 await asyncio.sleep(2)
         finally:
-            if observer is not None:
-                observer.cancel()
-                await asyncio.gather(observer, return_exceptions=True)
             if stream is not None:
                 stream.cancel()
                 await asyncio.gather(stream, return_exceptions=True)
 
 
-async def run_live_monitor(redis):
+async def run_live_monitor(redis, leader=None):
     config = LiveConfig.from_env()
     if not config.configured:
         return
-    reader = LiveReader(config)
+    reader = LiveExecutionClient(config)
     try:
         while True:
             try:
-                await LiveMonitor(redis, reader).run()
+                await LiveMonitor(redis, reader, leader).run()
             except Exception:
                 logger.warning("Binance Live monitor interrupted; reconnecting")
                 await asyncio.sleep(10)

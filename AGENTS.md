@@ -37,7 +37,7 @@ Vue WebUI ──HTTP/SSE/WS──> FastAPI
 - PostgreSQL 是用户、证券、前复权日线、任务状态及策略结果的权威存储。 <!-- pragma: allowlist secret -->
 - Redis 是 Celery broker/result backend、Beat 心跳、实时行情状态和量化“最新结果”缓存；不是业务事实源。
 - Celery Worker 执行按需及周期任务，Celery Beat 根据代码注册表发任务；没有 APScheduler。
-- `finance-analysis-trader` 独立常驻，使用 Redis 行情及 PostgreSQL 业务事实；运行日内期权模拟、Demo 执行和 Live 只读监控，独立 leader。
+- `finance-analysis-trader` 独立常驻，使用 Redis 行情及 PostgreSQL 业务事实；运行日内期权模拟、Demo 和 Live 组合执行与账户监控，独立 leader。
 - `finance-analysis-stream` 对自选与持仓并集采集 US/HK Longbridge 推送及 CN 扶摇报价与新浪→腾讯原生分钟线，把 Quote、1 分钟 K 线、趋势和形态状态写入 Redis，不写 PostgreSQL 行情。 <!-- pragma: allowlist secret -->
 - Qlib 0.9.7 只能运行在独立 Python 3.12 Worker；主应用为 Python 3.13。两侧只经 Redis Celery 协议和 `data/quant` 工件交换，不共享数据库凭据。
 - WebUI 是 Vue 3 SPA；开发时由 Vite 代理 `/api`，生产由 nginx 同源代理到 FastAPI。
@@ -525,14 +525,10 @@ GET只读，全天六个滚动形态按确认质量排序，排除缺线、延�
 由独立 Trader leader 驱动，API GET 只读 DB/Redis，POST 仅保存明确意图，不直接写交易所。
 密钥配置后持续同步，默认禁用新增仓位及自动策略；持久化策略/信号/交易所记录/权益（0097）及管理员 Demo 交易总开关（0099），不恢复 BTC 现货策略。
 订单不确定时按固定 client ID 核对，禁止盲目重试；交易所实际成交归属独立于信号。
-合约策略目录提供三套 FA 多尺度预设，Demo 执行和 Live 观察各自选择，模拟另有 12h 相关性波段与 20 日海龟金字塔，共五个独立账户。
+合约策略共五套，模拟、Paper 与 Live 共用目标仓位百分比。管理员可分环境按合约手动设置 1–10 倍杠杆。
 页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
 
 ## Binance Live Trade
 
-`live_trade/` 仅管理员正式账户监控，固定 Live 独立密钥及只读 REST/私有流。
-独立 Trader leader 启动只读账户监控，不启动实盘策略。迁移 `0098_live_trade` 独立历史及不依赖环境变量的本地交易开关、审计。
-V1 注册集合为空且无真实写入 transport；内部网关任何交易意图均拒绝，API 无手动交易入口。
-页面 `/crypto/live-trade`，关闭或开启开关均持续同步，不改变 Paper Trade。见 `docs/binance-live-trade.md`。
-
-加密 Strategy：`crypto_strategy/` 提供代码预设，Paper/Live 独立选择；0102 迁移记录切换区间及账户权益。默认每 5 秒评估，Paper 走既有 Demo 执行，Live 为只读信号观察。管理员页面 `/crypto/strategy`，详见 `docs/binance-paper-trade.md`。
+`live_trade/` 使用独立正式账户密钥、REST 和私有流。Trader leader 读取统一组合目标，根据 Live 开关执行调仓及保护。
+0108 引入共享目标和按环境隔离的执行记录，升级后旧 Live 开关关闭。详情见 `docs/binance-live-trade.md`。
