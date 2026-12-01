@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
-import { loadSimulation, usdt, type SimulationAccount } from '@/api/cryptoStrategy';
-import { getParsedApiError, type ParsedApiError } from '@/api/error';
+import { computed } from 'vue';
+import { usdt, type SimulationAccount } from '@/api/cryptoStrategy';
+import { useCryptoSimulation } from '@/composables/useCryptoSimulation';
+import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
+import { ChevronDown } from 'lucide-vue-next';
+import { performanceTone as tone, signedValue, percentage, simulationMetrics } from '@/utils/cryptoSimulation';
 import { formatDateTime } from '@/utils/format';
 
-const snapshot = ref<Awaited<ReturnType<typeof loadSimulation>>>();
-const error = ref<ParsedApiError | null>(null);
-const controller = new AbortController();
-let timer: ReturnType<typeof setTimeout>;
+const { snapshot, error, refresh } = useCryptoSimulation();
 const status: Record<string, string> = {
   WAITING: '等待首次调度',
   WAITING_QUOTE: '等待新报价',
@@ -41,32 +41,38 @@ function holdingLabel(item: SimulationAccount): string {
   return openList.length ? `持仓 ${openList.length} 笔` : '空仓';
 }
 
-async function refresh() {
-  clearTimeout(timer);
-  try {
-    snapshot.value = await loadSimulation(controller.signal);
-    error.value = null;
-  } catch (e) {
-    if (!controller.signal.aborted) error.value = getParsedApiError(e);
-  } finally {
-    if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
-  }
-}
-onMounted(refresh);
-onUnmounted(() => { clearTimeout(timer); controller.abort(); });
+const amount = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
+  const { days, change, annual, pnl } = simulationMetrics(item, snapshot.value!.initial_equity);
+  const elapsed = days == null ? '—' : days > 0 && days < 0.01 ? '<0.01' : Number(days.toFixed(2)).toString();
+  return { item, metrics: [
+    { label: '累计收益率', value: percentage(change), color: tone(change) },
+    { label: '累计年化收益率', value: percentage(annual), color: tone(annual), hint: '从启动到最近评估，按 365 天复利折算' },
+    { label: '累计盈亏', value: signedValue(pnl), color: tone(pnl) },
+    { label: '账户权益', value: item.equity == null ? '—' : amount.format(item.equity) },
+    { label: '运行时间', value: elapsed, unit: days == null ? '' : '天' },
+  ] };
+}));
 </script>
 
 <template>
   <main class="space-y-5 py-6">
-    <h1 class="text-3xl font-semibold">
-      合约策略模拟
-    </h1>
-    <p
-      v-if="snapshot"
-      class="text-sm text-muted-foreground"
-    >
-      每个策略初始权益 {{ usdt(snapshot.initial_equity) }}，每 5 秒按最新合约报价更新估值与持仓保护，按各策略闭合窗口独立决策。手续费、滑点和资金费均为零。
-    </p>
+    <header class="flex flex-wrap items-end justify-between gap-3 border-b pb-5">
+      <div>
+        <h1 class="text-3xl font-semibold tracking-tight">
+          合约策略模拟
+        </h1>
+        <p
+          v-if="snapshot"
+          class="mt-2 text-sm text-muted-foreground"
+        >
+          {{ snapshot.items.length }} 个独立模拟账户 · 每个策略初始权益 {{ usdt(snapshot.initial_equity) }}
+        </p>
+      </div>
+      <p class="text-xs text-muted-foreground">
+        每 5 秒更新 · 金额单位 USDT
+      </p>
+    </header>
     <AppApiErrorAlert
       v-if="error"
       :error="error"
@@ -76,95 +82,112 @@ onUnmounted(() => { clearTimeout(timer); controller.abort(); });
     <p v-if="!snapshot && !error">
       正在读取模拟账户…
     </p>
-    <div class="grid items-start gap-4 xl:grid-cols-2">
-      <article
-        v-for="item in snapshot?.items"
+    <div class="flex min-w-0 flex-col gap-3">
+      <StrategyPerformanceRow
+        v-for="{ item, metrics } in accounts"
         :key="item.strategy"
-        class="space-y-4 rounded-lg border bg-card p-5"
+        :metrics="metrics"
         :data-testid="`sim-card-${item.strategy}`"
       >
-        <header class="flex flex-wrap items-baseline justify-between gap-2">
-          <div class="space-y-1">
-            <h2 class="text-xl font-semibold">
+        <template #identity>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-lg font-semibold tracking-tight">
               {{ item.name }}
             </h2>
+            <span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
+              <span
+                aria-hidden="true"
+                class="size-1.5 rounded-full"
+                :class="item.status === 'RUNNING' ? 'bg-emerald-500' : item.status === 'MAX_LOSS' ? 'bg-destructive' : 'bg-amber-500'"
+              />{{ status[item.status] ?? item.status }}
+            </span>
+          </div>
+          <p class="text-xs text-muted-foreground">
+            {{ item.symbol }} · {{ holdingLabel(item) }}
+          </p>
+        </template>
+        <details class="group border-t">
+          <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-xs sm:px-5">
+            <span class="text-muted-foreground">已实现 <b
+              class="font-medium tabular-nums"
+              :class="tone(item.realized)"
+            >{{ signedValue(item.realized) }}</b></span>
+            <span class="text-muted-foreground">浮动盈亏 <b
+              class="font-medium tabular-nums"
+              :class="tone(item.unrealized)"
+            >{{ signedValue(item.unrealized) }}</b></span>
+            <span class="ml-auto inline-flex items-center gap-1 font-medium">策略明细 <ChevronDown class="size-3.5 transition-transform group-open:rotate-180" /></span>
+          </summary>
+          <div class="space-y-3 border-t bg-muted/20 p-4 sm:px-5">
+            <div
+              v-if="item.open_positions?.length"
+              class="space-y-1 rounded-md bg-muted/40 p-3 text-xs"
+            >
+              <p class="font-medium text-foreground">
+                当前持仓 ({{ item.open_positions.length }})
+              </p>
+              <p
+                v-for="pos in item.open_positions"
+                :key="pos.symbol"
+                class="flex flex-wrap justify-between gap-2 text-muted-foreground"
+              >
+                <span>
+                  {{ pos.symbol }} · {{ pos.quantity > 0 ? '做多' : '做空' }} {{ Math.abs(pos.quantity).toPrecision(5) }}
+                  ({{ positionStage(pos.stage, pos.units) }})
+                </span>
+                <span>开仓 {{ usdt(pos.entry) }} → 现价 {{ usdt(pos.mark) }} · 浮盈 {{ usdt(pos.unrealized) }}<template v-if="pos.units && pos.stop_price"> · 保护价 {{ usdt(Number(pos.stop_price)) }}</template></span>
+              </p>
+            </div>
+
+            <div class="text-sm text-muted-foreground">
+              <p>参考报价 {{ usdt(item.price) }} · {{ stamp(item.quote_time) }}</p>
+              <p>启动 {{ stamp(item.started) }} · 最近评估 {{ stamp(item.evaluated) }}</p>
+            </div>
             <p
               v-if="item.research"
               class="text-xs text-muted-foreground"
             >
-              2026 研究回测年化 +{{ item.research.cagr_pct.toFixed(2) }}% · 最大回撤 {{ item.research.max_dd_pct.toFixed(2) }}% · {{ item.research.eval_minutes }}m 窗口
+              历史研究回测 · 年化 {{ percentage(item.research.cagr_pct / 100) }} · 最大回撤 {{ item.research.max_dd_pct.toFixed(2) }}% · {{ item.research.eval_minutes }}m 窗口
             </p>
-          </div>
-          <span class="text-sm">{{ item.symbol }} · {{ status[item.status] ?? item.status }}</span>
-        </header>
-        <dl class="grid grid-cols-2 gap-3 text-sm">
-          <div>
-            <dt>账户权益</dt><dd class="text-lg font-semibold">
-              {{ usdt(item.equity) }}
-            </dd>
-          </div>
-          <div><dt>累计收益率</dt><dd>{{ item.equity == null ? '—' : ((item.equity / snapshot!.initial_equity - 1) * 100).toFixed(2) + '%' }}</dd></div>
-          <div><dt>已实现盈亏</dt><dd>{{ usdt(item.realized) }}</dd></div>
-          <div><dt>浮动盈亏</dt><dd>{{ usdt(item.unrealized) }}</dd></div>
-        </dl>
-
-        <div
-          v-if="item.open_positions?.length"
-          class="space-y-1 rounded-md bg-muted/40 p-3 text-xs"
-        >
-          <p class="font-medium text-foreground">
-            当前持仓 ({{ item.open_positions.length }})
-          </p>
-          <p
-            v-for="pos in item.open_positions"
-            :key="pos.symbol"
-            class="flex flex-wrap justify-between gap-2 text-muted-foreground"
-          >
-            <span>
-              {{ pos.symbol }} · {{ pos.quantity > 0 ? '做多' : '做空' }} {{ Math.abs(pos.quantity).toPrecision(5) }}
-              ({{ positionStage(pos.stage, pos.units) }})
-            </span>
-            <span>开仓 {{ usdt(pos.entry) }} → 现价 {{ usdt(pos.mark) }} · 浮盈 {{ usdt(pos.unrealized) }}<template v-if="pos.units && pos.stop_price"> · 保护价 {{ usdt(Number(pos.stop_price)) }}</template></span>
-          </p>
-        </div>
-
-        <div class="text-sm text-muted-foreground">
-          <p>参考报价 {{ usdt(item.price) }} · {{ stamp(item.quote_time) }}</p>
-          <p>启动 {{ stamp(item.started) }} · 最近评估 {{ stamp(item.evaluated) }}</p>
-        </div>
-        <details>
-          <summary class="cursor-pointer font-medium">
-            {{ holdingLabel(item) }} · 最近交易
-          </summary>
-          <p
-            v-if="!item.trades.length"
-            class="mt-2 text-sm"
-          >
-            暂无模拟成交
-          </p>
-          <ol class="divide-y">
-            <li
-              v-for="(trade, idx) in item.trades"
-              :key="`${trade.symbol ?? item.symbol}-${trade.opened}-${idx}`"
-              class="space-y-1 py-2 text-sm"
+            <h3 class="font-medium">
+              最近交易
+            </h3>
+            <p
+              v-if="!item.trades.length"
+              class="mt-2 text-sm"
             >
-              <p>
-                <span
-                  v-if="trade.symbol"
-                  class="font-medium"
-                >{{ trade.symbol }} · </span>{{ trade.quantity > 0 ? '做多' : '做空' }}
-                {{ Math.abs(trade.quantity).toPrecision(5) }} · 开仓 {{ usdt(trade.entry) }} · {{ stamp(trade.opened) }}
-              </p>
-              <p v-if="trade.closed">
-                {{ reasons[trade.reason ?? ''] ?? trade.reason }} · 平仓 {{ usdt(trade.exit) }} · {{ stamp(trade.closed) }} · 盈亏 {{ usdt(trade.profit) }}
-              </p>
-              <p v-else>
-                持仓中 ({{ positionStage(trade.stage ?? 0, trade.units) }})
-              </p>
-            </li>
-          </ol>
+              暂无模拟成交
+            </p>
+            <ol class="divide-y">
+              <li
+                v-for="(trade, idx) in item.trades"
+                :key="`${trade.symbol ?? item.symbol}-${trade.opened}-${idx}`"
+                class="space-y-1 py-2 text-sm"
+              >
+                <p>
+                  <span
+                    v-if="trade.symbol"
+                    class="font-medium"
+                  >{{ trade.symbol }} · </span>{{ trade.quantity > 0 ? '做多' : '做空' }}
+                  {{ Math.abs(trade.quantity).toPrecision(5) }} · 开仓 {{ usdt(trade.entry) }} · {{ stamp(trade.opened) }}
+                </p>
+                <p v-if="trade.closed">
+                  {{ reasons[trade.reason ?? ''] ?? trade.reason }} · 平仓 {{ usdt(trade.exit) }} · {{ stamp(trade.closed) }} · 盈亏 {{ usdt(trade.profit) }}
+                </p>
+                <p v-else>
+                  持仓中 ({{ positionStage(trade.stage ?? 0, trade.units) }})
+                </p>
+              </li>
+            </ol>
+          </div>
         </details>
-      </article>
+      </StrategyPerformanceRow>
     </div>
+    <p
+      v-if="snapshot"
+      class="text-xs leading-relaxed text-muted-foreground"
+    >
+      累计盈亏含持仓浮盈亏。年化按实际运行时长以 365 天复利折算，运行时间较短时波动较大。模拟手续费、滑点和资金费均为零。
+    </p>
   </main>
 </template>

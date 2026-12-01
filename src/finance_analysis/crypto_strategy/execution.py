@@ -56,7 +56,7 @@ async def reconcile(env, client, row, view):
         current = next((r.get("leverage") for r in view.get("symbol_config", []) if r["symbol"] == row["symbol"]), None)
         if current is not None and int(current) == row["payload"]["leverage"]:
             await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED")
-        elif millis() - datetime.fromisoformat(row["created_at"]).timestamp() * 1000 > 90_000:
+        elif millis() - datetime.fromisoformat(row["updated_at"]).timestamp() * 1000 > 90_000:
             await asyncio.to_thread(commands.transition, env, row["id"], "UNCONFIRMED", "核对时交易所杠杆与请求不符")
         return
     try:
@@ -67,14 +67,18 @@ async def reconcile(env, client, row, view):
             raise
 
 
-async def manual_leverage(env, client, leader, row, symbols):
-    if millis() - datetime.fromisoformat(row["created_at"]).timestamp() * 1000 > 120_000:
-        await asyncio.to_thread(commands.transition, env, row["id"], "EXPIRED", "手动请求已过期")
+async def manual_leverage(env, client, leader, row, symbols, current):
+    lifetime = 900_000 if row["payload"].get("batch_id") else 120_000
+    if millis() - datetime.fromisoformat(row["created_at"]).timestamp() * 1000 > lifetime:
+        await asyncio.to_thread(commands.transition, env, row["id"], "EXPIRED", "手动请求已过期", expected="QUEUED")
         return
     if row["symbol"] not in symbols:
-        await asyncio.to_thread(commands.transition, env, row["id"], "BLOCKED", "合约暂不可用")
+        await asyncio.to_thread(commands.transition, env, row["id"], "BLOCKED", "合约暂不可用", expected="QUEUED")
         return
     if not await leader.renew() or not await asyncio.to_thread(commands.claim_leverage, env, row["id"]):
+        return
+    if current.get(row["symbol"]) == row["payload"]["leverage"]:
+        await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED")
         return
     try:
         response = await client.set_leverage(row["symbol"], row["payload"]["leverage"])
@@ -104,9 +108,18 @@ async def run_cycle(env, client, leader, view, rules):
     for row in pending:
         if row["status"] != "QUEUED":
             await reconcile(env, client, row, view)
-        elif row["action"] == "LEVERAGE":
-            await manual_leverage(env, client, leader, row, {r["symbol"] for r in rules if r.get("status") == "TRADING"})
-            return True
+    queued = [r for r in pending if r["action"] == "LEVERAGE" and r["status"] == "QUEUED"]
+    if queued:
+        tradable = {r["symbol"] for r in rules if r.get("status") == "TRADING"}
+        strategy_symbols = tradable.intersection(view.get("strategy_symbols", []))
+        current = {r["symbol"]: int(r["leverage"]) for r in view.get("symbol_config", []) if r.get("leverage")}
+        # Each write changes only its own contract; refresh the account between small groups.
+        for row in queued[:4]:
+            if millis() - view.get("sync_started", millis()) > 90_000:
+                break
+            symbols = strategy_symbols if row["payload"].get("batch_id") else tradable
+            await manual_leverage(env, client, leader, row, symbols, current)
+        return True
 
     model = await asyncio.to_thread(commands.model_state, env)
     if not model or (env == "live" and not model["enabled"]) or not 0 <= millis() - model["evaluated"] <= 90_000:

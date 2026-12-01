@@ -340,5 +340,5 @@ LLM允许web_search，但只能建议已有position；BUY为加仓，数量不�
 ## Binance Live Trade
 
 Live 使用独立签名 client。Trader leader 通过 `crypto_strategy/execution.py` 对 Paper/Live 使用同一组合执行规则，
-以已确认的成交核对持仓，按环境控制自动委托。管理员可在两个账户页单独按合约设置 1–10 倍杠杆。
+以已确认的成交核对持仓，按环境控制自动委托。管理员在各自账户页确认策略池的统一杠杆，Trader 分合约执行和核对。
 见 `docs/binance-live-trade.md`。

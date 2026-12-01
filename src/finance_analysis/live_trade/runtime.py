@@ -14,6 +14,7 @@ from finance_analysis.database.repositories import contracts, live_trade as repo
 from finance_analysis.integrations.crypto.binance_live import LiveExecutionClient, LiveReadError, WS
 from finance_analysis.integrations.crypto.account_records import usdt_perpetual_symbols, reconciliation_orders
 
+from finance_analysis.crypto_strategy.simulation import current_strategy_symbols
 from finance_analysis.crypto_strategy import execution
 
 from .config import LiveConfig
@@ -266,6 +267,7 @@ class LiveMonitor:
         view = {
             **self.partial,
             "symbol_config": list(configs.values()),
+            "strategy_symbols": current_strategy_symbols(),
             "tradable_symbols": sorted(usdt_perpetual_symbols(r for r in self.rules if r.get("status") == "TRADING")),
             "sync_started": sync_started,
             "reconcile_open_orders": [],

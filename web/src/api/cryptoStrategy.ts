@@ -22,6 +22,10 @@ export interface Strategy {
 export interface Catalog { items: Strategy[]; selected: Record<Environment, string | null>; interval_seconds: number }
 const path = '/api/v1/crypto/strategy';
 export async function loadCatalog(): Promise<Catalog> { return (await apiClient.get(path)).data; }
+export type HistoricalStrategy = Pick<Strategy, 'key' | 'name' | 'description' | 'research' | 'backtest'>;
+export async function loadBacktests(signal: AbortSignal): Promise<{items: HistoricalStrategy[]}> {
+  return (await apiClient.get(path + '/backtests', { signal })).data;
+}
 export async function selectStrategy(env: Environment, strategy: string) {
   await apiClient.put(path + '/' + env, { strategy });
 }
@@ -49,7 +53,13 @@ export async function loadSimulation(signal: AbortSignal): Promise<Simulation> {
   return (await apiClient.get('/api/v1/crypto/simulation', { signal })).data;
 }
 
+export interface LeverageBatch {
+  request_id: string; leverage: number;
+  items: { symbol: string; status: string; reason: string | null }[];
+}
 export interface ExecutionView {
+  strategy_symbols: string[];
+  leverage_batch: LeverageBatch | null;
   leverages: Record<string, number | null>;
   fresh: boolean;
   commands: { id: string; action: string; symbol: string; status: string; reason?: string;
@@ -59,7 +69,7 @@ export interface ExecutionView {
 export async function loadExecution(env: Environment): Promise<ExecutionView> {
   return (await apiClient.get(`/api/v1/crypto/${env}-trade/execution`)).data;
 }
-export async function changeLeverage(env: Environment, symbol: string, leverage: number) {
-  return (await apiClient.post(`/api/v1/crypto/${env}-trade/leverage`,
-    { symbol, leverage, request_id: crypto.randomUUID() })).data;
+export async function changeLeverage(env: Environment, leverage: number, symbols: string[], requestId: string): Promise<LeverageBatch> {
+  return (await apiClient.post(`/api/v1/crypto/${env}-trade/leverage/batch`,
+    { symbols, leverage, request_id: requestId })).data;
 }

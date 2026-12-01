@@ -1,0 +1,54 @@
+import { expect, test } from '@playwright/test';
+import { dashboardResponse } from '../tests/fixtures/dashboard';
+
+for (const view of ['simulation', 'strategy']) {
+  test(`${view} shows comparable account performance in full-width strategy rows`, async ({ page }, testInfo) => {
+    const start = Date.UTC(2025, 11, 1);
+    const items = ['FA 核心精选', 'FA 核心进取', 'FA 顺势突破 1h', 'FA 相关性波段 12h', '海龟边界金字塔'].map((name, i) => ({
+      key: 'preset' + i, strategy: 'preset' + i, name, symbol: '原生合约 Top-3', status: 'RUNNING',
+      started: start, evaluated: start + 365 * 86_400_000, quote_time: null, price: null,
+      equity: 1100 - i * 45, realized: 40 - i * 45, unrealized: 60, trades: [], open_positions: [],
+      parameters: { scope_symbol: '原生合约 Top-3', eval_minutes: 240 }, periods: [],
+      description: '在共同可交易的合约中按策略窗口选仓。', backtest: 62, paper: null, live: null,
+    }));
+    let runtimeRequests = 0;
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
+        loggedIn: true, user: { uid: 7, username: 'Tester', role: 'admin' },
+      } });
+      if (url.pathname === '/api/v1/crypto/simulation') { runtimeRequests++; return route.fulfill({ json: { initial_equity: 1000, items } }); }
+      if (url.pathname === '/api/v1/crypto/strategy/backtests') return route.fulfill({ json: { items: items.map(i => ({
+        ...i, research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '原生 Top-3' },
+      })) } });
+      return route.fulfill({ json: dashboardResponse(url) });
+    });
+    await page.goto('/crypto/' + view);
+    const rows = page.locator('article').filter({ has: page.getByText(view === 'strategy' ? '年化收益率' : '累计年化收益率', { exact: true }) });
+    await expect(rows).toHaveCount(5);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 960 });
+      await expect(rows.first().getByText(view === 'strategy' ? '+48.35%' : '+10.00%', { exact: true })).toHaveCount(view === 'strategy' ? 1 : 2);
+      await expect(rows.first().getByText(view === 'strategy' ? '回测净收益' : '累计盈亏', { exact: true })).toBeVisible();
+      await expect(rows.first().getByText(view === 'strategy' ? '最大回撤' : '运行时间', { exact: true })).toBeVisible();
+      const bounds = await rows.evaluateAll(nodes => nodes.map(n => {
+        const box = n.getBoundingClientRect();
+        return { left: box.left, top: box.top, bottom: box.bottom, width: box.width };
+      }));
+      for (let i = 1; i < bounds.length; i++) {
+        expect(bounds[i].top).toBeGreaterThanOrEqual(bounds[i-1].bottom);
+        expect(bounds[i].left).toEqual(bounds[0].left);
+        expect(bounds[i].width).toEqual(bounds[0].width);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+      await page.screenshot({ path: testInfo.outputPath(`${view}-${width}.png`) });
+    }
+    if (view === 'strategy') {
+      expect(runtimeRequests).toBe(0);
+      await expect(rows.getByText('运行时间', { exact: true })).toHaveCount(0);
+    } else {
+      await rows.first().locator('summary').click();
+      await expect(rows.first().getByText('最近交易', { exact: true })).toBeVisible();
+    }
+  });
+}
