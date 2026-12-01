@@ -5,6 +5,8 @@ import json
 import logging
 import time
 
+import httpx
+
 from sqlalchemy import select
 
 from finance_analysis.contracts.service import key, read_strategy_minutes
@@ -24,6 +26,9 @@ from finance_analysis.database.models.crypto_simulation import SimulationAccount
 from finance_analysis.database.repositories import contracts
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
 from finance_analysis.paper_trade.strategy import D, MINUTE
+from finance_analysis.integrations.crypto.account_records import usdt_perpetual_symbols
+from finance_analysis.integrations.crypto.binance_demo import REST as DEMO_REST
+from finance_analysis.integrations.crypto.binance_live import REST as LIVE_REST
 
 logger = logging.getLogger(__name__)
 INITIAL_EQUITY = D(1000)
@@ -38,7 +43,7 @@ PROTECTIVE_REASONS = frozenset({
     "MAX_LOSS",
 })
 
-_UNIVERSE_CACHE: tuple[float, list[str]] = (0.0, [])
+_UNIVERSE_CACHE: tuple[float, list[str], set[str]] = (0.0, [], set())
 _DAILY_CACHE: dict[str, tuple[int, list[dict]]] = {}
 _QUOTE_WATERMARKS: dict[tuple[int, str, int], dict[str, int]] = {}
 
@@ -61,7 +66,7 @@ def confirmed(rows, now):
 def _contract_tradable_in_db(session, symbol: str) -> bool:
     """Verify shared contract row still exists under shared lock so concurrent delete cannot freeze new trades."""
     stmt = select(FuturesContract.symbol).where(FuturesContract.symbol == symbol).with_for_update(read=True)
-    return session.scalar(stmt) is not None
+    return symbol in session.info.get("eligible_symbols", {symbol}) and session.scalar(stmt) is not None
 
 
 def _trade_mark_price(trade: SimulationTrade) -> Decimal:
@@ -304,6 +309,8 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     account.status = "RUNNING"
 
     # 3. Slow `eval_minutes` boundary portfolio evaluation & weight rebalance
+    if session.info.get("eligible_symbols") == set():
+        return
     if not (15_000 <= now - end <= PORTFOLIO_WINDOW_MS) or account.decision == end:
         return
 
@@ -318,7 +325,10 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     ))
 
     feats = []
+    eligible = session.info.get("eligible_symbols", snapshots)
     for sym, snap in snapshots.items():
+        if sym not in eligible:
+            continue
         f = fa_core.contract_features(
             sym,
             snap.get("bars") or [],
@@ -362,7 +372,8 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     incumbents = {sym: (1 if t.quantity > 0 else -1) for sym, t in rebalanceable.items()}
     unexecutable_new = {
         sym for sym in scored
-        if sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window)
+        if sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window
+                                        or sym not in session.info.get("eligible_symbols", scored))
     }
     risk_inputs = {}
     if strategy == CORR_SWING:
@@ -410,8 +421,8 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         session.flush()
         return
 
-    max_gross = D(str(settings["max_gross_leverage"]))
-    max_slot = D(str(settings.get("max_slot_leverage", "0.45")))
+    max_gross = D(str(settings["max_gross_weight"]))
+    max_slot = D(str(settings.get("max_slot_weight", "0.45")))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
     frozen_gross = sum((abs(t.quantity) * _trade_mark_price(t) for t in frozen_trades), D(0))
 
@@ -615,9 +626,43 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         account.status = "MAX_LOSS"
 
 
-def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int):
+def publish_allocation(session, strategy, now):
+    """Freeze signed NAV weights when the model trades or completes a rebalance window."""
+    session.flush()
+    account = session.get(SimulationAccount, strategy)
+    if account is None or account.evaluated != now:
+        return
+    rows = list(session.scalars(select(SimulationTrade).where(
+        SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None),
+    )))
+    old = account.allocation or {}
+    quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
+    window_changed = strategy != TURTLE and old.get("decision") != account.decision
+    if old and quantities == old["quantities"] and not window_changed:
+        return
+    equity = INITIAL_EQUITY + account.realized + sum((r.quantity * (_trade_mark_price(r) - r.entry) for r in rows), D(0))
+    targets = {}
+    eligible = session.info.get("eligible_symbols", quantities) or old.get("targets", {})
+    for row in rows:
+        price = _trade_mark_price(row)
+        if equity <= 0 or row.symbol not in eligible:
+            continue
+        target = {"weight": str(row.quantity * price / equity), "price": str(price)}
+        stop = (row.profile or {}).get("stop_price")
+        if stop is not None:
+            target["stop_price"] = str(stop)
+        targets[row.symbol] = target
+    # On upgrade, existing holdings are valuable history, not fresh entry instructions.
+    revision = now if old or account.started == now else (account.decision or account.started)
+    account.allocation = {"revision": revision, "decision": account.decision, "quantities": quantities, "targets": targets}
+
+
+def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligible=None):
     with DatabaseManager.get_instance().session_scope() as session:
+        if eligible is not None:
+            session.info["eligible_symbols"] = eligible
         advance_portfolio(session, strategy, snapshots, now)
+        publish_allocation(session, strategy, now)
 
 
 def _open_simulation_symbols() -> set[str]:
@@ -627,18 +672,30 @@ def _open_simulation_symbols() -> set[str]:
         ))
 
 
-async def _shared_symbols() -> list[str]:
+async def _shared_symbols() -> tuple[list[str], set[str]]:
     global _UNIVERSE_CACHE
     mono = time.monotonic()
-    if mono - _UNIVERSE_CACHE[0] < 60.0 and _UNIVERSE_CACHE[1]:
-        return _UNIVERSE_CACHE[1]
+    if 0 < _UNIVERSE_CACHE[0] and mono - _UNIVERSE_CACHE[0] < 60.0:
+        return _UNIVERSE_CACHE[1], _UNIVERSE_CACHE[2]
     rows, open_syms = await asyncio.gather(
         asyncio.to_thread(contracts.contracts),
         asyncio.to_thread(_open_simulation_symbols),
     )
-    syms = sorted({r["symbol"] for r in rows} | open_syms)
-    _UNIVERSE_CACHE = (mono, syms)
-    return syms
+    async with httpx.AsyncClient(timeout=8) as http:
+        async def directory(base):
+            response = await http.get(base + "/fapi/v1/exchangeInfo")
+            response.raise_for_status()
+            return usdt_perpetual_symbols(r for r in response.json()["symbols"] if r.get("status") == "TRADING")
+
+        try:
+            demo, live = await asyncio.gather(directory(DEMO_REST), directory(LIVE_REST))
+            eligible = {r["symbol"] for r in rows} & demo & live
+        except (httpx.HTTPError, ValueError, KeyError):
+            logger.warning("Contract directory unavailable; continuing protection of existing model positions")
+            eligible = set()
+    syms = sorted(eligible | open_syms)
+    _UNIVERSE_CACHE = (mono, syms, eligible)
+    return syms, eligible
 
 
 async def _daily_bars_cached(symbols: list[str], now: int) -> dict[str, list[dict]]:
@@ -704,11 +761,11 @@ async def run(redis, stop):
     while not stop.is_set():
         start = time.monotonic()
         try:
-            symbols = await _shared_symbols()
+            symbols, eligible = await _shared_symbols()
             now = time.time_ns() // 1_000_000
             snapshots = await load_market_snapshots(redis, symbols, now)
             tasks = [
-                asyncio.to_thread(settle_portfolio, strategy, snapshots, now)
+                asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible)
                 for strategy in SIMULATION_CATALOG
             ]
             results = await asyncio.gather(*tasks, return_exceptions=True)

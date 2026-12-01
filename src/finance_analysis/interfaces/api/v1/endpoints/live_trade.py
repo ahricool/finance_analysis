@@ -1,4 +1,4 @@
-"""Admin-only read-only Live account data and local switch. No order endpoints."""
+"""Admin-only Live account data, execution control and manual leverage settings."""
 
 import asyncio
 import json
@@ -8,16 +8,18 @@ from fastapi import APIRouter, Depends
 from redis.exceptions import RedisError
 
 from finance_analysis.database.repositories import live_trade as repo
+from finance_analysis.crypto_strategy import commands
+from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
 from finance_analysis.interfaces.api.deps import require_admin, private_no_store
 from finance_analysis.interfaces.api.v1.schemas.live_trade import LiveControl, LiveControlUpdate, LiveSnapshot
 from finance_analysis.integrations.market_data.realtime_state.repository import RealtimeStateRepository
 from finance_analysis.market_stream.config import MarketStreamConfig
-from finance_analysis.crypto_strategy.observe import OBSERVATION_KEY
+from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.live_trade.config import LiveConfig
-from finance_analysis.live_trade.gateway import STRATEGIES
 from finance_analysis.live_trade.runtime import STATUS_KEY
 
 router = APIRouter(dependencies=[Depends(require_admin), Depends(private_no_store)])
+router.include_router(execution_routes("live"))
 
 
 async def connection():
@@ -25,9 +27,8 @@ async def connection():
         return {"status": "NOT_CONFIGURED", "stream_connected": False}
     store = RealtimeStateRepository.from_url(MarketStreamConfig.from_env().redis_url)
     try:
-        value, observation = await store.redis.mget([STATUS_KEY, OBSERVATION_KEY])
+        value = await store.redis.get(STATUS_KEY)
         result = json.loads(value) if value else {"status": "WAITING", "stream_connected": False}
-        result["observation"] = json.loads(observation) if observation else None
         return result
     except RedisError:
         return {"status": "UNAVAILABLE", "stream_connected": False}
@@ -40,6 +41,7 @@ def data():
     orders, algos, trades, income = [repo.records(kind) for kind in ("order", "algo", "trade", "income")]
     for record in orders + algos + trades:
         record["source"] = "EXTERNAL"
+    commands.label_exchange_records("live", view, orders + algos, trades)
     net = sum(
         (
             Decimal(r["income"])
@@ -59,7 +61,7 @@ def data():
         "income": income,
         "realized_net": str(net) if view and view.get("complete") else None,
         "control_events": repo.events(),
-        "strategy_count": len(STRATEGIES),
+        "strategy_count": len(CATALOG),
     }
 
 

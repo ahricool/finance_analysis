@@ -1,25 +1,13 @@
-"""Evaluate the selected Live preset on public closed bars independently of account reconciliation."""
+"""Historical single-contract signal reconstruction for legacy FA records."""
 import asyncio
 import json
-import logging
 import time
 
 from finance_analysis.contracts.service import key, read_strategy_minutes
-from finance_analysis.crypto_strategy.catalog import INTERVAL_SECONDS, SYMBOL, config, decision_period_ms
-from finance_analysis.crypto_strategy.service import active
-from finance_analysis.database.repositories import contracts, paper_trade
+from finance_analysis.crypto_strategy.catalog import SYMBOL, config, decision_period_ms
+from finance_analysis.database.repositories import contracts
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
 from finance_analysis.paper_trade.strategy import MINUTE
-
-logger = logging.getLogger(__name__)
-OBSERVATION_KEY = "futures:live:v1:strategy-observation"
-
-
-def selection():
-    with paper_trade.session_scope() as session:
-        period = active(session, "live")
-        return (period.id, period.strategy) if period else None
-
 
 def _safe_json(raw):
     if not raw:
@@ -79,21 +67,3 @@ async def observe(redis, strategy, now):
     shared = [row["symbol"] for row in await asyncio.to_thread(contracts.contracts)] or [SYMBOL]
     peers = await load_fa_peer_inputs(redis, shared, now)
     return fa_core.evaluate_single_contract(SYMBOL, peers, now, settings)
-
-
-async def run(redis):
-    while True:
-        start = time.monotonic()
-        try:
-            current = await asyncio.to_thread(selection)
-            if current:
-                period, strategy = current
-                now = int(time.time() * 1000)
-                signal = await observe(redis, strategy, now)
-                await redis.set(OBSERVATION_KEY, json.dumps({
-                    "period": period, "strategy": strategy, "evaluated_at": now,
-                    "bar": signal[0] if signal else None, "direction": signal[1] if signal else None,
-                }), ex=30)
-        except Exception:
-            logger.exception("Live strategy observation failed")
-        await asyncio.sleep(max(0, INTERVAL_SECONDS - (time.monotonic() - start)))

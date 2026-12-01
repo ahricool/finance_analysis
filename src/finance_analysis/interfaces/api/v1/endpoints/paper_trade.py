@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from redis.exceptions import RedisError
 
 from finance_analysis.database.repositories import paper_trade as repo
+from finance_analysis.crypto_strategy import commands
+from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
 from finance_analysis.interfaces.api.deps import require_admin, private_no_store
 from finance_analysis.interfaces.api.v1.schemas.paper_trade import (
     OrderAction,
@@ -29,6 +31,7 @@ from finance_analysis.paper_trade.runtime import STATUS_KEY, ms, now_ms
 from finance_analysis.paper_trade.strategy import D
 
 router = APIRouter(dependencies=[Depends(require_admin), Depends(private_no_store)])
+router.include_router(execution_routes("paper"))
 
 
 async def connection():
@@ -76,6 +79,7 @@ def data():
             (i for i in reversed(requests) if i["strategy"] == s["symbol"] and i["bar_time"]), None
         )
         s["latest_trade"] = next((t for t in reversed(trades) if t["strategy"] == s["symbol"]), None)
+    commands.label_exchange_records("paper", view, orders + algos, trades)
     net = sum(
         (
             D(r["income"])

@@ -29,6 +29,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
       selected = route.request().postDataJSON().strategy;
       return route.fulfill({ status: 204 });
     }
+    if (url.pathname === '/api/v1/crypto/paper-trade/execution') return route.fulfill({ json: { leverages: { BTCUSDT: 20 }, fresh: true, commands: [], target: null } });
     if (url.pathname === '/api/v1/crypto/paper-trade') return route.fulfill({ json: snapshot });
     if (url.pathname === '/api/v1/crypto/paper-trade/control') {
       if (route.request().method() === 'PUT') snapshot = { ...snapshot, trade_control: {

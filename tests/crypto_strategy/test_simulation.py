@@ -85,8 +85,29 @@ def test_migration_matches_registered_metadata(monkeypatch):
                                    " VALUES ('fa_core_elite_1x', 1, 2, 25, 'RUNNING')")
         state_module.upgrade()
         assert connection.exec_driver_sql("SELECT realized, signal_state FROM crypto_simulation_account").one() == (25, None)
-        for table in (SimulationAccount.__table__, SimulationTrade.__table__):
+        from finance_analysis.database.models.crypto_strategy import ContractExecution
+        from finance_analysis.database.models.paper_trade import PaperStrategy, PaperIntent
+        from finance_analysis.database.models.live_trade import LiveTradeControl
+        for model in (PaperStrategy, PaperIntent, LiveTradeControl):
+            model.__table__.create(connection)
+        execution = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0108_contract_execution").module
+        monkeypatch.setattr(execution, "op", module.op)
+        connection.execute(LiveTradeControl.__table__.insert().values(id=1, enabled=True))
+        connection.execute(PaperStrategy.__table__.insert().values(symbol="ETHUSDT", config={}, enabled=True))
+        for action in ("SIGNAL", "CLOSE"):
+            connection.execute(PaperIntent.__table__.insert().values(id=action, symbol="ETHUSDT", action=action,
+                                                                     payload={}, status="QUEUED"))
+        execution.upgrade()
+        assert not connection.execute(select(LiveTradeControl.enabled)).scalar_one()
+        assert connection.execute(select(PaperStrategy.status)).scalar_one() == "LEGACY_EXIT_ONLY"
+        assert dict(connection.execute(select(PaperIntent.action, PaperIntent.status)).all()) == {
+            "SIGNAL": "BLOCKED", "CLOSE": "QUEUED",
+        }
+        for table in (SimulationAccount.__table__, SimulationTrade.__table__, ContractExecution.__table__):
             assert set(table.columns.keys()) == {c["name"] for c in inspect(connection).get_columns(table.name)}
+        execution.downgrade()
+        for model in (PaperStrategy, PaperIntent, LiveTradeControl):
+            model.__table__.drop(connection)
         state_module.downgrade()
         module.downgrade()
         assert inspect(connection).get_table_names() == []
@@ -784,12 +805,12 @@ def test_swing_risk_uses_signed_aligned_hourly_returns_and_causal_cutoff():
     assert target(1, history) == before
 
 
-def test_swing_rebalance_retains_same_side_quantity_and_uses_isolated_catalog():
+def test_swing_rebalance_retains_same_side_quantity_and_uses_shared_catalog():
     from finance_analysis.crypto_strategy.catalog import CATALOG
     from finance_analysis.database.models.contracts import FuturesMetricSample
     from finance_analysis.database.repositories.contracts import hourly_closes
 
-    assert sim.CORR_SWING not in CATALOG and sim.TURTLE not in CATALOG
+    assert sim.CORR_SWING in CATALOG and sim.TURTLE in CATALOG
     engine = create_engine("sqlite://")
     _init_sim_schema(engine)
     FuturesMetricSample.__table__.create(engine)

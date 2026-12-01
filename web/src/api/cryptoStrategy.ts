@@ -11,8 +11,8 @@ export interface StrategyResearch {
 }
 export interface Strategy {
   parameters?: {
-    symbol: string; notional: string; stop_pct: string; max_loss: string; leverage_limit: number;
-    portfolio?: boolean; eval_minutes?: number; max_gross_leverage?: number; top_k?: number;
+    scope_symbol?: string; stop_pct?: string; max_loss?: string;
+    portfolio?: boolean; eval_minutes?: number; max_gross_weight?: number; top_k?: number;
     sl_r?: string; t1_trig_r?: string; t1_lock_r?: string; t2_trig_r?: string; trail_r?: string;
   };
   research?: StrategyResearch | null;
@@ -47,4 +47,19 @@ export interface SimulationAccount {
 export interface Simulation { initial_equity: number; items: SimulationAccount[] }
 export async function loadSimulation(signal: AbortSignal): Promise<Simulation> {
   return (await apiClient.get('/api/v1/crypto/simulation', { signal })).data;
+}
+
+export interface ExecutionView {
+  leverages: Record<string, number | null>;
+  fresh: boolean;
+  commands: { id: string; action: string; symbol: string; status: string; reason?: string;
+    payload: { leverage?: number; weight?: string }; created_at: string }[];
+  target: { strategy: string; revision: number; targets: Record<string, {weight: string}> } | null;
+}
+export async function loadExecution(env: Environment): Promise<ExecutionView> {
+  return (await apiClient.get(`/api/v1/crypto/${env}-trade/execution`)).data;
+}
+export async function changeLeverage(env: Environment, symbol: string, leverage: number) {
+  return (await apiClient.post(`/api/v1/crypto/${env}-trade/leverage`,
+    { symbol, leverage, request_id: crypto.randomUUID() })).data;
 }

@@ -5,12 +5,11 @@ from decimal import Decimal
 from sqlalchemy import select
 
 from finance_analysis.core.time import utc_now
+from finance_analysis.crypto_strategy import commands
 from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
     INTERVAL_SECONDS,
-    SYMBOL,
     config,
-    decision_period_ms,
 )
 from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod as Period
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot
@@ -22,29 +21,17 @@ def active(session, environment):
     return session.scalar(select(Period).where(Period.environment == environment, Period.ended_at.is_(None)))
 
 
-def activate_paper(session, strategy, view, now):
-    rows = list(session.scalars(select(PaperStrategy).with_for_update()))
-    if any(p["symbol"] == SYMBOL and Decimal(str(p["positionAmt"])) for p in view.get("positions", [])):
-        raise ValueError("已有策略标的仍有持仓，请在平仓后切换")
-    pending = select(PaperIntent.id).where(PaperIntent.symbol == SYMBOL, PaperIntent.status.in_(
-        ["QUEUED", "SUBMITTING", "UNKNOWN", "SUBMITTED", "PARTIALLY_FILLED"])).limit(1)
+def retire_legacy_entries(session, view, now):
+    pending = select(PaperIntent.id).where(PaperIntent.status.in_(commands.PENDING + (
+        "SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED",
+    ))).limit(1)
     if session.scalar(pending):
         raise ValueError("仍有待核对的委托，请稍后切换")
-    if SYMBOL not in view.get("demo_symbols", []) or SYMBOL not in view.get("shared_symbols", []):
-        raise ValueError("策略标的尚无共享行情或 Demo 交易资格")
-    if view.get("configuration", {}).get("dualSidePosition") is not False:
-        raise ValueError("策略要求单向持仓模式")
-    for row in rows:
-        row.enabled, row.status, row.updated_at = False, "PAUSED", now
-    selected = next((r for r in rows if r.symbol == SYMBOL), None)
-    if selected is None:
-        selected = PaperStrategy(symbol=SYMBOL)
-        session.add(selected)
-    cfg = config(strategy)
-    period_ms = decision_period_ms(cfg)
-    selected.config, selected.enabled, selected.updated_at = cfg, True, now
-    selected.status = "WAITING"
-    selected.cursor = int(now.timestamp() * 1000) // period_ms * period_ms
+    for row in session.scalars(select(PaperStrategy).with_for_update()):
+        if any(p["symbol"] == row.symbol and p.get("source") not in {"EXTERNAL", "CONFLICT", "FA_MANUAL"} and Decimal(str(p["positionAmt"]))
+               for p in view.get("positions", [])):
+            raise ValueError("旧策略仍有持仓，请在平仓后切换")
+        row.enabled, row.status, row.updated_at = False, "LEGACY_EXIT_ONLY", now
 
 
 def switch(environment, strategy, actor):
@@ -67,8 +54,19 @@ def switch(environment, strategy, actor):
         if amount is None or not Decimal(str(amount)).is_finite():
             raise ValueError("账户权益不可用")
         equity = Decimal(str(amount))
+        if snapshot.payload.get("configuration", {}).get("dualSidePosition") is not False:
+            raise ValueError("策略要求单向持仓模式")
+        unresolved = session.scalar(select(commands.Command.id).where(
+            commands.Command.environment == environment, commands.Command.action.in_(("MARKET", "STOP")),
+            commands.Command.status.in_(commands.TRACKED),
+        ).limit(1))
+        if unresolved:
+            raise ValueError("仍有待核对的策略委托")
+        owned = commands.owned_quantities(commands.fills(session, environment, previous.id)) if previous else {}
+        if any(p["symbol"] in owned and Decimal(str(p["positionAmt"])) for p in snapshot.payload.get("positions", [])):
+            raise ValueError("当前策略仍有持仓，请在平仓后切换")
         if environment == "paper":
-            activate_paper(session, strategy, snapshot.payload, now)
+            retire_legacy_entries(session, snapshot.payload, now)
         if previous:
             previous.end_equity, previous.ended_at = equity, now
             session.flush()

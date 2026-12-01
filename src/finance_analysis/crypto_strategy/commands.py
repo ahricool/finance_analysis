@@ -1,0 +1,218 @@
+"""Durable per-account exchange commands; a send must be claimed before exchange I/O."""
+from decimal import Decimal
+import uuid
+
+from sqlalchemy import select
+
+from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
+from finance_analysis.database.models.crypto_simulation import SimulationAccount
+from finance_analysis.database.models.crypto_strategy import ContractExecution as Command, CryptoStrategyPeriod as Period
+from finance_analysis.database.repositories import live_trade, paper_trade
+
+PENDING = ("QUEUED", "SENDING", "UNKNOWN", "ACCEPTED", "CANCELING")
+TRACKED = (*PENDING, "WORKING")
+
+
+def scope(env):
+    return {"paper": paper_trade, "live": live_trade}[env].session_scope()
+
+
+def control(session, env):
+    return (paper_trade.locked_trade_control if env == "paper" else live_trade.locked_control)(session)
+
+
+def selection(session, env):
+    return session.scalar(select(Period).where(Period.environment == env, Period.ended_at.is_(None)))
+
+
+def as_dict(row):
+    return {k: getattr(row, k) for k in (
+        "id", "environment", "symbol", "action", "revision", "status", "reason", "payload", "period_id",
+    )} | {"created_at": utc_isoformat(row.created_at)}
+
+
+def recent(env):
+    with scope(env) as session:
+        return [as_dict(r) for r in session.scalars(select(Command).where(
+            Command.environment == env,
+        ).order_by(Command.created_at.desc()).limit(100))]
+
+
+def queue_leverage(env, symbol, leverage, request_id, actor):
+    if type(leverage) is not int or not 1 <= leverage <= 10:
+        raise ValueError("杠杆倍数必须是 1 至 10 的整数")
+    with scope(env) as session:
+        control(session, env)
+        key = uuid.uuid5(uuid.NAMESPACE_URL, f"{env}:leverage:{request_id}").hex
+        row = session.get(Command, key)
+        payload = {"leverage": leverage, "actor_id": actor}
+        if row:
+            if row.symbol != symbol or row.payload != payload:
+                raise ValueError("请求标识已用于其他操作")
+        else:
+            if session.scalar(select(Command.id).where(
+                Command.environment == env, Command.symbol == symbol, Command.action == "LEVERAGE",
+                Command.status.in_(PENDING),
+            ).limit(1)):
+                raise ValueError("该合约已有待核对的杠杆调整")
+            now = utc_now()
+            row = Command(id=key, environment=env, symbol=symbol, action="LEVERAGE", payload=payload,
+                          status="QUEUED", created_at=now, updated_at=now)
+            session.add(row)
+        return as_dict(row)
+
+
+def active_commands(env):
+    with scope(env) as session:
+        return [as_dict(r) for r in session.scalars(select(Command).where(
+            Command.environment == env, Command.status.in_(TRACKED),
+        ).order_by(Command.created_at))]
+
+
+def transition(env, key, status, reason=None, result=None):
+    with scope(env) as session:
+        row = session.get(Command, key, with_for_update=True)
+        if not row or row.environment != env or row.status not in TRACKED:
+            return
+        row.status, row.reason, row.updated_at = status, reason, utc_now()
+        if result:
+            row.payload = {**row.payload, **result}
+
+
+def claim_leverage(env, key):
+    with scope(env) as session:
+        control(session, env)
+        row = session.get(Command, key, with_for_update=True)
+        if not row or row.environment != env or row.status != "QUEUED":
+            return False
+        row.status, row.updated_at = "SENDING", utc_now()
+        return True
+
+
+def model_state(env):
+    with scope(env) as session:
+        period = selection(session, env)
+        if not period:
+            return None
+        account = session.get(SimulationAccount, period.strategy)
+        if not account or not account.allocation:
+            return None
+        switch = session.get(paper_trade.PaperTradeControl if env == "paper" else live_trade.LiveTradeControl, 1)
+        since = coerce_aware_utc(period.started_at)
+        if switch and switch.updated_at:
+            since = max(since, coerce_aware_utc(switch.updated_at))
+        return {"enabled": bool(switch and switch.enabled), "period": period.id, "strategy": period.strategy,
+                "evaluated": account.evaluated, "activated": int(since.timestamp() * 1000), **account.allocation}
+
+
+def exchange_key(env, period, revision, symbol, leg):
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"portfolio:{env}:{period}:{revision}:{symbol}:{leg}").hex
+
+
+def record_block(env, model, symbol, reason):
+    """Keep one diagnostic per leg/revision; reevaluation can still submit the target."""
+    key = exchange_key(env, model["period"], model["revision"], symbol, "check")
+    with scope(env) as session:
+        control(session, env)
+        row = session.get(Command, key)
+        if row is None:
+            now = utc_now()
+            target = model["targets"].get(symbol, {})
+            session.add(Command(id=key, environment=env, period_id=model["period"], revision=model["revision"],
+                                symbol=symbol, action="CHECK", status="BLOCKED", reason=reason[:128],
+                                payload={"weight": target.get("weight", "0")}, created_at=now, updated_at=now))
+        elif row.reason != reason[:128]:
+            row.reason, row.updated_at = reason[:128], utc_now()
+
+
+def fills(session, env, period=None):
+    query = select(Command).where(Command.environment == env, Command.action.in_(("MARKET", "STOP")))
+    if period is not None:
+        query = query.where(Command.period_id == period)
+    return list(session.scalars(query))
+
+
+def label_exchange_records(env, view, orders, trades):
+    with scope(env) as session:
+        rows = fills(session, env)
+        period = selection(session, env) if rows else None
+        quantities = owned_quantities(r for r in rows if period and r.period_id == period.id)
+        ids = {(r.symbol, r.id): r for r in rows}
+        filled = {(r.symbol, str(r.payload["exchange_id"])): r for r in rows if r.payload.get("exchange_id") and r.action == "MARKET"}
+        filled.update({(r.symbol, str(r.payload["child_id"])): r for r in rows if r.payload.get("child_id")})
+        open_orders = (view or {}).get("open_orders", []) + (view or {}).get("open_algos", [])
+        for order in orders + open_orders:
+            row = ids.get((order["symbol"], order.get("clientOrderId") or order.get("clientAlgoId")))
+            if row:
+                order["source"] = "STRATEGY"
+                order["strategy_type"] = row.payload["strategy"]
+        for trade in trades:
+            row = filled.get((trade["symbol"], str(trade.get("orderId"))))
+            if row:
+                trade.update(source="STRATEGY", strategy_type=row.payload["strategy"], intent_id=row.id)
+        if view:
+            for position in view.get("positions", []):
+                if quantities.get(position["symbol"]) == Decimal(position["positionAmt"]):
+                    position["source"] = "STRATEGY"
+
+
+def owned_quantities(rows):
+    totals = {}
+    for row in rows:
+        qty = Decimal(row.payload.get("filled", "0"))
+        if qty:
+            side = row.payload["order"]["side"]
+            totals[row.symbol] = totals.get(row.symbol, Decimal(0)) + (qty if side == "BUY" else -qty)
+    return {sym: qty for sym, qty in totals.items() if qty}
+
+
+def execution_state(env, period, revision):
+    with scope(env) as session:
+        rows = fills(session, env, period)
+        done = {r.id for r in rows if r.revision == revision}
+        reference_equity = next((r.payload["equity"] for r in rows if r.revision == revision
+                                 and "equity" in r.payload), None)
+        return owned_quantities(rows), done, reference_equity
+
+
+def claim_order(env, model, symbol, leg, payload, *, protection=False):
+    """Serialize against account switch, strategy selection and concurrent claims."""
+    with scope(env) as session:
+        switch = control(session, env)
+        period = selection(session, env)
+        if not period or period.id != model["period"]:
+            return None
+        account = session.get(SimulationAccount, period.strategy)
+        if not account or (account.allocation or {}).get("revision") != model["revision"]:
+            return None
+        now = utc_now()
+        if not payload["reduce_only"]:
+            allowed_since = max(coerce_aware_utc(period.started_at), coerce_aware_utc(switch.updated_at))
+            if not switch.enabled or model["revision"] < int(allowed_since.timestamp() * 1000):
+                return None
+            if (now.timestamp() * 1000 - model["revision"]) > 180_000:
+                return None
+        if env == "live" and not switch.enabled:
+            return None
+        key = exchange_key(env, period.id, model["revision"], symbol, leg)
+        blocking = TRACKED if protection else PENDING
+        if session.get(Command, key) or session.scalar(select(Command.id).where(
+            Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking),
+        ).limit(1)):
+            return None
+        session.add(Command(id=key, environment=env, period_id=period.id, revision=model["revision"],
+                            symbol=symbol, action="STOP" if protection else "MARKET", status="SENDING", created_at=now, updated_at=now,
+                            payload={**payload, "strategy": period.strategy}))
+        return key
+
+
+def claim_stop_cancel(env, key):
+    with scope(env) as session:
+        switch = control(session, env)
+        row = session.get(Command, key, with_for_update=True)
+        if not row or row.environment != env or row.action != "STOP" or row.status != "WORKING":
+            return False
+        if env == "live" and not switch.enabled:
+            return False
+        row.status, row.updated_at = "CANCELING", utc_now()
+        return True

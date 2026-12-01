@@ -701,8 +701,8 @@ def select_portfolio(
     if pick_limit <= 0:
         return {}
     cluster_cap = int(settings.get("cluster_cap", 2))
-    max_gross = float(settings.get("max_gross_leverage", 1.00))
-    max_slot = float(settings.get("max_slot_leverage", 0.45))
+    max_gross = float(settings.get("max_gross_weight", 1.00))
+    max_slot = float(settings.get("max_slot_weight", 0.45))
     target_vol = float(settings.get("target_port_vol", 0.30))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
     long_only = settings.get("direction", "BOTH") == "LONG"

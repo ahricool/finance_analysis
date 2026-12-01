@@ -17,7 +17,7 @@ const initial: LiveSnapshot = {
   equity: [{ time: '2026-11-25T01:00:00Z', equity: '1025.50' }], orders: [], algos: [], trades: [{ symbol: 'BTCUSDT', id: '123', side: 'BUY', source: 'EXTERNAL' }],
   income: [], realized_net: '25.50', control_events: [], strategy_count: 0,
 };
-test('live account switch is persisted locally; no trading UI or Binance browser requests', async ({ page }) => {
+test('live account switch requires confirmation and is persisted through the FA API', async ({ page }) => {
   let state = structuredClone(initial);
   let fail = false;
   let selected: string | null = null;
@@ -38,6 +38,7 @@ test('live account switch is persisted locally; no trading UI or Binance browser
       return route.fulfill({ status: 204 });
     }
     if (path === '/api/v1/crypto/contracts') return route.fulfill({ json: { items: [], symbol: null } });
+    if (path === base + '/execution') return route.fulfill({ json: { leverages: { ETHUSDT: 20 }, fresh: true, commands: [], target: null } });
     if (path === base) return route.fulfill({ json: state });
     if (path === base + '/control') {
       if (route.request().method() === 'PUT') {
@@ -67,14 +68,16 @@ test('live account switch is persisted locally; no trading UI or Binance browser
   await expect(page.getByText('1025.50', { exact: true })).toBeVisible();
   await expect(page.getByText('Binance · LIVE · 真实账户')).toBeVisible();
   await toggle.click();
+  await page.getByRole('button', { name: '确认开启' }).click();
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('live-switch-status')).toContainText('交易已启用 · 只读观察');
+  await expect(page.getByTestId('live-switch-status')).toContainText('策略自动交易已启用');
   await page.reload();
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   fail = true;
   await toggle.click();
+  await page.getByRole('button', { name: '确认开启' }).click();
   await expect(page.getByRole('alert')).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   expect(mutations).toEqual([base + '/control', base + '/control', base + '/control']);
@@ -104,3 +107,51 @@ test('ordinary user cannot access live account data', async ({ page }) => {
   await expect(page.getByTestId('contracts-page')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Live Trade', exact: true })).toHaveCount(0);
 });
+
+for (const env of ['paper', 'live'] as const) {
+  test(`${env} manual leverage requires symbol, integer level and account confirmation`, async ({ page }) => {
+    const endpoint = '/api/v1/crypto/' + env + '-trade';
+    const writes: Record<string, unknown>[] = [];
+    let currentLeverage = 20;
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
+        loggedIn: true, user: { uid: 1, username: 'Tester', role: 'admin' },
+      } });
+      if (url.pathname === endpoint + '/execution') return route.fulfill({ json: {
+        fresh: true, leverages: { ETHUSDT: currentLeverage }, commands: [], target: null,
+      } });
+      if (url.pathname === endpoint + '/leverage') {
+        const payload = route.request().postDataJSON();
+        writes.push(payload);
+        currentLeverage = payload.leverage;
+        return route.fulfill({ status: 202, json: { status: 'QUEUED' } });
+      }
+      if (url.pathname === endpoint) return route.fulfill({ json: {
+        ...initial, trade_control: { enabled: false, updated_at: null }, strategies: [], intents: [],
+      } });
+      if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
+        selected: { paper: null, live: null }, items: [],
+      } });
+      if (url.pathname === '/api/v1/crypto/contracts') return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ json: dashboardResponse(url) });
+    });
+    await page.goto('/crypto/' + env + '-trade');
+    const button = page.getByRole('button', { name: '调整杠杆', exact: true });
+    await expect(button).toBeDisabled();
+    await page.getByRole('combobox', { name: '合约', exact: true }).click();
+    await page.getByRole('option', { name: 'ETHUSDT', exact: true }).click();
+    await page.getByRole('combobox', { name: '目标杠杆' }).click();
+    await expect(page.getByRole('option')).toHaveCount(10);
+    await page.getByRole('option', { name: '2×', exact: true }).click();
+    await button.click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText(env === 'live' ? '真实账户' : 'Demo 账户');
+    await dialog.getByRole('button', { name: '取消' }).click();
+    expect(writes).toEqual([]);
+    await button.click();
+    await dialog.getByRole('button', { name: '确认调整' }).click();
+    await expect(page.getByRole('status').filter({ hasText: '当前 2×' })).toBeVisible();
+    expect(writes).toEqual([{ symbol: 'ETHUSDT', leverage: 2, request_id: expect.any(String) }]);
+  });
+}

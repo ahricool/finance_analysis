@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 from finance_analysis.crypto_strategy import observe as observe_mod
 from finance_analysis.crypto_strategy.catalog import CATALOG, config, decision_period_ms
 from finance_analysis.crypto_strategy.service import overview, switch
-from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod
+from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot, LiveTradeControl
 from finance_analysis.database.models.paper_trade import (
     PaperAccountSnapshot,
@@ -25,7 +25,6 @@ from finance_analysis.database.models.paper_trade import (
     PaperTradeControl,
 )
 from finance_analysis.database.repositories import paper_trade as repo
-from finance_analysis.interfaces.api.v1.schemas.paper_trade import StrategyConfig
 from finance_analysis.paper_trade.runtime import PaperRuntime
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
 
@@ -44,13 +43,25 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
     return bars
 
 
-def test_catalog_configs_pass_pydantic_schema():
-    assert {"fa_core_elite_1x", "fa_core_growth_155x", "fa_strict_trigger_1h"} == set(CATALOG)
+def test_all_five_presets_share_unlevered_allocations():
+    assert len(CATALOG) == 5
     for key in CATALOG:
         cfg = config(key)
-        parsed = StrategyConfig.model_validate(cfg)
-        assert parsed.strategy_type == key
-        assert decision_period_ms(key) >= 300_000
+        assert cfg["strategy_type"] == key and cfg["portfolio"]
+        assert cfg.get("max_gross_weight", 1) <= 1
+        assert "leverage_limit" not in cfg and "notional" not in cfg
+        assert decision_period_ms(key) >= 60_000
+
+
+def historical_paper_strategy():
+    repo.save_strategy("ETHUSDT", {**config("fa_core_elite_1x"), "symbol": "ETHUSDT",
+                                   "notional": "100", "margin": "100", "max_position": "100"})
+    repo.control("ETHUSDT", True)
+
+
+def historical_signal(peers, stamp):
+    bar, direction, evidence = fa_core.evaluate_single_contract("ETHUSDT", peers, stamp, config("fa_core_elite_1x"))
+    return repo.signal("ETHUSDT", bar, {**evidence, "direction": direction}, "SIGNAL")
 
 
 def test_sqrt_n_scaled_window_q_and_split_normalization():
@@ -122,7 +133,7 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for model in (
         PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot,
-        PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod,
+        PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod, ContractExecution,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
@@ -188,6 +199,7 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
     monkeypatch.setattr(observe_mod, "load_fa_peer_inputs", AsyncMock(return_value=peer_data))
     monkeypatch.setattr(observe_mod.contracts, "contracts", lambda: [{"symbol": "ETHUSDT"}])
 
+    historical_paper_strategy()
     repo.set_trade_control(True)
     # Set cursor prior to `end` so the upcoming boundary evaluates cleanly
     with repo.session_scope() as s:
@@ -216,6 +228,8 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
     runtime.rules = [rule]
     runtime.view = {**view, "sync_started": stamp}
     await runtime.evaluate_strategy(repo.strategies()[0], [], [])
+    assert not repo.intents()
+    historical_signal(peer_data, stamp)
 
     intents = repo.intents()
     assert len(intents) == 1
@@ -223,7 +237,9 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
     assert entry["status"] == "QUEUED" and entry["payload"]["direction"] == "LONG"
     entry["created_at"] = datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat()
     await runtime.submit(entry, [])
-    assert repo.get_intent(entry["id"])["status"] == "SUBMITTED"
+    assert repo.get_intent(entry["id"])["status"] == "BLOCKED"
+    fake.submit.assert_not_awaited()
+    repo.transition(entry["id"], "FILLED")
 
     # Simulate filled position, closed-1m peak advance to Tier 2, then mark retrace triggering close
     entry_num = D(last_px)
@@ -537,7 +553,7 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for model in (
         PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot,
-        PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod,
+        PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod, ContractExecution,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(engine, autoflush=False, expire_on_commit=False)
@@ -566,6 +582,7 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
     }
     repo.save_snapshot(view)
     switch("paper", "fa_core_elite_1x", 1)
+    historical_paper_strategy()
     repo.set_trade_control(True)
     with repo.session_scope() as s:
         s.get(PaperStrategy, "ETHUSDT").cursor = end - 240 * 60_000
@@ -620,12 +637,14 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
     runtime.rules = [rule]
     runtime.view = {**view, "sync_started": stamp_120s}
 
-    # Review #10a: FA-core intent created & submitted at `end + 120_000` MUST succeed (`SUBMITTED`)
-    await runtime.evaluate_strategy(repo.strategies()[0], [], [])
+    # A legacy fill can still be reconciled after retiring the old order path.
+    historical_signal(peer_data, stamp_120s)
     entry = repo.intents()[0]
     entry["created_at"] = datetime.fromtimestamp(stamp_120s / 1000, timezone.utc).isoformat()
     await runtime.submit(entry, [])
-    assert repo.get_intent(entry["id"])["status"] == "SUBMITTED"
+    assert repo.get_intent(entry["id"])["status"] == "BLOCKED"
+    fake.submit.assert_not_awaited()
+    repo.transition(entry["id"], "FILLED")
 
     # Review #8 (Demo): Fill happened at `fill_time = end + 125_000` at `fill_px`.
     # Pre-fill bar `end + 60_000` (closed at `end + 120_000 < fill_time`) spiked to +25% -> MUST be ignored!
