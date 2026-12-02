@@ -8,8 +8,8 @@ describe('formatSecurityLabel', () => {
   });
 
   it('falls back without duplicated or dangling separators', () => {
-    expect(formatSecurityLabel('AAPL.US', null)).toBe('AAPL.US');
-    expect(formatSecurityLabel('AAPL.US', 'aapl.us')).toBe('AAPL.US');
+    expect(formatSecurityLabel('AAPL.US', null)).toBe('AAPL.US - 名称暂缺');
+    expect(formatSecurityLabel('AAPL.US', 'aapl.us')).toBe('AAPL.US - 名称暂缺');
     expect(formatSecurityLabel('', '')).toBe('—');
   });
 });

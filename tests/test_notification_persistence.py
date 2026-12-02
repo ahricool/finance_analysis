@@ -197,3 +197,49 @@ def test_telegram_topic_survives_chunking_markdown_fallback_and_photo(service, m
     monkeypatch.setattr("finance_analysis.reporting.md2img.markdown_to_image", lambda *a, **kw: b"image")
     assert service.push_existing("image", notification_id=1, topic=selected).push_sent
     assert sent[-1] == "sendPhoto"
+
+
+def test_historical_stock_labels_are_read_only_and_preserve_links(repo, monkeypatch):
+    from finance_analysis.database.repositories.stock import InstrumentRepository
+
+    monkeypatch.setattr(InstrumentRepository, "names_in_session", lambda session, codes: {"AAPL.US": "苹果"})
+    title = "AAPL.US 短线机会"
+    body = title + "\n- AAPL.US（结构确认）\n- MSFT.US 多 · 入场 100\n[来源](https://example.test/AAPL.US)"
+    ident = repo.create(uid=1, title=title, content=body, route_type="alert", severity="info")
+    detail = repo.get_message(ident, uid=1)
+    assert detail.title == "AAPL.US - 苹果 短线机会"
+    assert "- AAPL.US - 苹果（结构确认）" in detail.content
+    assert "MSFT.US - 名称暂缺 多" in detail.content
+    assert detail.content.endswith("[来源](https://example.test/AAPL.US)")
+    assert repo.list_messages(uid=1)["items"][0]["content_preview"] == detail.content
+    with repo.db.get_session() as session:
+        assert session.get(Notification, ident).content == body
+
+
+def test_delivery_labels_title_full_text_and_short_push(service, repo, monkeypatch):
+    calls = []
+
+    def lookup(codes):
+        calls.append(set(codes))
+        return {"BRK.B.US": "伯克希尔 B"}
+
+    monkeypatch.setattr("finance_analysis.database.repositories.stock.InstrumentRepository",
+                        lambda: Mock(names_by_codes=lookup))
+    result = service.send("持仓 BRK.B.US", title="BRK.B.US 变动", push_content="摘要 BRK.B.US")
+    row = repo.get_message(result.notification_id, uid=1)
+    assert calls == [{"BRK.B.US"}]
+    assert row.title == "BRK.B.US - 伯克希尔 B 变动"
+    assert row.content == "持仓 BRK.B.US - 伯克希尔 B"
+    assert service.send_to_telegram.call_args.args[0] == "摘要 BRK.B.US - 伯克希尔 B"
+
+
+def test_message_stock_labels_distinguish_names_reasons_and_evidence():
+    from finance_analysis.notification.stock_labels import label_message, normalize_calendar_message
+
+    names = {"AAPL.US": "苹果", "BRK.B.US": "伯克希尔 B"}
+    text = "苹果（AAPL.US），观察（BRK.B.US），AAPL.US（数据缺失），`evidence.AAPL.US`"
+    rendered = label_message(text, names)
+    assert rendered == "苹果（AAPL.US），观察（BRK.B.US - 伯克希尔 B），AAPL.US - 苹果（数据缺失），`evidence.AAPL.US`"
+    assert label_message(rendered, names) == rendered
+    calendar = "【财经日历】时间调整 1 个事件\n- BRK.B 财报：2026-11-10"
+    assert "BRK.B.US - 伯克希尔 B 财报" in label_message(normalize_calendar_message(calendar), names)

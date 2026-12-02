@@ -10,6 +10,9 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from finance_analysis.integrations.market_data.normalizer import canonical_symbol
+from finance_analysis.stocks.reference_data.mapping import is_meaningful_stock_name
+from finance_analysis.stocks.display import stock_label
 from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.database.models import FinanceEvent
 from finance_analysis.database.repositories.market_calendar_event import (
@@ -167,10 +170,21 @@ def sort_focus_events(events: Sequence[FinanceEvent], watch_symbols: Sequence[st
     return sorted(events, key=_key)
 
 
-def render_event_line(event: FinanceEvent) -> str:
+def _calendar_code(event):
+    symbol = (event.symbol or "").strip().lstrip("$").upper()
+    if symbol and event.market in {"US", "HK", "CN"}:
+        try:
+            return canonical_symbol(symbol, event.market)
+        except ValueError:
+            pass
+    return symbol
+
+
+def render_event_line(event: FinanceEvent, names=None) -> str:
     label = CALENDAR_TYPE_LABELS.get(str(getattr(event, "calendar_type", "") or ""), "财经事件")
-    symbol = _event_symbol(event)
-    prefix = f"{symbol} {label}" if symbol else label
+    symbol = _calendar_code(event)
+    name = (names or {}).get(symbol) or getattr(event, "counter_name", None)
+    prefix = f"{stock_label(symbol, name)} {label}" if symbol else label
     score = _event_importance_score(event)
     importance_text = f"，重要性 {score}/10" if score is not None else ""
     event_time = getattr(event, "event_datetime", None) or getattr(event, "market_session", None) or ""
@@ -180,13 +194,13 @@ def render_event_line(event: FinanceEvent) -> str:
     )
 
 
-def render_notification(events: Sequence[FinanceEvent], start_date: date, end_date: date) -> str:
+def render_notification(events: Sequence[FinanceEvent], start_date: date, end_date: date, names=None) -> str:
     lines = [
         f"【财经日历】时间调整 {len(events)} 个事件",
         f"范围：{start_date.isoformat()} 至 {end_date.isoformat()}",
         "",
     ]
-    lines.extend(render_event_line(event) for event in events[:20])
+    lines.extend(render_event_line(event, names) for event in events[:20])
     if len(events) > 20:
         lines.append(f"- ……另有 {len(events) - 20} 个事件。")
     return "\n".join(lines).strip()
@@ -380,9 +394,21 @@ class MarketCalendarSyncService:
             ).encode()
         ).hexdigest()
         try:
+            from finance_analysis.database.repositories.stock import InstrumentRepository
+
+            codes = [
+                _calendar_code(event) for event in events[:20] if event.symbol
+                and not is_meaningful_stock_name(event.counter_name, event.symbol)
+            ]
+            names = {}
+            if codes:
+                try:
+                    names = InstrumentRepository(self.repo.db).names_by_codes(codes)
+                except Exception:
+                    logger.warning("财经日历通知无法取得证券名称", exc_info=True)
             notifier = self._notifier()
             notification_result = notifier.send(
-                render_notification(events, start_date, end_date),
+                render_notification(events, start_date, end_date, names),
                 topic=TelegramTopic.RESEARCH,
                 route_type="alert",
                 severity="info",

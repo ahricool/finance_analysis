@@ -21,6 +21,7 @@ SYSTEM = (
 """
     + FA_REFERENCE
     + """
+用户可见叙述中提到股票或 ETF 时使用「代码 - 名称」，名称缺失写「名称暂缺」。结构化代码字段保留原值。
 # 交付
 只输出一个JSON对象，无额外字段、代码围栏或内部推理；理由为中文。
 顶层：market_state(RISK_ON|NEUTRAL|RISK_OFF|UNCERTAIN), conclusion(1–900字), confidence(HIGH|MEDIUM|LOW),

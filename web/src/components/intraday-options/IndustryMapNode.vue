@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockIdentity from '@/components/stocks/StockIdentity.vue';
 import { computed } from 'vue';
 import { Minus, Plus } from 'lucide-vue-next';
 import { useStockDetail } from '@/composables/useStockDetail';
@@ -9,11 +10,6 @@ const props = defineProps<{ node: IndustryMapNode; expanded: boolean; compact: b
 const emit = defineEmits<{ toggle: [id: string] }>();
 const detail = useStockDetail();
 const branch = computed(() => props.node.kind !== 'stock' && props.node.children.length > 0);
-const chineseName = computed(() => {
-  const name = props.node.kind === 'stock' ? props.node.name?.trim() : null;
-  return name && /\p{Script=Han}/u.test(name) ? name : null;
-});
-
 function select() {
   const node = props.node;
   if (node.kind === 'stock') {
@@ -42,11 +38,15 @@ function select() {
         class="map-toggle"
         aria-hidden="true"
       />
-      <span class="map-label">{{ node.label }}</span>
+      <StockIdentity
+        v-if="node.kind === 'stock'"
+        :code="node.id"
+        :name="node.name"
+      />
       <span
-        v-if="chineseName"
-        class="map-name"
-      >{{ chineseName }}</span>
+        v-else
+        class="map-label"
+      >{{ node.label }}</span>
     </span>
     <span class="map-quote">
       <span
@@ -134,18 +134,11 @@ function select() {
   overflow-wrap: anywhere;
 }
 
-.map-root .map-label,
-.map-stock .map-label {
-  white-space: nowrap;
-}
-
-.map-stock .map-label {
-  font-variant-numeric: tabular-nums;
-}
-
-.map-name {
-  color: hsl(var(--muted-foreground));
-  overflow-wrap: anywhere;
+.map-identity :deep(strong) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 .map-quote {
@@ -189,7 +182,4 @@ function select() {
   flex-wrap: wrap;
 }
 
-.map-stock.map-compact .map-name {
-  flex: 1 0 100%;
-}
 </style>

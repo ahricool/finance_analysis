@@ -114,8 +114,8 @@ def _exit_event(*, side: int = 1, return_pct: float = 3.50, estimated: bool = Fa
 
 def test_render_v7_entry_long_and_short_avoids_telegram_markdown_hazards():
     title, content = render_trade_notification(_entry_event(side=1), symbol_name="英伟达")
-    assert title == "日内模拟开仓 · 做多 NVDA.US @ 145.20"
-    assert "📈 **日内模拟开仓 · 做多 NVDA.US（英伟达）**" in content
+    assert title == "日内模拟开仓 · 做多 NVDA.US - 英伟达 @ 145.20"
+    assert "📈 **日内模拟开仓 · 做多 NVDA.US - 英伟达**" in content
     assert "开盘区间突破" in content
     assert "141.57（-2.50%）" in content
     assert "150.28（+3.50% · V7波段止盈）" in content
@@ -129,23 +129,23 @@ def test_render_v7_entry_long_and_short_avoids_telegram_markdown_hazards():
     short_title, short_content = render_trade_notification(
         _entry_event(side=-1, target=None, exit_policy=None), symbol_name="NVDA.US"
     )
-    assert short_title == "日内模拟开仓 · 做空 NVDA.US @ 145.20"
-    assert "📉 **日内模拟开仓 · 做空 NVDA.US**" in short_content
+    assert short_title == "日内模拟开仓 · 做空 NVDA.US - 名称暂缺 @ 145.20"
+    assert "📉 **日内模拟开仓 · 做空 NVDA.US - 名称暂缺**" in short_content
     assert "目标止盈：移动止损跟踪" in short_content
     assert "锁盈规则" not in short_content
 
 
 def test_render_exit_normal_and_estimated():
     title, content = render_trade_notification(_exit_event(return_pct=3.50, estimated=False), symbol_name="英伟达")
-    assert title == "日内模拟平仓 · 做多 NVDA.US +3.50%"
-    assert "✅ **日内模拟平仓 · 做多 NVDA.US（英伟达）**" in content
+    assert title == "日内模拟平仓 · 做多 NVDA.US - 英伟达 +3.50%"
+    assert "✅ **日内模拟平仓 · 做多 NVDA.US - 英伟达**" in content
     assert "145.20 → 150.28（**+3.50%**）" in content
     assert "42分15秒" in content
     assert "估算标注" not in content
 
     est_title, est_content = render_trade_notification(_exit_event(return_pct=-1.25, estimated=True))
-    assert est_title == "日内模拟平仓（估算） · 做多 NVDA.US -1.25%"
-    assert "⚠️ **日内模拟平仓（估算） · 做多 NVDA.US**" in est_content
+    assert est_title == "日内模拟平仓（估算） · 做多 NVDA.US - 名称暂缺 -1.25%"
+    assert "⚠️ **日内模拟平仓（估算） · 做多 NVDA.US - 名称暂缺**" in est_content
     assert "估算标注：截止行情缺失或重启后补记" in est_content
     assert "计划清仓：15:50:00 美东 / 04:50:00 北京" in est_content
 
@@ -258,9 +258,9 @@ def test_end_to_end_notification_service_persists_global_row_and_posts_telegram(
         assert posted[0][0] == "https://api.telegram.org/botbot-token/sendMessage"
         assert posted[0][1]["chat_id"] == "chat-42"
         assert posted[0][1]["parse_mode"] == "Markdown"
-        assert "*日内模拟开仓 · 做多 NVDA.US（英伟达）*" in posted[0][1]["text"]
+        assert "*日内模拟开仓 · 做多 NVDA.US - 英伟达*" in posted[0][1]["text"]
         assert "\\(" not in posted[0][1]["text"]
-        assert "*日内模拟平仓 · 做多 NVDA.US（英伟达）*" in posted[1][1]["text"]
+        assert "*日内模拟平仓 · 做多 NVDA.US - 英伟达*" in posted[1][1]["text"]
 
         listed = repo.list_messages(uid=99)
         assert listed["total"] == 2
@@ -492,7 +492,7 @@ def test_render_handles_non_finite_values_breakeven_and_markdown_chars():
     event["trade"]["exit_reason"] = "测试_原因*带`符号`(ok)"
     title, content = render_trade_notification(event, symbol_name="Tech *ETF* [3x]_test")
     assert "0.00%" in title and "-0.00%" not in title
-    assert "➖ **日内模拟平仓 · 做多 NVDA.US（Tech ＊ETF＊ 【3x】 test）**" in content
+    assert "➖ **日内模拟平仓 · 做多 NVDA.US - Tech ＊ETF＊ 【3x】 test**" in content
     assert "持仓时长：—" in content
     assert "_" not in content and "`" not in content
     assert "(" not in content and ")" not in content

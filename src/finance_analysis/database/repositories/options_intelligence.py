@@ -24,6 +24,11 @@ class OptionsRepository:
             db = DatabaseManager.get_instance()
         self.db = db
 
+    def symbol_names(self, symbols):
+        from finance_analysis.database.repositories.stock import InstrumentRepository
+
+        return InstrumentRepository(self.db).names_by_codes(symbols)
+
     def monitored_symbols(self, uid=None):
         from finance_analysis.database.models import Instrument, Universe, UniverseMember, WatchListItem
 

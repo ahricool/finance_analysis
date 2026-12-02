@@ -45,7 +45,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await expect(page.getByText('600000.SH.trends.20.rank', { exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`signal-center-${width}-${theme}.png`), fullPage: true });
-      await page.getByRole('button', { name: `查看 ${day} CN 信号`, exact: true }).click();
+      await page.getByRole('button', { name: `查看 ${day} CN 信号 600000.SH - 浦发银行`, exact: true }).click();
       await expect(page.getByRole('dialog').getByTestId('signal-pick')).toHaveCount(3);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       expect(errors).toEqual([]);

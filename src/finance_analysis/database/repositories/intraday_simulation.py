@@ -12,6 +12,8 @@ from typing import Any
 
 from sqlalchemy import Float, cast, func, or_, select, text
 
+from finance_analysis.stocks.display import stock_label
+from finance_analysis.database.repositories.stock import InstrumentRepository
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.database.models.intraday_simulation import (
@@ -288,9 +290,10 @@ def portfolio_context():
             f"已平仓 {realized:+.2f} · 持仓 {floating:+.2f} 个百分点",
             "当前持仓",
         ]
+        names = InstrumentRepository.names_in_session(session, (p["symbol"] for p in positions))
         for p in sorted(positions, key=lambda p: p["symbol"]):
             side = "多" if p["side"] > 0 else "空"
-            lines.append(f"{p['symbol']} {side} · 入场 {p['entry_price']} · 最新 {p['last_price']} "
+            lines.append(f"{stock_label(p['symbol'], names.get(p['symbol']))} {side} · 入场 {p['entry_price']} · 最新 {p['last_price']} "
                          f"· 收益 {p['return_pct']:+.2f}%")
         if not positions:
             lines.append("空仓")

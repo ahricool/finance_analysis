@@ -8,6 +8,7 @@ from finance_analysis.core.preview_storage import merge_dict
 from finance_analysis.database.repositories.research_preview import PreviewRepository
 from finance_analysis.database.repositories.stock import InstrumentRepository
 from finance_analysis.integrations.market_data import MarketDataService
+from finance_analysis.stocks.display import stock_label
 from finance_analysis.market_review.trading_calendar import get_market_now
 from finance_analysis.portfolio.resolver import PortfolioResolver
 from .calendar import default_dates
@@ -221,8 +222,9 @@ class ReviewContextBuilder:
             if value["status"] not in {"available", "unsupported"}:
                 quality.append(f"{key}：当前有效预演不可用")
         missing_trends = research["holding_trends"].get("missing_symbols", [])
+        labels = {p.symbol: stock_label(p.symbol, names.get(p.symbol) or p.name) for p in positions}
         if missing_trends:
-            quality.append("部分持仓不在当日趋势预演覆盖内：" + "、".join(missing_trends[:8]))
+            quality.append("部分持仓不在当日趋势预演覆盖内：" + "、".join(labels[code] for code in missing_trends[:8]))
         account_names = {a.account_id: a.name for a in getattr(portfolio, "accounts", [])}
         holding_rows = []
         values = []
@@ -246,7 +248,7 @@ class ReviewContextBuilder:
             value = price * quantity if price is not None else None
             values.append(value)
             if price is None or len(historical) < 10 or not daily_fresh or len(intraday) < 6 or not minute_fresh:
-                quality.append(f"{p.symbol}：报价、日线或分钟线覆盖不足，限制主动建议")
+                quality.append(f"{labels[p.symbol]}：报价、日线或分钟线覆盖不足，限制主动建议")
             holding_rows.append(
                 {
                     "position_id": p.position_id,

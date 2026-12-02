@@ -382,7 +382,7 @@ def test_stable_alerts_batch_once_and_push_after_commit_and_unlock(store, monkey
     pool = frozen(rule_version=RULE_VERSION)
     pool["items"].extend(
         [
-            {**pool["items"][0], "code": "NEW.US"},
+            {**pool["items"][0], "code": "NEW.US", "name": "新样本"},
             {
                 **pool["items"][0],
                 "code": "OLD.US",
@@ -448,7 +448,7 @@ def test_stable_alerts_batch_once_and_push_after_commit_and_unlock(store, monkey
     assert pushes == []
     service.run("US", OPEN + timedelta(minutes=20))
     assert len(pushes) == 1
-    assert "ABC.US（开盘区间突破）" in pushes[0][1]
+    assert "ABC.US - ABC（开盘区间突破）" in pushes[0][1]
     assert "OLD.US" not in pushes[0][1]
 
     proposed.update({"ABC.US": "FAILED", "NEW.US": "CONFIRMED"})
@@ -459,8 +459,8 @@ def test_stable_alerts_batch_once_and_push_after_commit_and_unlock(store, monkey
     restarted = ConfirmationService(store=ConfirmationStore(store.db), market_data=object(), notifier=notifier)
     assert restarted.run("US", OPEN + timedelta(minutes=30))["status"] == "evaluated"
     assert len(pushes) == 2
-    assert "ABC.US（跌破开盘区间低点）" in pushes[1][1]
-    assert "NEW.US（MA5 回踩）" in pushes[1][1]
+    assert "ABC.US - ABC（跌破开盘区间低点）" in pushes[1][1]
+    assert "NEW.US - 新样本（MA5 回踩）" in pushes[1][1]
     assert "OLD.US" not in pushes[1][1]
     with pytest.raises(StaleConfirmationWrite):
         store.save_evaluation(TRADING, evaluation(conflicting, minute=30))

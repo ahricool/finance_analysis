@@ -39,7 +39,6 @@ function toggle(event: MouseEvent | KeyboardEvent) {
     :class="cn('border-b transition-colors hover:bg-muted/50', symbol && 'cursor-pointer focus-visible:bg-muted/70', $attrs.class as string)"
     :tabindex="symbol ? 0 : undefined"
     :aria-expanded="symbol ? expanded : undefined"
-    :aria-label="symbol ? symbol + ' K 线' : undefined"
     @click="toggle"
     @keydown.enter.self.prevent="toggle"
     @keydown.space.self.prevent="toggle"

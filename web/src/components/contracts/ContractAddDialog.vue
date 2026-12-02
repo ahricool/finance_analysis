@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockIdentity from '@/components/stocks/StockIdentity.vue';
 import { onBeforeUnmount, ref, watch } from 'vue';
 import { Plus, Search, Check } from 'lucide-vue-next';
 import { contractsApi, type Contract } from '@/api/contracts';
@@ -116,7 +117,12 @@ onBeforeUnmount(reset);
               {{ item.symbol }}
             </p>
             <p class="text-xs text-muted-foreground">
-              {{ item.underlying_symbol?.replace(/\.(CRYPTO|OTHER)$/, '') ?? item.category }}
+              <StockIdentity
+                v-if="item.underlying_symbol && /\.(US|SH|SZ|BJ|HK)$/i.test(item.underlying_symbol)"
+                :code="item.underlying_symbol"
+              /><template v-else>
+                {{ item.underlying_symbol?.replace(/\.(CRYPTO|OTHER)$/, '') ?? item.category }}
+              </template>
             </p>
           </div>
           <Button

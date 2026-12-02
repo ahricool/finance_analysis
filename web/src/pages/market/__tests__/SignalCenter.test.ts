@@ -41,7 +41,7 @@ describe('Signal Center page', () => {
     const label = `600000.SH - ${selectedName || '名称暂缺'}`;
     expect(wrapper.get('[data-testid="signal-card"] .stock-identity').text()).toBe(label);
     expect(wrapper.get('tbody').text()).toContain(label);
-    await wrapper.get('[aria-label="查看 2026-09-22 CN 信号"]').trigger('click');
+    await wrapper.get(`[aria-label="查看 2026-09-22 CN 信号 ${label}"]`).trigger('click');
     await flushPromises();
     expect(document.body.textContent).toContain(label);
     wrapper.unmount();

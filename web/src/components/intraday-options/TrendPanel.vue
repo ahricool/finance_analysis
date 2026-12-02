@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockIdentity from '@/components/stocks/StockIdentity.vue';
 import { getDisplayTimezone, displayTimezoneLabel } from '@/utils/format';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { fetchIntradayMarket, type IntradayBar } from '@/api/intradayMarket';
@@ -89,7 +90,7 @@ onBeforeUnmount(() => { stopped = true; generation++; controller?.abort(); clear
 <template>
   <TableExpansionPanel data-testid="options-trend-panel">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <strong class="text-sm">{{ symbol }} · {{ chartDate || '当日' }} · 最近24小时1分钟K线</strong>
+      <strong class="text-sm"><StockIdentity :code="symbol" /> · {{ chartDate || '当日' }} · 最近24小时1分钟K线</strong>
       <span class="text-xs text-muted-foreground">{{ displayTimezoneLabel() }} · 全天闭合分钟线参与评分</span>
     </div>
     <AppApiErrorAlert
@@ -178,7 +179,7 @@ onBeforeUnmount(() => { stopped = true; generation++; controller?.abort(); clear
       data-testid="simulation-trade-detail"
     >
       <h3 class="border-b bg-muted/30 px-4 py-3 text-sm font-semibold">
-        {{ symbol }} · 模拟 {{ selectedTrade.label }} 记录（{{ displayTimezoneLabel() }}）
+        <StockIdentity :code="symbol" /> · 模拟 {{ selectedTrade.label }} 记录（{{ displayTimezoneLabel() }}）
       </h3>
       <SimulationTable
         :rows="selectedTrade.operations"

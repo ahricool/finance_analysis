@@ -94,7 +94,7 @@ export function buildIndustryMap(rows: IntradayOptionRow[], metadata: IndustryMa
   const root: BranchNode = {
     kind: 'root',
     id: 'QQQ',
-    label: 'QQQ',
+    label: 'QQQ.US - 景顺纳指100 ETF',
     change: quotedChange(rows.find(row => row.symbol === 'QQQ.US')),
     children,
   };

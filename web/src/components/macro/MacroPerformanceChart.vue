@@ -55,7 +55,7 @@ onBeforeUnmount(() => { sequence++; });
           <FieldSelect
             v-if="!ratios"
             :model-value="mode"
-            :options="[{ value: 'normalized', label: '归一化' }, { value: 'price', label: '价格' }, { value: 'relative', label: '相对 SPY' }]"
+            :options="[{ value: 'normalized', label: '归一化' }, { value: 'price', label: '价格' }, { value: 'relative', label: '相对 SPY.US - SPDR 标普500 ETF' }]"
             aria-label="图表模式"
             data-testid="macro-mode"
             class="w-32"
@@ -83,7 +83,7 @@ onBeforeUnmount(() => { sequence++; });
         v-if="ratios"
         class="text-xs leading-5 text-muted-foreground"
       >
-        向上通常代表风险偏好增强，向下代表风险偏好转弱。HYG/LQD 观察信用；IWM/SPY 观察小盘与市场宽度；SMH/SPY 观察半导体领导力；XLY/XLP 观察周期与防御的相对表现。
+        向上通常代表风险偏好增强，向下代表风险偏好转弱。四组比率分别观察高收益债与投资级债的相对强弱、小盘股相对大盘的表现、半导体行业的领先程度，以及可选消费相对必需消费的表现。
       </p>
       <p class="text-xs text-muted-foreground">
         {{ ratios || mode !== 'price' ? '各曲线从自身首个有效点归一至 100；起点日期可能不同。' : '价格模式：ETF 为美元价格，VIX 为波动率指数点数。' }} 数据日期：{{ result?.tradeDate ?? '—' }} · 点击图例隐藏 / 显示 · 虚线连接缺失交易日两侧的真实数据，不代表期间实际价格

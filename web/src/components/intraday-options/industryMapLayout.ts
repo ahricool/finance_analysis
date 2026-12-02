@@ -35,7 +35,7 @@ export function layoutIndustryMap(root: IndustryMapNode, collapsed: ReadonlySet<
   const columns = compact
     ? [[0, 14], [17, 19], [39, 24], [66, 34]] as const
     : [[0, 14], [20, 16], [45, 20], [73, 27]] as const;
-  const rowHeight = compact ? 54 : 36;
+  const rowHeight = compact ? 82 : 54;
   const gaps = compact ? [16, 10, 4] : [22, 11, 5];
   const underlineBottom = 2;
   const underlineOffset = rowHeight / 2 - underlineBottom - 0.5;

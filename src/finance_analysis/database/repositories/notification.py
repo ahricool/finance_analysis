@@ -4,6 +4,8 @@ from sqlalchemy import func, or_, select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.database.models.notification import Notification
+from finance_analysis.database.repositories.stock import InstrumentRepository
+from finance_analysis.notification.stock_labels import label_message, message_codes, normalize_calendar_message
 from finance_analysis.database.session import DatabaseManager
 
 
@@ -19,6 +21,11 @@ class NotificationRepository:
             return row.id
 
         return self.db._run_write_transaction("notification.create", write)
+
+    @staticmethod
+    def _display_names(session, texts):
+        codes = {code for text in texts for code in message_codes(text)}
+        return dict.fromkeys(codes) | InstrumentRepository.names_in_session(session, codes)
 
     @staticmethod
     def _scope(uid: int):
@@ -73,7 +80,14 @@ class NotificationRepository:
                 .mappings()
                 .all()
             )
-            return {"items": [dict(row) for row in rows], "total": total, "page": page, "page_size": page_size}
+            items = [dict(row) for row in rows]
+            for item in items:
+                item["content_preview"] = normalize_calendar_message(item["content_preview"])
+            names = self._display_names(session, (item[key] for item in items for key in ("title", "content_preview")))
+            for item in items:
+                item["title"] = label_message(item["title"], names)
+                item["content_preview"] = label_message(item["content_preview"], names)[:240]
+            return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     def get_message(self, notification_id: int, *, uid: int):
         with self.db.get_session() as session:
@@ -85,4 +99,8 @@ class NotificationRepository:
             )
             if row is not None:
                 session.expunge(row)
+                row.content = normalize_calendar_message(row.content)
+                names = self._display_names(session, (row.title, row.content))
+                row.title = label_message(row.title, names)
+                row.content = label_message(row.content, names)
             return row

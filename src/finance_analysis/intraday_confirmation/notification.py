@@ -2,6 +2,8 @@
 
 from datetime import datetime
 
+from finance_analysis.stocks.display import stock_label
+
 ALERT_ROUTE = "alert"
 ALERT_SEVERITY = "warning"
 PUSH_ITEMS_PER_GROUP = 5
@@ -17,7 +19,7 @@ def _confirm_label(row):
     label = " / ".join(routes) or "结构确认"
     if row.get("chase_risk") == "HIGH":
         label += "，追高风险高"
-    return f"{row['code']}（{label}）"
+    return f"{stock_label(row['code'], row.get('name'))}（{label}）"
 
 
 def _section(label, lines, limit=None):
@@ -33,7 +35,7 @@ def render_alert(trading_session, evaluated_at, confirmed, failed):
     market_label = {"CN": "A 股", "US": "美股"}[trading_session.market]
     title = f"{market_label}盘中确认 · {local:%H:%M} · {len(confirmed) + len(failed)} 项变化"
     groups = (
-        ("确认后失效", [f"{row['code']}（跌破开盘区间低点）" for row in failed]),
+        ("确认后失效", [f"{stock_label(row['code'], row.get('name'))}（跌破开盘区间低点）" for row in failed]),
         ("首次确认", [_confirm_label(row) for row in confirmed]),
     )
     heading = f"**{title}**"

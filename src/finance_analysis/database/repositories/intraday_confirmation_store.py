@@ -8,6 +8,8 @@ from finance_analysis.core.time import utc_now
 from finance_analysis.database.models.intraday_confirmation import IntradayConfirmationSnapshot as Snapshot
 from finance_analysis.database.models.intraday_confirmation import IntradayConfirmationEvaluation as Evaluation
 from finance_analysis.database.models.notification import Notification
+from finance_analysis.database.repositories.stock import InstrumentRepository
+from finance_analysis.stocks.reference_data.mapping import is_meaningful_stock_name
 from finance_analysis.database.models.stock import Instrument, StockDaily
 from finance_analysis.trend_following.preview_cache import json_ready
 from finance_analysis.intraday_confirmation.config import OBSERVATION_VERSIONS
@@ -216,6 +218,11 @@ class ConfirmationStore:
         if not confirmed and not failed:
             return None
 
+        missing = [r for r in (*confirmed, *failed) if not is_meaningful_stock_name(r.get("name"), r["code"])]
+        if missing:
+            names = InstrumentRepository.names_in_session(session, (r["code"] for r in missing))
+            confirmed = [dict(r, name=names.get(r["code"]) or r.get("name")) for r in confirmed]
+            failed = [dict(r, name=names.get(r["code"]) or r.get("name")) for r in failed]
         title, content, push_content = render_alert(trading_session, merged["generated_at"], confirmed, failed)
         message = Notification(uid=None, title=title, content=content, route_type=ALERT_ROUTE, severity=ALERT_SEVERITY)
         session.add(message)

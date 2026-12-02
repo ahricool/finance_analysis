@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from billiard.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel
+from finance_analysis.notification.stock_labels import label_message
 from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.time import utc_now, coerce_aware_utc
 from finance_analysis.market_review import trading_calendar as calendar
@@ -16,6 +17,7 @@ from finance_analysis.integrations.options.service import attach_reference, quot
 from finance_analysis.integrations.options.providers import number
 from finance_analysis.database.repositories.options_intelligence import OptionsRepository
 from finance_analysis.llm import LLMClient, LLMRequest, parse_llm_json_response
+from finance_analysis.stocks.display import stock_label
 from finance_analysis.options_intelligence.prompts import SUMMARY, EXPLANATION, render_input, explanation_payload
 from .config import get_options_config
 from .engine import analyze
@@ -119,6 +121,11 @@ class OptionsIntelligenceService:
         rows = [row for row in self.repo.scan(symbols, trade_date) if row.get("status") in {"ready", "warming_up"}]
         if not rows:
             return None
+        try:
+            names = self.repo.symbol_names(row["symbol"] for row in rows)
+        except Exception:
+            logger.warning("期权日报缺少证券主数据名称", exc_info=True)
+            names = {}
         scored = []
         for row in rows:
             scores = row.get("scores") or {}
@@ -130,6 +137,7 @@ class OptionsIntelligenceService:
             scored.append(
                 {
                     "symbol": row["symbol"],
+                    "name": names.get(row["symbol"]),
                     "status": row.get("status"),
                     "evidence_grade": row.get("evidence_grade"),
                     "bearish_demand": bearish,
@@ -216,15 +224,18 @@ class OptionsIntelligenceService:
             for item in scored[:10]:
                 top = item["top_event"]
                 top_text = (
-                    f"{EVENT_TITLES.get(top['event_type'], top['event_type'])} ({top['contract_symbol'] or item['symbol']})"
+                    f"{EVENT_TITLES.get(top['event_type'], top['event_type'])} ({top['contract_symbol'] or stock_label(item['symbol'], item['name'])})"
                     if top
                     else "无触发规则事件"
                 )
                 lines.append(
-                    f"- **{item['symbol']}**：看跌保护 `{item['bearish_demand'] if item['bearish_demand'] is not None else 'N/A'}` · "
+                    f"- **{stock_label(item['symbol'], item['name'])}**：看跌保护 `{item['bearish_demand'] if item['bearish_demand'] is not None else 'N/A'}` · "
                     f"异常活动 `{item['unusual_activity'] if item['unusual_activity'] is not None else 'N/A'}` · "
                     f"流动性风险 `{item['liquidity_risk'] if item['liquidity_risk'] is not None else 'N/A'}` · {top_text}"
                 )
+        if summary_data:
+            labels = {row["symbol"]: row["name"] for row in scored}
+            lines = [label_message(line, labels) for line in lines]
         if notifier is not None:
             key = f"options_daily_summary:{trade_date.isoformat()}"
             try:

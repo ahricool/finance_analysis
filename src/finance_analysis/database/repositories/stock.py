@@ -77,13 +77,18 @@ class InstrumentRepository:
 
     def names_by_codes(self, codes: Iterable[str]) -> dict[str, str]:
         """Return persisted names for canonical codes in one bounded query."""
+        codes = tuple(codes)
+        if not codes:
+            return {}
+        with self.db.get_session() as session:
+            return self.names_in_session(session, codes)
+
+    @staticmethod
+    def names_in_session(session, codes: Iterable[str]) -> dict[str, str]:
         canonical_codes = sorted({str(code or "").strip().upper() for code in codes if str(code or "").strip()})
         if not canonical_codes:
             return {}
-        with self.db.get_session() as session:
-            rows = session.execute(
-                select(Instrument.code, Instrument.name).where(Instrument.code.in_(canonical_codes))
-            ).all()
+        rows = session.execute(select(Instrument.code, Instrument.name).where(Instrument.code.in_(canonical_codes)))
         return {str(code): normalized for code, name in rows if (normalized := _normalize_security_name(name))}
 
     def existing_codes(self, codes: Iterable[str]) -> set[str]:
