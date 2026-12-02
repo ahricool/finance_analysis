@@ -8,7 +8,7 @@ import time
 import websockets
 from redis.exceptions import RedisError
 
-from finance_analysis.intraday_options.opportunity_alert import queue_opportunities
+from finance_analysis.intraday_options.opportunity_alert import queue_observation
 from finance_analysis.contracts.analysis import summarize
 from finance_analysis.contracts.metrics import LIST_METRIC_MAX_AGE, aligned, summary_readings
 from finance_analysis.database.repositories import contracts as repository
@@ -324,18 +324,23 @@ class ContractCollector:
         alerts = []
         for symbol, bars in analyses.items():
             summary = await asyncio.to_thread(summarize, symbol, bars, now, include_alerts=True)
-            candidates = summary.pop("alerts") if summary else []
+            sample = summary.pop("alert_observation") if summary else None
             pipe.set(key(symbol, "analysis"), json.dumps(summary), ex=120)
             writes += 1
             quote = self.quotes.get(symbol)
-            if summary:
-                alerts.append((symbol, candidates, summary["as_of"], quote["timestamp"] if quote else None))
+            if sample:
+                alerts.append((symbol, sample, quote["timestamp"] if quote else None))
         if writes:
             await pipe.execute()
-        await asyncio.gather(*(queue_opportunities(
-            self.redis, symbol, candidates, datetime.fromtimestamp(as_of / 1000, UTC),
-            datetime.fromtimestamp(quote_at / 1000, UTC) if quote_at is not None else None, datetime.now(UTC),
-        ) for symbol, candidates, as_of, quote_at in alerts))
+        await asyncio.gather(*(self.queue_alert(symbol, sample, quote_at) for symbol, sample, quote_at in alerts))
+
+    async def queue_alert(self, symbol, sample, quote_at):
+        try:
+            when = datetime.fromtimestamp(quote_at / 1000, UTC) if quote_at is not None else None
+            await queue_observation(self.redis, symbol, sample, when, datetime.now(UTC))
+        except RedisError:
+            self.dirty.add((symbol, "analysis"))
+            logger.warning("USD-M opportunity observation will retry for %s", symbol, exc_info=True)
 
     async def receive(self, socket, symbols):
         while True:

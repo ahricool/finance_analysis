@@ -10,7 +10,7 @@ defineProps<{ symbol: string; contract?: boolean }>();
     :symbol="symbol"
     :contract="contract"
     label="短线机会提醒"
-    description="全站共享 · 仅在已有的 1 分钟 K 线满足短线机会条件时提醒。"
+    description="全站共享。形态确认后按提醒方向跟踪。反向、转震荡或触及保护位时提醒并结束。关闭会清除该标的跟踪。"
     :read="fetchOpportunityAlert"
     :save="saveOpportunityAlert"
   />
