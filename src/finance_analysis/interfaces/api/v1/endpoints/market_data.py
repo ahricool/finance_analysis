@@ -16,7 +16,10 @@ from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
 
+from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
+from finance_analysis.database.repositories import opportunity_alert as alert_preferences
 from finance_analysis.core.time import utc_isoformat, utc_now
 from finance_analysis.database.repositories.daily_forecast import DailyForecastRepository
 from finance_analysis.database.repositories.minute_forecast import MinuteForecastPreferences
@@ -37,7 +40,7 @@ from finance_analysis.interfaces.api.v1.schemas.market_data import (
     ForwardReturnsResponse,
     IntradayBarsResponse,
 )
-from finance_analysis.interfaces.api.deps import get_effective_uid, require_admin, require_current_user
+from finance_analysis.interfaces.api.deps import get_db, get_effective_uid, require_admin, require_current_user
 from finance_analysis.portfolio.valuation import portfolio_summary
 from finance_analysis.market_stream.config import (
     MarketStreamConfig,
@@ -85,7 +88,7 @@ async def _require_intraday_access(request: Request, code: str, market: str) -> 
     return uid
 
 
-def _forecast_symbol(symbol: str) -> tuple[str, str]:
+def _market_symbol(symbol: str) -> tuple[str, str]:
     try:
         code = canonical_symbol(symbol)
         market = infer_market(code).value
@@ -93,13 +96,29 @@ def _forecast_symbol(symbol: str) -> tuple[str, str]:
         if len(code) > 32:
             raise ValueError("symbol too long")
     except ValueError as exc:
-        raise HTTPException(422, "证券代码无效或市场不支持分钟预测") from exc
+        raise HTTPException(422, "证券代码无效或市场不受支持") from exc
     return code, market
+
+
+@router.get("/opportunity-alert/{symbol}", dependencies=[Depends(require_current_user)])
+def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> MinuteForecastPreferencePayload:
+    symbol, _ = _market_symbol(symbol)
+    return MinuteForecastPreferencePayload(enabled=db.get(OpportunityAlertPreference, symbol) is not None)
+
+
+@router.put("/opportunity-alert/{symbol}", dependencies=[Depends(require_admin)])
+def set_opportunity_alert(
+    symbol: str, payload: MinuteForecastPreferencePayload, db: Session = Depends(get_db),
+) -> MinuteForecastPreferencePayload:
+    symbol, _ = _market_symbol(symbol)
+    alert_preferences.set_enabled(db, symbol, payload.enabled)
+    db.commit()
+    return payload
 
 
 @router.get("/minute-forecast/{symbol}/preference", dependencies=[Depends(require_current_user)])
 async def get_minute_forecast_preference(symbol: str, response: Response) -> MinuteForecastPreferencePayload:
-    code, _ = _forecast_symbol(symbol)
+    code, _ = _market_symbol(symbol)
     response.headers["Cache-Control"] = "private, no-store"
     enabled = await asyncio.to_thread(lambda: MinuteForecastPreferences().enabled(code))
     return MinuteForecastPreferencePayload(enabled=enabled)
@@ -109,7 +128,7 @@ async def get_minute_forecast_preference(symbol: str, response: Response) -> Min
 async def set_minute_forecast_preference(
     symbol: str, payload: MinuteForecastPreferencePayload, response: Response,
 ) -> MinuteForecastPreferencePayload:
-    code, _ = _forecast_symbol(symbol)
+    code, _ = _market_symbol(symbol)
     response.headers["Cache-Control"] = "private, no-store"
     enabled = await asyncio.to_thread(lambda: MinuteForecastPreferences().set_enabled(code, payload.enabled))
     return MinuteForecastPreferencePayload(enabled=enabled)
@@ -119,7 +138,7 @@ async def set_minute_forecast_preference(
 async def minute_forecast(symbol: str, request: Request, response: Response) -> MinuteForecastResponse:
     """Serve only an already-published forecast within the chart's data scope."""
     response.headers["Cache-Control"] = "private, no-store"
-    code, market = _forecast_symbol(symbol)
+    code, market = _market_symbol(symbol)
     await _require_intraday_access(request, code, market)
     if not forecast_url() or not await asyncio.to_thread(lambda: MinuteForecastPreferences().enabled(code)):
         return MinuteForecastResponse(enabled=False)

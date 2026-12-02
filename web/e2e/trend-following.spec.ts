@@ -167,6 +167,8 @@ for (const width of [1280, 1440, 1920]) {
       await page.screenshot({ path: testInfo.outputPath('trend-dialog.png') });
       await canvas.hover({ position: { x: 90, y: 80 } });
       await expect(dialog.getByTestId('trend-rank-history')).toContainText('Alpha Rank');
+      // Park the pointer outside the scrolling scores so their hover popovers stay closed.
+      await dialog.getByRole('heading', { name: '平安银行' }).hover();
       await dialog.getByTestId('trend-path-detail').scrollIntoViewIfNeeded();
       await expect(dialog.getByTestId('trend-alpha-contributions')).toContainText('32.0 分');
       await page.screenshot({ path: testInfo.outputPath('trend-alpha-v3.png') });

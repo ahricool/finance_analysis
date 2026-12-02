@@ -35,6 +35,28 @@ def test_confirmed_rolling_shape_visible_outside_regular_hours(session, offset):
     asyncio.run(check())
 
 
+def test_enabled_symbols_with_quotes_but_no_closed_minutes_produce_no_alert(monkeypatch):
+    from finance_analysis.contracts.analysis import summarize
+    from finance_analysis.market_stream.service import MarketStreamService
+
+    service = Mock()
+    monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", set)
+
+    async def check():
+        redis = FakeRedis()
+        symbol = "SPY.US"
+        owner = SimpleNamespace(bars_1m={}, pending_trends={}, quotes={symbol: quote(START)},
+                                repository=RealtimeStateRepository(redis))
+        await MarketStreamService._update_trend_state(owner, symbol, "US", as_of=START)
+        now_ms = int(START.timestamp() * 1000)
+        assert summarize("BTCUSDT", [{"closed": False}], now_ms, include_alerts=True) is None
+        await opportunity_alert.dispatch_minute(redis, START + timedelta(minutes=1))
+        service.send.assert_not_called()
+
+    asyncio.run(check())
+
+
 def test_rolling_policy_and_alert_retry_dedup(monkeypatch):
     monkeypatch.setenv("INTRADAY_OPENING_MIN_EFFICIENCY", "invalid-retired-setting")
     policy.cache_clear()
@@ -42,6 +64,7 @@ def test_rolling_policy_and_alert_retry_dedup(monkeypatch):
     assert all((cfg.pivot_enabled, cfg.midday_wave_enabled, cfg.box_enabled, cfg.continuation_enabled, cfg.recovery_enabled))
     assert not cfg.opening_enabled
     service = Mock()
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", set)
     service.send.side_effect = [SimpleNamespace(notification_id=None), SimpleNamespace(notification_id=1)]
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
 
@@ -92,6 +115,7 @@ def test_pivot_alerts_replay_closed_bars_on_both_feeds(side, tail, expected):
 
 
 def test_extended_notification_claim_is_independent_and_shared_by_concurrent_senders(monkeypatch):
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", set)
     service = Mock()
     service.send.return_value = SimpleNamespace(notification_id=1)
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
@@ -190,6 +214,7 @@ def test_global_minute_ranking_uses_latest_symbol_result_and_three_shared_slots(
     service = Mock()
     service.send.return_value = SimpleNamespace(notification_id=1)
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", lambda symbols: set(symbols) - {"OFF"})
     dispatch = START + timedelta(minutes=1)
     monkeypatch.setattr(opportunity_alert, "utc_now", lambda: dispatch)
 
@@ -208,6 +233,7 @@ def test_global_minute_ranking_uses_latest_symbol_result_and_three_shared_slots(
         await queue("600000.SH", 89)
         await queue("BTCUSDT", 95)
         await queue("SPY.US", 60, breakout=True)  # Also received from the options observation pool.
+        await queue("OFF", 100)
         await queue("LOW", 88)
         await queue("REVISED", 100)
         await queue("REVISED", 100, withdrawn=True)
@@ -254,6 +280,8 @@ def test_stock_stream_table_matches_contract_and_options_for_identical_closed_ba
 
 def test_minute_retry_keeps_frozen_winners_and_sends_in_score_order(monkeypatch):
     service = Mock()
+    disabled = set()
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", lambda symbols: set(symbols) - disabled)
     service.send.side_effect = [SimpleNamespace(notification_id=i) for i in (1, None, 2, 3)]
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
     now = START + timedelta(minutes=1)
@@ -268,8 +296,9 @@ def test_minute_retry_keeps_frozen_winners_and_sends_in_score_order(monkeypatch)
             await opportunity_alert.queue_opportunities(redis, str(i), [branch], START, START, START)
         await opportunity_alert.dispatch_minute(redis, now)
         assert [call.kwargs["title"].split()[0] for call in service.push_existing.call_args_list] == ["0"]
+        disabled.add("2")  # Turn off a frozen winner before the retry.
         redis.advance(6)
         await opportunity_alert.dispatch_minute(redis, now)
-        assert [call.kwargs["title"].split()[0] for call in service.push_existing.call_args_list] == ["0", "1", "2"]
+        assert [call.kwargs["title"].split()[0] for call in service.push_existing.call_args_list] == ["0", "1"]
 
     asyncio.run(check())

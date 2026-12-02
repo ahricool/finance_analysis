@@ -16,7 +16,7 @@ vi.mock('@/api/stocks', () => ({ stocksApi: { quote: vi.fn(), classification: vi
 beforeEach(() => { vi.mocked(stocksApi.quote).mockReset().mockResolvedValue({ code: 'AAPL.US', symbol: 'AAPL.US', marketType: 'US', available: false }); });
 const stock = { code: 'AAPL.US', name: 'Apple', marketType: 'US' as const };
 const slots = { template: '<div><slot /></div>' };
-const stubs = { MinuteForecastSwitch: true, Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' }, DialogContent: slots, DialogHeader: slots, DialogTitle: slots, DialogDescription: slots, DailyKLineCard: true, OptionsPanel: { name: 'OptionsPanel', props: ['symbol', 'initialView', 'initialDate'], template: '<div />' } };
+const stubs = { MinuteForecastSwitch: true, OpportunityAlertSwitch: true, Dialog: { props: ['open'], template: '<div v-if="open"><slot /></div>' }, DialogContent: slots, DialogHeader: slots, DialogTitle: slots, DialogDescription: slots, DailyKLineCard: true, OptionsPanel: { name: 'OptionsPanel', props: ['symbol', 'initialView', 'initialDate'], template: '<div />' } };
 function render(initialTab: StockDetailTab = 'overview') {
   return mount(StockDetailDialog, { props: { stock, kind: 'research', initialTab, context: { tradeDate: '2026-10-09', view: 'official' } }, global: { stubs } });
 }
@@ -50,6 +50,9 @@ describe('unified StockDetailDialog', () => {
     const wrapper = render();
     const forecastSwitch = wrapper.getComponent({ name: 'MinuteForecastSwitch' });
     expect(forecastSwitch.props('symbol')).toBe(stock.code);
+    const alertSwitch = wrapper.getComponent({ name: 'OpportunityAlertSwitch' });
+    expect(alertSwitch.props('symbol')).toBe(stock.code);
+    expect(forecastSwitch.element.nextElementSibling).toBe(alertSwitch.element);
     expect(forecastSwitch.element.compareDocumentPosition(wrapper.get('[role="tablist"]').element)
       & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(wrapper.text()).toContain('Apple');

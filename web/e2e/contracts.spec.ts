@@ -54,6 +54,7 @@ test('USD-M market lists contract prices, switches native candles and manages sy
     if (url.pathname === '/api/v1/market-data/daily-bars/NVDA.US') return route.fulfill({ json: { symbol: 'NVDA.US', market: 'US', items: [] } });
     if (url.pathname.endsWith('/favorites')) return route.fulfill({ json: [] });
     if (url.pathname.endsWith('/favorite')) return route.fulfill({ json: ['BTCUSDT'] });
+    if (url.pathname.endsWith('/opportunity-alert')) return route.fulfill({ json: { enabled: method === 'PUT' && route.request().postDataJSON().enabled } });
     if (url.pathname.endsWith('/forecast/preference')) return route.fulfill({ json: { enabled: method === 'PUT' } });
     if (url.pathname === '/api/v1/crypto/contracts/search') return route.fulfill({ json: [{ symbol: 'ETHUSDT', category: 'COIN', underlying_symbol: 'ETH.CRYPTO' }] });
     if (url.pathname.endsWith('/depth')) return route.fulfill({ json: { timestamp: now, bids: 200, asks: 330, bids_levels: 2, asks_levels: 3 } });
@@ -87,6 +88,11 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(favorite).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'BTCUSDT 标的详情' }).click();
   const forecast = page.getByRole('switch', { name: '1min K 预测' });
+  const alert = page.getByRole('switch', { name: '短线机会提醒' });
+  await expect(alert).toHaveAttribute('aria-checked', 'false');
+  await alert.click();
+  await expect(alert).toHaveAttribute('aria-checked', 'true');
+  await expect(forecast).toHaveAttribute('aria-checked', 'false');
   await forecast.click();
   await expect(forecast).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('button', { name: /锚定标的 BTC/ }).click();
