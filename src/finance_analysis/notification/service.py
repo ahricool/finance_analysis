@@ -1,14 +1,4 @@
 # -*- coding: utf-8 -*-
-"""
-===================================
-Finance Analysis - 通知层
-===================================
-
-职责：
-支持消息持久化、Markdown 和多渠道推送：
-   - Telegram Bot
-   - ntfy
-"""
 from __future__ import annotations
 
 import logging
@@ -19,6 +9,7 @@ from enum import Enum
 from finance_analysis.notification.config import get_notification_config  # pragma: allowlist secret
 from finance_analysis.reporting.config import get_report_config  # pragma: allowlist secret
 from finance_analysis.notification.routing import (  # pragma: allowlist secret
+    TelegramTopic,
     get_notification_route_config,
     split_notification_route_channels,
 )
@@ -28,11 +19,7 @@ from finance_analysis.notification.noise_control import (  # pragma: allowlist s
     record_notification_noise,
     release_notification_noise,
 )
-from finance_analysis.notification.senders import (  # pragma: allowlist secret
-    NtfySender,
-    TelegramSender,
-    resolve_ntfy_endpoint,
-)
+from finance_analysis.notification.senders import TelegramSender
 from finance_analysis.llm.timing import append_timings, without_timings
 
 logger = logging.getLogger(__name__)
@@ -51,7 +38,6 @@ class NotificationResult:
 class NotificationChannel(Enum):
     """通知渠道类型"""
     TELEGRAM = "telegram"  # Telegram
-    NTFY = "ntfy"          # ntfy
 
 
 class ChannelDetector:
@@ -66,29 +52,13 @@ class ChannelDetector:
         """获取渠道中文名称"""
         names = {
             NotificationChannel.TELEGRAM: "Telegram",
-            NotificationChannel.NTFY: "ntfy",
         }
         return names.get(channel, "未知渠道")
 
 
-class NotificationService(
-    NtfySender,
-    TelegramSender,
-):
-    """
-    通知服务
-    
-    职责：
-    1. 向所有已配置的渠道推送消息（多渠道并发）
-    2. 在外部推送之前独立持久化消息
-    
-    支持的渠道：
-    - Telegram Bot
-    - ntfy
-    
-    注意：所有已配置的渠道都会收到推送
-    """
-    
+class NotificationService(TelegramSender):
+    """Persist messages and deliver to the selected Telegram forum topic."""
+
     def __init__(self, *, config=None):
         """
         初始化通知服务
@@ -108,8 +78,7 @@ class NotificationService(
             report_config, 'markdown_to_image_max_chars', 15000
         )
 
-        NtfySender.__init__(self, config)
-        TelegramSender.__init__(self, config)
+        super().__init__(config)
 
         self._available_channels = self._detect_all_channels()
 
@@ -136,10 +105,6 @@ class NotificationService(
             and getattr(config, "telegram_chat_id", None)
         ):
             channels.append(NotificationChannel.TELEGRAM)
-
-        ntfy_server_url, ntfy_topic = resolve_ntfy_endpoint(getattr(config, "ntfy_url", None))
-        if ntfy_server_url and ntfy_topic:
-            channels.append(NotificationChannel.NTFY)
 
         return channels
 
@@ -272,6 +237,7 @@ class NotificationService(
         *,
         uid: Optional[int] = None,
         title: Optional[str] = None,
+        topic: TelegramTopic = TelegramTopic.OTHER,
         push: bool = True,
         push_content: Optional[str] = None,
     ) -> NotificationResult:
@@ -291,6 +257,7 @@ class NotificationService(
                 self._push_message(
                     result,
                     content if push_content is None else push_content,
+                    topic=topic,
                     route_type=route_type,
                     severity=severity,
                     dedup_key=dedup_key,
@@ -305,6 +272,7 @@ class NotificationService(
         content: str,
         *,
         notification_id: int,
+        topic: TelegramTopic = TelegramTopic.OTHER,
         route_type: Optional[str] = None,
         severity: Optional[str] = None,
         dedup_key: Optional[str] = None,
@@ -312,18 +280,17 @@ class NotificationService(
         title: Optional[str] = None,
         push_content: Optional[str] = None,
     ) -> NotificationResult:
-        """Push a persisted message, with an optional title for ntfy."""
         self.last_notification_id = notification_id
         result = NotificationResult(notification_id=notification_id)
         try:
             self._push_message(
                 result,
                 content if push_content is None else push_content,
+                topic=topic,
                 route_type=route_type,
                 severity=severity,
                 dedup_key=dedup_key,
                 cooldown_key=cooldown_key,
-                title=title,
             )
         except Exception:
             logger.exception("External notification delivery failed")
@@ -334,15 +301,17 @@ class NotificationService(
         result: NotificationResult,
         content: str,
         *,
+        topic: TelegramTopic,
         route_type: Optional[str],
         severity: Optional[str],
         dedup_key: Optional[str],
         cooldown_key: Optional[str],
-        title: Optional[str] = None,
     ) -> None:
         if not self._available_channels:
             logger.info("未配置外部通知渠道，跳过推送")
             return
+        if topic == TelegramTopic.OTHER:
+            logger.warning("通知来源未指定 Telegram 话题，使用其他话题 24")
         target_channels = self.get_channels_for_route(route_type)
         if not target_channels:
             logger.info("通知路由 %s 未命中外部渠道，跳过推送", route_type)
@@ -360,7 +329,7 @@ class NotificationService(
         try:
             image_bytes = None
             if any(
-                ch.value in self._markdown_to_image_channels and ch != NotificationChannel.NTFY
+                ch.value in self._markdown_to_image_channels
                 for ch in target_channels
             ):
                 try:
@@ -370,38 +339,15 @@ class NotificationService(
                 except Exception:
                     logger.exception("Markdown image conversion failed; falling back to text")
             from finance_analysis.notification.chunking import split_message
-            from finance_analysis.notification.senders.ntfy import split_ntfy_message
-            from datetime import datetime
-
-            # Apply ntfy's complete wire limits once before dispatching either channel.
-            ntfy_title = title or f"📈 Finance Analysis 报告 - {datetime.now():%Y-%m-%d}"
-            _, topic = self._resolve_ntfy_endpoint()
-            if NotificationChannel.NTFY in target_channels and topic:
-                try:
-                    parts = split_ntfy_message(topic, ntfy_title, content)
-                except ValueError:
-                    # Invalid ntfy metadata must not block Telegram delivery.
-                    parts = split_message(content)
+            result.push_attempted = True
+            if self._should_use_image_for_channel(NotificationChannel.TELEGRAM, image_bytes):
+                result.push_sent = self._send_telegram_photo(image_bytes, topic=topic)
             else:
-                parts = split_message(content)
-            for channel in target_channels:
-                try:
-                    use_image = self._should_use_image_for_channel(channel, image_bytes)
-                    result.push_attempted = True
-                    if channel == NotificationChannel.TELEGRAM:
-                        if use_image:
-                            push_sent = self._send_telegram_photo(image_bytes)
-                        else:
-                            push_sent = all(self.send_to_telegram(part) for part in parts)
-                    else:
-                        push_sent = all(self.send_to_ntfy(part, title=ntfy_title) for part in parts)
-                    result.channel_results[channel.value] = bool(push_sent)
-                    result.push_sent = bool(push_sent) or result.push_sent
-                    if not push_sent:
-                        logger.warning("%s 外部推送失败", channel.value)
-                except Exception:
-                    result.channel_results[channel.value] = False
-                    logger.exception("%s 外部推送失败", channel.value)
+                result.push_sent = all(self.send_to_telegram(part, topic=topic) for part in split_message(content))
+            result.channel_results["telegram"] = result.push_sent
+        except Exception:
+            result.channel_results["telegram"] = False
+            logger.exception("Telegram 外部推送失败")
         finally:
             if result.push_sent:
                 self.record_noise_control(noise_decision)

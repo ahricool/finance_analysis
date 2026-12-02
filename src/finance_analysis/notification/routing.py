@@ -8,11 +8,19 @@ notification service.
 
 from __future__ import annotations
 
+from enum import IntEnum
 from typing import Dict, Iterable, List, Optional, Tuple
+
+class TelegramTopic(IntEnum):
+    OPERATIONS = 10
+    RESEARCH = 15
+    OPPORTUNITIES = 18
+    FILLS = 21
+    OTHER = 24
+
 
 ROUTABLE_NOTIFICATION_CHANNELS: Tuple[str, ...] = (
     "telegram",
-    "ntfy",
 )
 ROUTABLE_NOTIFICATION_CHANNEL_SET = frozenset(ROUTABLE_NOTIFICATION_CHANNELS)
 

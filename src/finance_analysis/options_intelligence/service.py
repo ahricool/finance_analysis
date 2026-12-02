@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from billiard.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.time import utc_now, coerce_aware_utc
 from finance_analysis.market_review import trading_calendar as calendar
 from finance_analysis.integrations.market_data.service import MarketDataService
@@ -230,6 +231,7 @@ class OptionsIntelligenceService:
                 notifier.send(
                     "\n".join(lines),
                     title=f"期权盘后日报（{trade_date.isoformat()}）",
+                    topic=TelegramTopic.RESEARCH,
                     route_type="report",
                     severity="info",
                     dedup_key=key,

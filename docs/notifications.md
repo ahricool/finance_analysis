@@ -1,6 +1,6 @@
 # 消息中心与通知
 
-`notification` 是系统消息的唯一持久化事实源。业务产生消息后，`NotificationService.send()` 先写入 PostgreSQL，再调用原有 Noise Control，并向 Telegram / ntfy best-effort 推送。没有渠道、路由未命中、降噪抑制或外部推送失败，都不会删除已保存的消息。入库失败记录异常，不阻断核心分析或任务。
+`notification` 是系统消息的唯一持久化事实源。业务产生消息后，`NotificationService.send()` 先写入 PostgreSQL，再调用原有 Noise Control，并向 Telegram best-effort 推送。没有渠道、路由未命中、降噪抑制或外部推送失败，都不会删除已保存的消息。入库失败记录异常，不阻断核心分析或任务。
 
 ## 入库与外部推送结果
 
@@ -10,7 +10,6 @@
 
 `content` 始终保存完整正文；可选 `push_content` 供渠道推送及原有 Noise Control 内容哈希使用，未传则使用 `content`。显式 dedup/cooldown key 语义不变。A股收盘前保存完整报告，外推简版摘要。
 
-ntfy 使用紧凑 UTF-8 JSON 发布，按实际消息字节及序列化 JSON 总字节分段（默认 4096 / 8192 字节）。分段编号计入预算，全部段发送成功才返回成功；失败仅沿用当前段的瞬态重试，不重发已成功段。
 
 ## 数据与用户范围
 
@@ -26,7 +25,7 @@ ntfy 使用紧凑 UTF-8 JSON 发布，按实际消息字节及序列化 JSON 总
 
 索引：created_at、(uid, created_at)、(route_type, created_at)、(severity, created_at)。不保存任何渠道、投递状态、失败原因或重试信息，不创建 Delivery 表。
 
-API 从认证会话取得 uid；列表和详情均只允许 `uid = 当前用户 OR uid IS NULL`。管理员也遵循此范围。客户端不能指定其他用户范围；无权限详情返回 404。已有 Profile Telegram / ntfy 配置保持兼容。
+API 从认证会话取得 uid；列表和详情均只允许 `uid = 当前用户 OR uid IS NULL`。管理员也遵循此范围。客户端不能指定其他用户范围；无权限详情返回 404。
 
 ## API 与页面
 
@@ -53,12 +52,16 @@ Alembic `0049_notification_center` 接在 `0048_trend_duration_days` 后：创�
 通用 `notification/noise_control.py` 保持原实现；dedup、cooldown、quiet hours、severity 和 in-flight reservation 没有迁移到 Redis/PostgreSQL，也没有重设计。
 
 
-### 文本推送统一分段
+### Telegram 话题
 
-外部发送前复用 ntfy 的 UTF-8 字节分段算法：每段最多4096字节（含 `[i/N]` 序号），
-优先换行切分，超长单行继续拆分，原文不丢失。启用 ntfy 时同时计入 topic/title 与 JSON 转义后的8192字节限制。
-Telegram 与 ntfy 接收同一组文本分段，Telegram Markdown失败时以同段原文回退纯文本。
-某渠道分段失败后停止该渠道后续发送，渠道结果为失败，另一渠道仍独立发送；不自动重发已成功的前段。
-站内消息仍保存完整正文，降噪与去重按整条消息处理，图片推送路径保持原有行为。
+群组 `-1005667306135` 由部署设置 `TELEGRAM_CHAT_ID` 和 `TELEGRAM_BOT_TOKEN`。业务发送时指定话题，文本分段、纯文本降级和图片沿用原话题。
 
-持仓复盘每天每用户每市场保存一份合并Markdown，同事务创建本人消息，随后向本人配置地址推送；普通用户不得回退全局地址。见 `holdings-review.md`。
+| 话题 | ID | 来源 |
+| --- | --- | --- |
+| 运维 | 10 | 任务异常 |
+| 市场研究 | 15 | 信号中心、期权日报、财经日历改期、盘中确认、所有用户持仓复盘 |
+| 短线机会 | 18 | 股票、ETF 与合约分钟形态 |
+| 策略成交 | 21 | 日内模拟、股票策略模拟、合约策略模拟、Paper 和 Live 成交 |
+| 其他 | 24 | 尚未归类的来源 |
+
+持仓复盘与 Paper / Live 成交包含账户信息，群成员可阅读。站内仍按 uid 隔离。迁移 0111 删除用户资料中的历史通知地址与凭据。消息表保存业务正文，历史记录继续可读。

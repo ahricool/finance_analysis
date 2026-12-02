@@ -141,7 +141,7 @@ test.describe('web smoke', () => {
     await mockAuthenticatedSession(page);
     await page.route('**/api/v1/auth/profile', route => route.fulfill({ json: {
       uid: 1, username: 'Mobile Tester', email: 'mobile@example.test', role: 'user', avatarUrl: null,
-      extra: { gender: 'unknown', notification: { ntfy: [], telegram: [] } },
+      extra: { gender: 'unknown' },
     } }));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/profile/info');

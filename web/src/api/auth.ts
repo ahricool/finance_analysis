@@ -16,15 +16,9 @@ export type AuthStatusResponse = {
 
 export type UserGender = 'male' | 'female' | 'unknown';
 
-export type NotificationSettings = {
-  ntfy: Array<{ url: string }>;
-  telegram: Array<{ bot_token: string; chat_id: string }>;
-};
-
 export type UserProfileResponse = NonNullable<AuthStatusResponse['user']> & {
   extra: {
     gender: UserGender;
-    notification: NotificationSettings;
   };
 };
 
@@ -82,7 +76,6 @@ export const authApi = {
   async updateProfile(payload: {
     username?: string;
     gender?: UserGender;
-    notification?: NotificationSettings;
   }): Promise<UserProfileResponse> {
     const { data } = await apiClient.patch<UserProfileResponse>('/api/v1/auth/profile', payload);
     return data;

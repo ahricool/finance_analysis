@@ -4,6 +4,7 @@ import logging
 from datetime import date, datetime, timedelta
 from time import monotonic
 from zoneinfo import ZoneInfo
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.time import utc_now
 from . import config as c
 from .returns import positive, with_returns
@@ -230,6 +231,7 @@ class ConfirmationService:
                 content,
                 notification_id=notification_id,
                 title=title,
+                topic=TelegramTopic.RESEARCH,
                 route_type=ALERT_ROUTE,
                 severity=ALERT_SEVERITY,
                 dedup_key=key,

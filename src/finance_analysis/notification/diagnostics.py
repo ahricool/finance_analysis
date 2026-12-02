@@ -19,7 +19,6 @@ from finance_analysis.notification.routing import (
     ROUTABLE_NOTIFICATION_CHANNELS,
     split_notification_route_channels,
 )
-from finance_analysis.notification.senders.ntfy import resolve_ntfy_endpoint
 
 KeyTier = Literal["minimal", "advanced"]
 IssueSeverity = Literal["error", "warning", "info"]
@@ -79,15 +78,7 @@ CHANNEL_SPECS: Tuple[NotificationChannelSpec, ...] = (
         display_name=ChannelDetector.get_channel_name(NotificationChannel.TELEGRAM),
         kind="configured",
         minimal_keys=("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"),
-        advanced_keys=("TELEGRAM_MESSAGE_THREAD_ID",),
-    ),
-    NotificationChannelSpec(
-        channel=NotificationChannel.NTFY.value,
-        display_name=ChannelDetector.get_channel_name(NotificationChannel.NTFY),
-        kind="configured",
-        minimal_keys=("NTFY_URL",),
-        advanced_keys=("NTFY_TOKEN", "WEBHOOK_VERIFY_SSL"),
-        note="NTFY_URL must include the topic path, e.g. https://ntfy.sh/my-topic.",
+        advanced_keys=(),
     ),
 )
 
@@ -120,20 +111,11 @@ KEY_SPECS: Tuple[NotificationKeySpec, ...] = tuple(
     for key in P4_NOISE_ENV_KEYS
 )
 
-P0_ACTIONS_ENV_KEYS: Tuple[str, ...] = (
-    "WEBHOOK_VERIFY_SSL",
-)
-
 P3_ROUTE_ENV_KEYS: Tuple[str, ...] = tuple(
     route["env_key"] for route in NOTIFICATION_ROUTE_CONFIGS.values()
 )
 
 P4_NOISE_ACTIONS_ENV_KEYS: Tuple[str, ...] = P4_NOISE_ENV_KEYS
-
-P6_CHANNEL_ACTIONS_ENV_KEYS: Tuple[str, ...] = (
-    "NTFY_URL",
-    "NTFY_TOKEN",
-)
 
 
 def _value(config: object, attr: str):
@@ -203,7 +185,7 @@ def run_notification_diagnostics(config: object) -> NotificationDiagnosticResult
         _issue(
             "info",
             "phase_scope",
-            "通知诊断会检查渠道基线、只读诊断、Web 测试、P3 路由配置、P4 降噪配置和 P6 ntfy 渠道。",
+            "通知诊断会检查渠道基线、只读诊断、Web 测试、P3 路由配置和降噪配置。",
         ),
     ]
 
@@ -216,18 +198,6 @@ def run_notification_diagnostics(config: object) -> NotificationDiagnosticResult
             )
         )
 
-    if _has(config, "ntfy_url"):
-        ntfy_server_url, ntfy_topic = resolve_ntfy_endpoint(getattr(config, "ntfy_url", None))
-        if not ntfy_server_url or not ntfy_topic:
-            errors.append(
-                _issue(
-                    "error",
-                    "invalid_ntfy_url",
-                    "NTFY_URL 必须包含 topic path，例如 https://ntfy.sh/my-topic。",
-                    key="NTFY_URL",
-                )
-            )
-
     _require_pair(
         config,
         left_attr="telegram_bot_token",
@@ -237,15 +207,6 @@ def run_notification_diagnostics(config: object) -> NotificationDiagnosticResult
         channel_name="Telegram",
         errors=errors,
     )
-    if _has(config, "ntfy_token") and not _has(config, "ntfy_url"):
-        warnings.append(
-            _issue(
-                "warning",
-                "advanced_without_minimal",
-                "已配置 NTFY_TOKEN，但缺少 NTFY_URL，ntfy 渠道不会启用。",
-                key="NTFY_URL",
-            )
-        )
     configured_set = set(configured)
     for route_type, route_config in NOTIFICATION_ROUTE_CONFIGS.items():
         route_channels = getattr(config, route_config["config_attr"], []) or []

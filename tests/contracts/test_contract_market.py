@@ -110,6 +110,7 @@ def test_old_tables_removed_and_default_seed_runs_once_on_fresh_and_existing_db(
         config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
         with engine.begin() as connection:
             if existing:
+                connection.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, extra JSON)"))
                 connection.execute(text("CREATE TABLE crypto_strategy_state (symbol TEXT)"))
                 connection.execute(text("CREATE TABLE crypto_strategy_snapshot (symbol TEXT)"))
                 connection.execute(text("CREATE TABLE task (task_type TEXT, scheduler_job_id TEXT)"))

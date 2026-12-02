@@ -47,13 +47,12 @@ def repo():
 @pytest.fixture
 def service(repo, monkeypatch):
     reset_notification_noise_state()
-    config = NotificationConfig(telegram_bot_token="test", telegram_chat_id="1", ntfy_url="https://ntfy.sh/test")
+    config = NotificationConfig(telegram_bot_token="test", telegram_chat_id="1")
     monkeypatch.setattr("finance_analysis.notification.service.get_notification_config", lambda: config)
     monkeypatch.setattr("finance_analysis.database.repositories.notification.NotificationRepository", lambda: repo)
     svc = NotificationService()
     svc._markdown_to_image_channels = set()
     svc.send_to_telegram = Mock(return_value=True)
-    svc.send_to_ntfy = Mock(return_value=True)
     yield svc
     reset_notification_noise_state()
 
@@ -64,7 +63,6 @@ def test_one_business_message_one_row_before_delivery(repo, service, mode):
         service._available_channels = []
     elif mode == "failure":
         service.send_to_telegram.side_effect = RuntimeError("offline")
-        service.send_to_ntfy.return_value = False
     elif mode == "suppressed":
         service._config.notification_min_severity = "critical"
 
@@ -75,7 +73,6 @@ def test_one_business_message_one_row_before_delivery(repo, service, mode):
 
     if mode == "success":
         service.send_to_telegram.side_effect = delivered
-        service.send_to_ntfy.side_effect = delivered
     result = service.send(
         "# Report\n\nFull content", push_content="Short push", uid=1, route_type="report", push=mode != "push_disabled"
     )
@@ -96,7 +93,6 @@ def test_one_business_message_one_row_before_delivery(repo, service, mode):
     }
     if mode in {"no_channel", "suppressed", "push_disabled"}:
         service.send_to_telegram.assert_not_called()
-        service.send_to_ntfy.assert_not_called()
 
 
 def test_persistence_failure_does_not_stop_delivery(repo, service, monkeypatch):
@@ -105,7 +101,6 @@ def test_persistence_failure_does_not_stop_delivery(repo, service, monkeypatch):
     assert result.notification_id is None
     assert result.push_attempted and result.push_sent
     service.send_to_telegram.assert_called_once()
-    service.send_to_ntfy.assert_called_once()
 
 
 def test_dedup_suppresses_push_only(repo, service):
@@ -150,87 +145,55 @@ def test_api_scope_filter_pagination_and_detail(repo):
         repo.list_messages(uid=None)
 
 
-def test_channel_failure_remains_visible_when_other_delivery_succeeds(repo, service):
-    service.send_to_ntfy.return_value = False
-    result = service.send("report", uid=1)
-    assert result.push_sent and result.push_attempted
-    assert result.channel_results == {"telegram": True, "ntfy": False}
-    assert repo.list_messages(uid=1)["total"] == 1
-
-
-def test_channel_exception_is_recorded_without_stopping_other_delivery(repo, service):
-    service.send_to_telegram.side_effect = RuntimeError("offline")
-    result = service.send("report", uid=1)
-    assert result.push_sent
-    assert result.channel_results == {"telegram": False, "ntfy": True}
-
-
 @pytest.mark.parametrize("content", ["中文🙂" * 3000, "x" * 14000, ('line\n' * 3000)])
-def test_shared_chunks_preserve_report_and_match_both_channels(service, repo, content):
+def test_chunks_preserve_report(service, repo, content):
     result = service.send(content, uid=1)
     telegram = [call.args[0] for call in service.send_to_telegram.call_args_list]
-    ntfy = [call.args[0] for call in service.send_to_ntfy.call_args_list]
-    assert telegram == ntfy and len(telegram) > 1
+    assert len(telegram) > 1
     assert all(len(part.encode("utf-8")) <= 4096 for part in telegram)
     assert "".join(part.split("\n", 1)[1] for part in telegram) == content
-    assert result.channel_results == {"telegram": True, "ntfy": True}
+    assert result.channel_results == {"telegram": True}
     assert repo.get_message(result.notification_id, uid=1).content == content
 
 
-def test_shared_chunk_failure_stops_channel_but_delivers_other_channel(service):
+def test_chunk_failure_stops_delivery(service):
     service.send_to_telegram.side_effect = [True, False]
     result = service.send("汉" * 5000, uid=1)
-    assert result.channel_results == {"telegram": False, "ntfy": True}
+    assert result.channel_results == {"telegram": False}
     assert service.send_to_telegram.call_count == 2
-    assert service.send_to_ntfy.call_count > 2
 
 
-def test_long_report_markdown_fallback_and_ntfy_receive_same_bounded_parts(service, monkeypatch):
-    import json
-    from finance_analysis.notification.senders.telegram import TelegramSender
-    from finance_analysis.notification.senders.ntfy import NtfySender
-
-    service.send_to_telegram = TelegramSender.send_to_telegram.__get__(service)
-    service.send_to_ntfy = NtfySender.send_to_ntfy.__get__(service)
-    plain, ntfy = [], []
-
-    def post(url, **kwargs):
-        if "json" in kwargs:
-            payload = kwargs["json"]
-            if "parse_mode" in payload:
-                return Mock(status_code=400, text="Bad Request: can't parse entities")
-            plain.append(payload["text"])
-            assert len(payload["text"].encode("utf-8")) <= 4096
-            return Mock(status_code=200, json=lambda: {"ok": True})
-        assert len(kwargs["data"]) <= 8192
-        ntfy.append(json.loads(kwargs["data"])["message"])
-        return Mock(status_code=200)
-
-    monkeypatch.setattr("requests.post", post)
-    content = "**超长段落🙂" * 2500
-    result = service.send(content, uid=1)
-    assert result.channel_results == {"telegram": True, "ntfy": True}
-    assert plain == ntfy and len(plain) > 1
-    assert "".join(part.split("\n", 1)[1] for part in plain) == content
-
-
-def test_invalid_ntfy_metadata_does_not_block_telegram(service):
-    from finance_analysis.notification.senders.ntfy import NtfySender
-
-    service._ntfy_url = "https://ntfy.example/" + "x" * 9000
-    service.send_to_ntfy = NtfySender.send_to_ntfy.__get__(service)
-    result = service.send("汉" * 2000, uid=1)
-    assert result.channel_results == {"telegram": True, "ntfy": False}
-    assert service.send_to_telegram.call_count > 1
-
-
-def test_push_existing_uses_alert_title_for_ntfy(repo, service):
+def test_push_existing_uses_push_body_without_extra_row(repo, service):
     title = "美股盘中确认 · 09:45"
     notification_id = repo.create(uid=None, title=title, content="完整消息", route_type="alert", severity="warning")
     result = service.push_existing(
         "完整消息", notification_id=notification_id, title=title, route_type="alert", push_content="推送摘要"
     )
     assert result.push_sent
-    service.send_to_ntfy.assert_called_once_with("推送摘要", title=title)
-    service.send_to_telegram.assert_called_once_with("推送摘要")
+    service.send_to_telegram.assert_called_once_with("推送摘要", topic=24)
     assert repo.list_messages(uid=1)["total"] == 1
+
+
+@pytest.mark.parametrize("topic", [10, 15, 18, 21, 24])
+def test_telegram_topic_survives_chunking_markdown_fallback_and_photo(service, monkeypatch, topic):
+    from finance_analysis.notification.senders.telegram import TelegramSender
+    from finance_analysis.notification.routing import TelegramTopic
+
+    service.send_to_telegram = TelegramSender.send_to_telegram.__get__(service)
+    sent = []
+    def post(url, **kwargs):
+        payload = kwargs.get("json", kwargs.get("data"))
+        assert payload["message_thread_id"] == topic and payload["chat_id"] == "1"
+        sent.append(url.rsplit("/", 1)[-1])
+        if "parse_mode" in payload:
+            return Mock(status_code=400, text="can't parse entities")
+        return Mock(status_code=200, json=lambda: {"ok": True})
+
+    monkeypatch.setattr("requests.post", post)
+    selected = TelegramTopic(topic)
+    assert service.send("汉" * 2000, topic=selected).push_sent
+    assert sent == ["sendMessage"] * 4
+    service._markdown_to_image_channels = {"telegram"}
+    monkeypatch.setattr("finance_analysis.reporting.md2img.markdown_to_image", lambda *a, **kw: b"image")
+    assert service.push_existing("image", notification_id=1, topic=selected).push_sent
+    assert sent[-1] == "sendPhoto"

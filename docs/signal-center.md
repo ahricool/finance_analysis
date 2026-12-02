@@ -88,7 +88,7 @@ CN上海20:40–21:50每10分钟检查；US纽约23:40至次日00:30每10分钟�
 completed/skipped不覆盖。未完成的旧版本任务复用`legacy.py`及原冻结分桶/Prompt，不套用新规则。
 
 成功BUY和NO_TRADE均在完成事务内写一条全局`notification`，保存结论、逐只证据、风险、失效条件及外部来源，
-然后经现有report路由、Noise Control及Telegram/ntfy执行`push_existing`。重复运行不新增站内消息或重复推送。
+然后经现有report路由、Noise Control及Telegram执行`push_existing`。重复运行不新增站内消息或重复推送。
 外部发送失败不回滚结论，也不把业务结果改成failed；不保存delivery状态。
 事务提交后进程退出可能导致未推送，本版不提供跨系统exactly-once或持久化投递队列。
 

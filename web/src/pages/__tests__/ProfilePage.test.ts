@@ -24,10 +24,6 @@ const profile: UserProfileResponse = {
   role: 'user',
   extra: {
     gender: 'female',
-    notification: {
-      ntfy: [{ url: 'https://ntfy.sh/alice' }],
-      telegram: [{ bot_token: 'token', chat_id: 'chat' }],
-    },
   },
 };
 

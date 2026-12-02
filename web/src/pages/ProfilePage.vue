@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   authApi,
-  type NotificationSettings,
   type UserGender,
   type UserProfileResponse,
 } from '@/api/auth';
@@ -32,24 +31,15 @@ const isLoading = ref(false);
 const pageError = ref<ParsedApiError | null>(null);
 const infoError = ref<string | null>(null);
 const infoSuccess = ref(false);
-const notificationError = ref<string | null>(null);
-const notificationSuccess = ref(false);
 const avatarError = ref<string | null>(null);
 const avatarSourceUrl = ref<string | null>(null);
 const isSavingInfo = ref(false);
-const isSavingNotification = ref(false);
 const isUploadingAvatar = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 
 const infoForm = reactive({
   username: '',
   gender: 'unknown' as UserGender,
-});
-
-const notificationForm = reactive({
-  ntfyUrl: '',
-  telegramBotToken: '',
-  telegramChatId: '',
 });
 
 const genderOptions: Array<{ value: UserGender; label: string }> = [
@@ -67,22 +57,10 @@ const activeTab = computed<ProfileTab>(() => {
   return 'info';
 });
 
-function firstNtfyUrl(notification: NotificationSettings): string {
-  return notification.ntfy[0]?.url ?? '';
-}
-
-function firstTelegram(notification: NotificationSettings): { bot_token: string; chat_id: string } {
-  return notification.telegram[0] ?? { bot_token: '', chat_id: '' };
-}
-
 function applyProfile(nextProfile: UserProfileResponse) {
   profile.value = nextProfile;
   infoForm.username = nextProfile.username;
   infoForm.gender = nextProfile.extra.gender;
-  notificationForm.ntfyUrl = firstNtfyUrl(nextProfile.extra.notification);
-  const telegram = firstTelegram(nextProfile.extra.notification);
-  notificationForm.telegramBotToken = telegram.bot_token;
-  notificationForm.telegramChatId = telegram.chat_id;
 }
 
 async function loadProfile() {
@@ -166,32 +144,6 @@ async function saveInfo() {
     infoError.value = getParsedApiError(err).message;
   } finally {
     isSavingInfo.value = false;
-  }
-}
-
-async function saveNotification() {
-  notificationError.value = null;
-  notificationSuccess.value = false;
-  isSavingNotification.value = true;
-  try {
-    applyProfile(
-      await authApi.updateProfile({
-        notification: {
-          ntfy: [{ url: notificationForm.ntfyUrl.trim() }],
-          telegram: [
-            {
-              bot_token: notificationForm.telegramBotToken.trim(),
-              chat_id: notificationForm.telegramChatId.trim(),
-            },
-          ],
-        },
-      }),
-    );
-    notificationSuccess.value = true;
-  } catch (err) {
-    notificationError.value = getParsedApiError(err).message;
-  } finally {
-    isSavingNotification.value = false;
   }
 }
 
@@ -359,64 +311,7 @@ onBeforeUnmount(clearAvatarSource);
             <CardTitle>消息通知</CardTitle>
           </CardHeader>
           <CardContent>
-            <form
-              class="space-y-5"
-              @submit.prevent="saveNotification"
-            >
-              <div class="space-y-4">
-                <FieldInput
-                  id="profile-ntfy-url"
-                  v-model="notificationForm.ntfyUrl"
-                  label="ntfy URL"
-                  class="max-w-lg"
-                  placeholder="https://ntfy.sh/topic"
-                  :disabled="isSavingNotification"
-                />
-                <FieldInput
-                  id="profile-telegram-chat"
-                  v-model="notificationForm.telegramChatId"
-                  label="Telegram Chat ID"
-                  class="max-w-sm"
-                  placeholder="chat_id"
-                  :disabled="isSavingNotification"
-                />
-              </div>
-              <FieldInput
-                id="profile-telegram-token"
-                v-model="notificationForm.telegramBotToken"
-                type="password"
-                allow-toggle-password
-                label="Telegram Bot Token"
-                class="max-w-2xl"
-                placeholder="bot_token"
-                :disabled="isSavingNotification"
-                autocomplete="off"
-              />
-
-              <LoadingButton
-                type="submit"
-                variant="default"
-                :loading="isSavingNotification"
-              >
-                <Save class="h-4 w-4" />
-                保存通知
-              </LoadingButton>
-
-              <Alert
-                v-if="notificationError"
-                variant="destructive"
-              >
-                <AlertTitle>保存失败</AlertTitle>
-                <AlertDescription>{{ notificationError }}</AlertDescription>
-              </Alert>
-              <Alert
-                v-if="notificationSuccess"
-                variant="success"
-              >
-                <AlertTitle>保存成功</AlertTitle>
-                <AlertDescription>通知配置已保存。</AlertDescription>
-              </Alert>
-            </form>
+            <p>系统通过 Telegram 群组按话题推送。持仓复盘发送到「市场研究」，成交提醒发送到「策略成交」。</p>
           </CardContent>
         </Card>
       </section>

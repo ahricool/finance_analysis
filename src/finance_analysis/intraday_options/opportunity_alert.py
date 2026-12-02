@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import json
 import logging
 
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.repositories.opportunity_alert import enabled_symbols
 
@@ -181,6 +182,7 @@ async def send_opportunity(redis, symbol, primary):
             persisted = service.send(content, title=title, route_type="alert", severity="info", push=False)
             if persisted.notification_id is not None:
                 service.push_existing(content, notification_id=persisted.notification_id, title=title,
+                                      topic=TelegramTopic.OPPORTUNITIES,
                                       route_type="alert", severity="info", dedup_key=key, cooldown_key=key)
             return persisted
 

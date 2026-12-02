@@ -211,6 +211,7 @@ def test_notification_saved_and_pushed_report_filters_other_users(scope):
 
 def test_timing_does_not_change_notification_dedup_content():
     from types import SimpleNamespace
+    from finance_analysis.notification.routing import TelegramTopic
     from finance_analysis.notification.service import NotificationService, NotificationResult
 
     notifier = NotificationService.__new__(NotificationService)
@@ -221,6 +222,7 @@ def test_timing_does_not_change_notification_dedup_content():
         notifier._push_message(
             NotificationResult(notification_id=1),
             f"Report\n\n### LLM 调用耗时\n{request_id}",
+            topic=TelegramTopic.RESEARCH,
             route_type=None,
             severity=None,
             dedup_key=None,

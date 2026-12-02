@@ -74,4 +74,23 @@ def test_cleanup_postgresql(monkeypatch):
 
 def test_single_head():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["0110_trade_alerts"]
+    assert script.get_heads() == ["0111_forum_notifications"]
+
+
+def test_forum_migration_removes_only_delivery_settings(monkeypatch):
+    url = os.getenv("NOTIFICATION_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("requires isolated PostgreSQL")
+    revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0111_forum_notifications").module
+    engine = sa.create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TEMP TABLE users (extra JSONB) ON COMMIT DROP")
+            connection.exec_driver_sql("""INSERT INTO users VALUES
+                ('{"notification":{"ntfy":[{"url":"old"}],"telegram":[{"chat_id":"old"}]},"gender":"female"}')""")
+            monkeypatch.setattr(revision, "op", Operations(MigrationContext.configure(connection)))
+            revision.upgrade()
+            revision.upgrade()
+            assert connection.exec_driver_sql("SELECT extra FROM users").scalar_one() == {"gender": "female"}
+    finally:
+        engine.dispose()

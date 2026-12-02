@@ -8,6 +8,7 @@ import math
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.database.repositories.intraday_simulation import portfolio_context
 
 logger = logging.getLogger(__name__)
@@ -271,7 +272,7 @@ def notify_trade_events(
     notifier_factory: Callable[[], Any] | None = None,
     names_loader: Callable[[Iterable[str]], Mapping[str, str]] | None = None,
 ) -> int:
-    """Persist and push Telegram/ntfy notifications for committed entry/exit events (fail-open)."""
+    """Persist and push Telegram notifications for committed entry/exit events (fail-open)."""
     trade_events = [event for event in events if is_trade_event(event)]
     if not trade_events:
         return 0
@@ -314,6 +315,7 @@ def notify_trade_events(
             title, content = render_trade_notification(event, symbol_name=symbol_name)
             result = notifier.send(
                 f"{content}\n\n{summary}",
+                topic=TelegramTopic.FILLS,
                 route_type="alert",
                 severity=severity,
                 dedup_key=dedup_key,

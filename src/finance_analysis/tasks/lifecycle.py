@@ -16,6 +16,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, TypeVar
 
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.logging import get_log_base_dir, get_task_log_file, task_logging_context  # pragma: allowlist secret
 from finance_analysis.database.repositories.task_record import TaskRecordRepository  # pragma: allowlist secret
 from finance_analysis.llm.timing import CURRENT_TIMINGS, TimingCollector, timing_rows
@@ -526,6 +527,7 @@ def _send_task_failure_notification(
         NotificationService().send(
             content,
             uid=metadata.uid,
+            topic=TelegramTopic.OPERATIONS,
             route_type="system_error",
             severity="error",
             dedup_key=notification_key,
