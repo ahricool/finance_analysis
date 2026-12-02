@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatSecurityLabel } from '@/utils/security';
 import { displayTimezoneLabel } from '@/utils/format';
 import StockLink from '@/components/stocks/StockLink.vue';
 import { computed, ref } from 'vue';
@@ -129,7 +130,7 @@ function historyValue(t: SimTrade, key: string) {
       <FieldSelect
         v-model="selected"
         class="w-44"
-        :options="[{ value: 'all', label: '全部标的' }, ...snapshot.items.map(r => ({ value: r.symbol, label: r.symbol }))]"
+        :options="[{ value: 'all', label: '全部标的' }, ...snapshot.items.map(r => ({ value: r.symbol, label: formatSecurityLabel(r.symbol, r.name) }))]"
         aria-label="模拟标的筛选"
       />
     </header>
@@ -419,7 +420,7 @@ function historyValue(t: SimTrade, key: string) {
           class="px-5 py-3"
         >
           <p class="text-xs text-muted-foreground">
-            相对 QQQ · {{ r.minutes }}分钟
+            相对 QQQ.US - 景顺纳指100 ETF · {{ r.minutes }}分钟
           </p><p
             class="mt-1 text-sm font-medium"
             :class="tone(r.value)"
@@ -590,7 +591,7 @@ function historyValue(t: SimTrade, key: string) {
       <div class="grid gap-5 px-5 pb-5 md:grid-cols-2">
         <div class="rounded-lg bg-muted/40 p-4">
           <p class="text-sm font-medium">
-            QQQ · {{ snapshot.simulation.references.background.label }}
+            QQQ.US - 景顺纳指100 ETF · {{ snapshot.simulation.references.background.label }}
           </p><p class="mt-2 text-xs leading-relaxed text-muted-foreground">
             {{ snapshot.simulation.references.background.reason }}<br>截至 {{ snapshot.simulation.references.background.asOf ?? '未知' }}
           </p>

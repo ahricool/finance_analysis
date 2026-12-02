@@ -24,6 +24,7 @@ COMMON = (
 SUMMARY = (
     COMMON.format(goal="汇总本次扫描的覆盖、主要异常证券及风险；区分保护需求与方向猜测，不将前15个样本代表全市场。")
     + """
+用户可见叙述中提到股票或 ETF 时使用「代码 - 名称」，名称缺失写「名称暂缺」。结构化代码字段保留原值。
 # 交付
 只输出中文JSON对象，无代码围栏或额外字段：market_overview(str), notable_symbols(list[str]),
 protection_vs_direction(str), data_limits(list[str]), risk_notes(list[str])。
@@ -33,6 +34,7 @@ notable_symbols仅从top_candidates选择；数据不足时如实说明，不虚
 EXPLANATION = (
     COMMON.format(goal="解释指定证券在选定快照时点的异常为何值得关注，列出可能催化、替代解释与交易风险。")
     + """
+用户可见叙述中提到股票或 ETF 时使用「代码 - 名称」，名称缺失写「名称暂缺」。结构化代码字段保留原值。
 # 交付
 只输出中文JSON对象，无代码围栏或额外字段：why_it_matters(str), possible_catalysts(list[str]),
 protection_vs_direction(str), alternative_explanations(list[str]), data_limits(list[str]), trading_risks(list[str])。

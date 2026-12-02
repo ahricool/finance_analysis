@@ -705,7 +705,13 @@ const historyTable = useTableSort(() => [...(data.value?.dailyHistory ?? [])].re
               class="rounded-xl border bg-card p-3.5"
             >
               <summary class="cursor-pointer text-sm font-medium">
-                {{ eventLabels[e.eventType] }} · <span class="font-mono">{{ e.contractSymbol || symbol }}</span> · 异常程度 {{ num(e.severity) }} · 证据 {{ e.evidenceGrade }}
+                {{ eventLabels[e.eventType] }} · <span
+                  v-if="e.contractSymbol"
+                  class="font-mono"
+                >{{ e.contractSymbol }}</span><StockIdentity
+                  v-else
+                  :code="symbol"
+                /> · 异常程度 {{ num(e.severity) }} · 证据 {{ e.evidenceGrade }}
               </summary>
               <p class="mt-2 text-sm">
                 {{ e.explanation }}
@@ -789,7 +795,13 @@ const historyTable = useTableSort(() => [...(data.value?.dailyHistory ?? [])].re
               class="rounded-xl border bg-card p-3.5"
             >
               <summary class="cursor-pointer text-sm font-medium">
-                {{ e.tradeDate }} · {{ eventLabels[e.eventType] }} · <span class="font-mono">{{ e.contractSymbol || symbol }}</span> · {{ e.dataSource }}/{{ e.feedType }}
+                {{ e.tradeDate }} · {{ eventLabels[e.eventType] }} · <span
+                  v-if="e.contractSymbol"
+                  class="font-mono"
+                >{{ e.contractSymbol }}</span><StockIdentity
+                  v-else
+                  :code="symbol"
+                /> · {{ e.dataSource }}/{{ e.feedType }}
               </summary>
               <p class="mt-2 text-sm">
                 {{ e.initialEvidence.explanation }}

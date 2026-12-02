@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatSecurityLabel } from '@/utils/security';
 import { computed } from 'vue';
 import { use } from 'echarts/core';
 import type { ECElementEvent } from 'echarts/core';
@@ -58,8 +59,8 @@ function pathOption(positive: boolean) {
       label: { color: text.value, width: 145, overflow: 'truncate', fontSize: 11, formatter: (p: { data: { label: string } }) => p.data.label },
       itemStyle: { color: positive ? '#dc2626' : '#16854e' }, lineStyle: { color: 'source', opacity: 0.35 },
       data: [{ name: root, label: name, signed: rows.reduce((s, r) => s + r.value, 0) },
-        ...rows.map((r, i) => ({ name: `stock-${i}`, label: `${r.name} ${money(r.value)}`, symbol: r.symbol, signed: r.value }))],
-      links: rows.map((r, i) => ({ source: root, target: `stock-${i}`, value: Math.abs(r.value), signed: r.value, label: `${name} → ${r.name}`, symbol: r.symbol })),
+        ...rows.map((r, i) => ({ name: `stock-${i}`, label: `${formatSecurityLabel(r.symbol, r.name)} ${money(r.value)}`, symbol: r.symbol, signed: r.value }))],
+      links: rows.map((r, i) => ({ source: root, target: `stock-${i}`, value: Math.abs(r.value), signed: r.value, label: `${name} → ${formatSecurityLabel(r.symbol, r.name)}`, symbol: r.symbol })),
     }] };
 }
 </script>

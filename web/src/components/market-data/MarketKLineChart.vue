@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { formatSecurityLabel } from '@/utils/security';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { dispose, init, utils, type FormatDate, type Chart, type OverlayCreate, type KLineData,
   type CandleTooltipLegendsCustomCallback } from 'klinecharts';
+import { useSecurityName } from '@/composables/useSecurityName';
 import { useTheme } from '@/composables/useTheme';
 import { useCurrentTime } from '@/composables/useCurrentTime';
 import { useMinuteForecast } from '@/composables/useMinuteForecast';
@@ -32,6 +34,9 @@ const props = defineProps<{
   referencePrice?: number;
   fullMinuteWindow?: boolean;
 }>();
+const stockCode = computed(() => /\.(US|SH|SZ|BJ|HK)$/i.test(props.symbol) ? props.symbol : null);
+const stockName = useSecurityName(stockCode, null);
+const chartLabel = computed(() => stockCode.value ? formatSecurityLabel(stockCode.value, stockName.value) : props.symbol);
 const element = ref<HTMLElement>();
 const { resolvedTheme } = useTheme();
 const now = useCurrentTime(3_000);
@@ -469,7 +474,7 @@ onBeforeUnmount(() => { observer?.disconnect(); destroy(); });
         ref="element"
         class="h-80 min-w-0 w-full sm:h-[28rem]"
         role="img"
-        :aria-label="`${symbol} ${period} K线，红涨绿跌，${timezone ? '时间为' + timezone : '按交易日期显示'}，可拖动和缩放查看历史`"
+        :aria-label="`${chartLabel} ${period} K线，红涨绿跌，${timezone ? '时间为' + timezone : '按交易日期显示'}，可拖动和缩放查看历史`"
       />
       <div
         v-if="hoverHint"

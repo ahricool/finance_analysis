@@ -1,5 +1,8 @@
 """One report per completed market/day, shared by in-app and external notifications."""
 
+from finance_analysis.notification.stock_labels import label_message
+from finance_analysis.stocks.display import stock_label
+
 
 def render(market, day, analysis, snapshot, search_evidence, screening=()):
     names = {c["symbol"]: c for c in snapshot["candidates"]}
@@ -21,7 +24,7 @@ def render(market, day, analysis, snapshot, search_evidence, screening=()):
         lines.extend(
             [
                 "",
-                f"## {index}. {candidate['name']}（{pick['symbol']}）· {candidate['instrument_type']}",
+                f"## {index}. {stock_label(pick['symbol'], candidate['name'])}· {candidate['instrument_type']}",
                 f"信心：{pick['confidence']}",
                 pick["thesis"],
                 "证据：",
@@ -47,4 +50,4 @@ def render(market, day, analysis, snapshot, search_evidence, screening=()):
     if missing:
         lines.append("缺失来源：" + "、".join(missing))
     lines.append("最终轮搜索状态：" + search_evidence.get("status", "unverified") + "；外部摘录为模型引用，未逐篇核验。")
-    return "\n".join(lines)
+    return label_message("\n".join(lines), {code: row["name"] for code, row in names.items()})

@@ -1,5 +1,7 @@
 """One Markdown report per user and market; built from the same saved structured decision."""
 
+from finance_analysis.notification.stock_labels import label_message
+from finance_analysis.stocks.display import stock_label
 from .decision import sources
 from .context import stamp
 from finance_analysis.market_review.trading_calendar import get_market_now
@@ -36,7 +38,7 @@ def render_markdown(context, decision, evidence):
         holding = holdings[row["position_id"]]
         percent = f"当前持仓的 {row['change_pct']:g}%" if row["change_pct"] else ""
         lines += [
-            f"### {clean(holding['name'])} · {row['symbol']} · {ACTIONS[row['action']]} {percent}",
+            f"### {stock_label(row['symbol'], clean(holding['name']))} · {ACTIONS[row['action']]} {percent}",
             f"- 账户：{clean(holding.get('account_name') or holding.get('account_id'))}；"
             f"数量 {holding.get('quantity', '—')}，成本 {holding.get('average_cost', '—')}，"
             f"快照现价 {holding.get('current_price') if holding.get('current_price') is not None else '缺失'}",
@@ -67,4 +69,4 @@ def render_markdown(context, decision, evidence):
         f"- [{clean(row['title']).replace('[', '').replace(']', '')}](<{row['url']}>)" for row in sources(evidence)
     ]
     lines += ["", "建议仅针对已有持仓，不自动执行。A股当日买入部分受T+1约束，请核对券商实际可卖数量。"]
-    return "\n".join(lines)
+    return label_message("\n".join(lines), {p["symbol"]: p["name"] for p in holdings.values()})

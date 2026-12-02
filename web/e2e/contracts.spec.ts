@@ -100,7 +100,7 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(page.getByTestId('underlying-empty')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('button', { name: 'NVDAUSDT 标的详情' }).click();
+  await page.getByRole('button', { name: /^NVDAUSDT - NVDA\.US - .+ 永续 标的详情$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('NVDA.US');
   await expect(page.getByRole('switch', { name: '1min K 预测' })).toBeEnabled();
   await page.getByRole('button', { name: /锚定标的 NVDA/ }).click();
@@ -164,7 +164,7 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await page.getByRole('button', { name: '日', exact: true }).click();
   await expect(page.getByRole('img', { name: /SOXLUSDT 1d K线/ })).toBeVisible();
   await expect(page.getByTestId('contract-indicators')).toContainText('MA5');
-  await page.getByRole('button', { name: 'SOXLUSDT 标的详情' }).click();
+  await page.getByRole('button', { name: /^SOXLUSDT - SOXL\.US - .+ 永续 标的详情$/ }).click();
   await page.getByRole('button', { name: /锚定标的 SOXL/ }).click();
   await expect(page.getByRole('dialog')).toContainText('SOXL.US');
   await page.keyboard.press('Escape');

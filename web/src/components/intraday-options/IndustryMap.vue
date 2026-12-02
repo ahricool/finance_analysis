@@ -58,7 +58,7 @@ function toggle(id: string) {
           id="intraday-industry-map-title"
           class="text-base font-semibold"
         >
-          QQQ 成分股行业图
+          QQQ.US - 景顺纳指100 ETF 成分股行业图
         </h2>
         <div
           v-if="metadata"

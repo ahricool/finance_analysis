@@ -213,6 +213,7 @@ def test_daily_scan_summarizes_with_llm_and_sends_notification(repository, obser
     llm.complete_text.return_value = LLMResult(text=json.dumps(summary_payload), backend="api", model="test-model")
     notifier = Mock()
     repository.monitored_symbols = lambda uid=None: ["AAPL.US"]
+    repository.symbol_names = lambda symbols: {code: "苹果" for code in symbols}
     service = OptionsIntelligenceService(repository, market, config, llm=llm, notifier=notifier)
     result = service.scan(now=now, view="official")
     assert result["status_counts"]["success"] == 1
@@ -220,7 +221,7 @@ def test_daily_scan_summarizes_with_llm_and_sends_notification(repository, obser
     notifier.send.assert_called_once()
     body = notifier.send.call_args.args[0]
     assert "今日盘后期权活跃度集中在科技龙头" in body
-    assert "AAPL.US 出现成交量/OI异常" in body
+    assert "AAPL.US - 苹果 出现成交量/OI异常" in body
     assert notifier.send.call_args.kwargs["route_type"] == "report"
 
 

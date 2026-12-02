@@ -93,4 +93,4 @@ def test_opted_in_settlement_sends_committed_fills_only(repository, monkeypatch)
     with repository.db.get_session() as session:
         message = session.scalars(select(Notification)).one()
         assert message.uid is None and messages[0][0] == message.id
-        assert all(text in message.content for text in ("平仓 样本 A.US", "累计总收益", "空仓", "止盈", "USD"))
+        assert all(text in message.content for text in ("平仓 A.US - 样本", "累计总收益", "空仓", "止盈", "USD"))

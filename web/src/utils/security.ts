@@ -7,7 +7,7 @@ export function formatSecurityLabel(
   const normalizedName = String(name ?? '').trim();
   if (!normalizedCode) return normalizedName || fallback;
   if (!normalizedName || normalizedName.toUpperCase() === normalizedCode.toUpperCase()) {
-    return normalizedCode;
+    return `${normalizedCode} - 名称暂缺`;
   }
   return `${normalizedCode} - ${normalizedName}`;
 }

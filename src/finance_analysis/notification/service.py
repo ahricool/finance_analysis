@@ -19,6 +19,7 @@ from finance_analysis.notification.noise_control import (  # pragma: allowlist s
     record_notification_noise,
     release_notification_noise,
 )
+from finance_analysis.notification.stock_labels import label_delivery
 from finance_analysis.notification.senders import TelegramSender
 from finance_analysis.llm.timing import append_timings, without_timings
 
@@ -246,6 +247,7 @@ class NotificationService(TelegramSender):
         Business callers must use notification_id, never push_sent, to mark a
         message handled. Noise control and image rendering use the actual push body.
         """
+        content, title, push_content = label_delivery(content, title, push_content)
         content = append_timings(content, uid)
         if push_content is not None:
             push_content = append_timings(push_content, uid)

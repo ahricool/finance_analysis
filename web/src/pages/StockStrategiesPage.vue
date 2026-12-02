@@ -3,6 +3,7 @@
 const listScroll = new Map<string, number>();
 </script>
 <script setup lang="ts">
+import StockIdentity from '@/components/stocks/StockIdentity.vue';
 import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
 import { useMarket } from '@/composables/useMarket';
 import { formatPercent } from '@/utils/number';
@@ -480,7 +481,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
             <PerformanceChart
               v-if="detail.curve.length"
               :items="detail.curve"
-              :benchmark="market === 'CN' ? '沪深300ETF' : 'SPY'"
+              :benchmark="market === 'CN' ? '510300.SH - 沪深300ETF' : 'SPY.US - SPDR 标普500 ETF'"
             />
             <p
               v-else
@@ -597,19 +598,22 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                       v-for="(fill, index) in day.payload.fills"
                       :key="index"
                     >
-                      {{ fill.action === 'BUY' ? '买入' : '卖出' }} {{ fill.name }}（{{ fill.code }}）{{ number(fill.quantity, 4) }} 股 × {{ number(fill.price, 4) }}；信号 {{ fill.signalDate }}；{{ fill.reasons.join('；') }}
+                      {{ fill.action === 'BUY' ? '买入' : '卖出' }} <StockIdentity
+                        :code="fill.code"
+                        :name="fill.name"
+                      /> {{ number(fill.quantity, 4) }} 股 × {{ number(fill.price, 4) }}；信号 {{ fill.signalDate }}；{{ fill.reasons.join('；') }}
                     </p>
                     <p
                       v-for="(block, index) in day.payload.blocked"
                       :key="`b${index}`"
                     >
-                      未成交 {{ block.code }}：{{ block.reason }}
+                      未成交 <StockIdentity :code="block.code" />：{{ block.reason }}
                     </p>
                     <p
                       v-for="(change, index) in day.payload.adjustments"
                       :key="`a${index}`"
                     >
-                      复权换算 {{ change.code }}：{{ change.scale }}；{{ change.reason }}
+                      复权换算 <StockIdentity :code="change.code" />：{{ change.scale }}；{{ change.reason }}
                     </p>
                     <p
                       v-if="day.payload.nextIsHistorical"
@@ -617,13 +621,26 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                     >
                       历史补算计划：生成时已错过执行开盘，非当前待执行计划。
                     </p>
-                    <p>次开盘 {{ day.payload.plan.executionDate }}，{{ day.payload.plan.status === 'PAUSED' ? '暂停新增' : '按候选依序填仓' }}；候选 {{ day.payload.plan.candidates.map(r => r.code).join('、') || '无' }}</p>
+                    <p>
+                      次开盘 {{ day.payload.plan.executionDate }}，{{ day.payload.plan.status === 'PAUSED' ? '暂停新增' : '按候选依序填仓' }}；候选 <template
+                        v-for="(candidate, i) in day.payload.plan.candidates"
+                        :key="candidate.code"
+                      >
+                        {{ i ? '、' : '' }}<StockIdentity
+                          :code="candidate.code"
+                          :name="candidate.name"
+                        />
+                      </template><span v-if="!day.payload.plan.candidates.length">无</span>
+                    </p>
                     <p
                       v-for="(reasons, code) in day.payload.plan.exits"
                       :key="code"
                     >
                       <template v-if="reasons.length">
-                        计划卖出 {{ code }}：{{ reasons.join('；') }}
+                        计划卖出 <StockIdentity
+                          :code="code"
+                          :name="day.payload.positions[code]?.name"
+                        />：{{ reasons.join('；') }}
                       </template>
                     </p>
                     <p v-if="day.payload.breadth != null">

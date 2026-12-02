@@ -164,7 +164,7 @@ describe('Options scanner stock names', () => {
     await wrapper.get('#options-search').setValue('msft');
     expect(wrapper.text()).toContain('MSFT.US');
     expect(wrapper.text()).not.toContain('AAPL.US');
-    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'MSFT.US')!.trigger('click');
+    await wrapper.findAll('button').find(button => button.attributes('aria-label') === 'MSFT.US - 名称暂缺')!.trigger('click');
     expect(wrapper.findComponent({ name: 'StockDetailDialog' }).props('stock')).toMatchObject({
       code: 'MSFT.US', name: null,
     });

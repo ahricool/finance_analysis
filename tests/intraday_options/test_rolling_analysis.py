@@ -41,7 +41,7 @@ def test_enabled_symbols_with_quotes_but_no_closed_minutes_produce_no_alert(monk
 
     service = Mock()
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
-    monkeypatch.setattr(opportunity_alert, "enabled_symbols", set)
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", dict.fromkeys)
 
     async def check():
         redis = FakeRedis()
@@ -64,7 +64,7 @@ def test_rolling_policy_and_alert_retry_dedup(monkeypatch):
     assert all((cfg.pivot_enabled, cfg.midday_wave_enabled, cfg.box_enabled, cfg.continuation_enabled, cfg.recovery_enabled))
     assert not cfg.opening_enabled
     service = Mock()
-    monkeypatch.setattr(opportunity_alert, "enabled_symbols", set)
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", dict.fromkeys)
     service.send.side_effect = [SimpleNamespace(notification_id=None), SimpleNamespace(notification_id=1)]
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
 
@@ -115,7 +115,7 @@ def test_pivot_alerts_replay_closed_bars_on_both_feeds(side, tail, expected):
 
 
 def test_extended_notification_claim_is_independent_and_shared_by_concurrent_senders(monkeypatch):
-    monkeypatch.setattr(opportunity_alert, "enabled_symbols", set)
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", dict.fromkeys)
     service = Mock()
     service.send.return_value = SimpleNamespace(notification_id=1)
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
@@ -214,7 +214,7 @@ def test_global_minute_ranking_uses_latest_symbol_result_and_three_shared_slots(
     service = Mock()
     service.send.return_value = SimpleNamespace(notification_id=1)
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
-    monkeypatch.setattr(opportunity_alert, "enabled_symbols", lambda symbols: set(symbols) - {"OFF"})
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", lambda symbols: dict.fromkeys(set(symbols) - {"OFF"}))
     dispatch = START + timedelta(minutes=1)
     monkeypatch.setattr(opportunity_alert, "utc_now", lambda: dispatch)
 
@@ -281,7 +281,7 @@ def test_stock_stream_table_matches_contract_and_options_for_identical_closed_ba
 def test_minute_retry_keeps_frozen_winners_and_sends_in_score_order(monkeypatch):
     service = Mock()
     disabled = set()
-    monkeypatch.setattr(opportunity_alert, "enabled_symbols", lambda symbols: set(symbols) - disabled)
+    monkeypatch.setattr(opportunity_alert, "enabled_symbols", lambda symbols: dict.fromkeys(set(symbols) - disabled))
     service.send.side_effect = [SimpleNamespace(notification_id=i) for i in (1, None, 2, 3)]
     monkeypatch.setattr(opportunity_alert, "get_notification_service", lambda: service)
     now = START + timedelta(minutes=1)

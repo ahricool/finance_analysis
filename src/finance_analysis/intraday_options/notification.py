@@ -8,6 +8,7 @@ import math
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from finance_analysis.stocks.display import stock_label
 from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.database.repositories.intraday_simulation import portfolio_context
 
@@ -107,13 +108,6 @@ def _fmt_duration(seconds: Any) -> str:
     return f"{secs}秒"
 
 
-def _symbol_header(symbol: str, symbol_name: str | None) -> str:
-    cleaned = _clean_text(symbol_name.strip()) if symbol_name and symbol_name.strip() else ""
-    if cleaned and cleaned.upper() != symbol.upper():
-        return f"{symbol}（{cleaned}）"
-    return symbol
-
-
 def _kind_label(kind: Any) -> str:
     raw = str(kind or "").strip()
     if not raw:
@@ -139,7 +133,7 @@ def render_trade_notification(
     side = -1 if raw_side is not None and raw_side < 0 else 1
     direction = "做多" if side == 1 else "做空"
     strategy_label = _kind_label(trade.get("kind"))
-    header_symbol = _symbol_header(symbol, symbol_name)
+    header_symbol = stock_label(symbol, _clean_text(symbol_name or ''))
     trading_date = _clean_text(str(trade.get("trading_date") or "—"))
 
     if kind == "entry":
@@ -147,7 +141,7 @@ def render_trade_notification(
         invalidation = _safe_float(trade.get("invalidation"))
         target = _safe_float(trade.get("target"))
         emoji = "📈" if side == 1 else "📉"
-        title = f"日内模拟开仓 · {direction} {symbol} @ {_fmt_price(entry_price)}"
+        title = f"日内模拟开仓 · {direction} {header_symbol} @ {_fmt_price(entry_price)}"
         lines = [
             f"{emoji} **日内模拟开仓 · {direction} {header_symbol}**",
             "",
@@ -228,7 +222,7 @@ def render_trade_notification(
     else:
         emoji = "➖"
     title_prefix = "日内模拟平仓（估算）" if estimated else "日内模拟平仓"
-    title = f"{title_prefix} · {direction} {symbol} {_fmt_signed_pct(return_pct)}"
+    title = f"{title_prefix} · {direction} {header_symbol} {_fmt_signed_pct(return_pct)}"
     lines = [
         f"{emoji} **{title_prefix} · {direction} {header_symbol}**",
         "",

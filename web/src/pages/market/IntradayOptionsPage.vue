@@ -97,7 +97,7 @@ watch(stream.intradayOptions, result => {
     <PageHeader
       title="日内期权交易"
       en="Intraday Options"
-      description="QQQ（纳指100）成分股 + SPY/QQQ 观察池 · 趋势质量与日内入场机会分开观察；分数不是盈利概率。"
+      description="观察池含 QQQ.US - 景顺纳指100 ETF 及其成分股，以及 SPY.US - SPDR 标普500 ETF · 趋势质量与日内入场机会分开观察；分数不是盈利概率。"
     />
     <TradeAlertSwitch venue="intraday" />
     <SimulationPanel

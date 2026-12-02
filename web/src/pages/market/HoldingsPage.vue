@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatSecurityLabel } from '@/utils/security';
 import { getDisplayTimezone, displayTimezoneLabel } from '@/utils/format';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
 import InstrumentRow from '@/components/market-data/instrument-table/InstrumentRow.vue';
@@ -483,7 +484,7 @@ function closeDetail() {
                         size="icon"
                         variant="ghost"
                         :disabled="loading || !!error"
-                        :aria-label="`${row.name || row.symbol}持仓操作`"
+                        :aria-label="`${formatSecurityLabel(row.symbol, row.name)}持仓操作`"
                       >
                         <MoreHorizontal class="size-4" />
                       </Button>

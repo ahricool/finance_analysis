@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockIdentity from '@/components/stocks/StockIdentity.vue';
 import { nextTick, ref } from 'vue';
 import { ArrowUpRight } from 'lucide-vue-next';
 import type { ContractQuote } from '@/api/contracts';
@@ -52,7 +53,12 @@ async function openAnchor() {
           size="sm"
           @click="openAnchor"
         >
-          锚定标的 {{ row.underlying_symbol }} <ArrowUpRight />
+          锚定标的 <StockIdentity
+            v-if="/\.(US|SH|SZ|BJ|HK)$/i.test(row.underlying_symbol)"
+            :code="row.underlying_symbol"
+          /><template v-else>
+            {{ row.underlying_symbol }}
+          </template> <ArrowUpRight />
         </Button>
       </div>
       <MinuteForecastSwitch

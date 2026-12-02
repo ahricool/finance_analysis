@@ -197,7 +197,7 @@ for (const width of [390, 1440]) {
     const nvdaEdge = tree.locator('path[data-to="NVDA.US"]');
     const stocks = tree.locator('[data-map-kind="stock"]');
     await expect(root).toContainText('+1.25%');
-    await expect(root.getByText('QQQ', { exact: true })).toHaveCSS('white-space', 'nowrap');
+    await expect(root).toContainText('QQQ.US - 景顺纳指100 ETF');
     await expect(tech).toContainText('+1.67%');
     await expect(tech).toContainText('3/4');
     await expect(chips).toContainText('+3.00%');
@@ -205,7 +205,7 @@ for (const width of [390, 1440]) {
     await expect(chips).toHaveAttribute('aria-expanded', 'true');
     await expect(stocks).toHaveCount(5);
     const chipStocks = stocks.filter({ hasText: /^(NVDA|AMD|MU)/ });
-    await expect(chipStocks).toHaveText([/NVDA.*英伟达.*\+4.00%/, 'AMD+2.00%', 'MU—']);
+    await expect(chipStocks).toHaveText([/NVDA.*英伟达.*\+4.00%/, /AMD\.US.*名称暂缺.*\+2.00%/, /MU\.US.*名称暂缺.*—/]);
     await expect(tree.getByText('SPY', { exact: true })).toHaveCount(0);
     await expect(tree.getByText('未分类', { exact: true })).toHaveCount(2);
     await expect(nvdaEdge).toHaveAttribute('d', /^M .* C /);

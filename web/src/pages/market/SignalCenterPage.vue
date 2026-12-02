@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatSecurityLabel } from '@/utils/security';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
 import InstrumentRow from '@/components/market-data/instrument-table/InstrumentRow.vue';
 import { useMarket } from '@/composables/useMarket';
@@ -207,7 +208,7 @@ onBeforeUnmount(() => { ++generation; ++detailGeneration; });
             :key="`${row.market}-${row.signalDate}`"
           >
             <InstrumentRow
-              v-for="(pick, pickIndex) in (signalPicks(row).length ? signalPicks(row) : [null])"
+              v-for="pick in (signalPicks(row).length ? signalPicks(row) : [null])"
               :key="pick?.symbol || 'empty'"
               :symbol="pick?.symbol"
               :row-id="row.signalDate + row.market + pick?.symbol"
@@ -245,7 +246,7 @@ onBeforeUnmount(() => { ++generation; ++detailGeneration; });
               <TableCell>
                 <Button
                   variant="ghost"
-                  :aria-label="`查看 ${row.signalDate} ${row.market} 信号${pickIndex ? ` ${pick?.symbol}` : ''}`"
+                  :aria-label="`查看 ${row.signalDate} ${row.market} 信号${pick ? ` ${formatSecurityLabel(pick.symbol, pick.name)}` : ''}`"
                   @click="show(row)"
                 >
                   查看分析

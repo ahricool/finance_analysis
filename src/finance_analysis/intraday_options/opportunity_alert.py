@@ -6,6 +6,7 @@ import logging
 
 from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.time import utc_now
+from finance_analysis.stocks.display import stock_label
 from finance_analysis.database.repositories.opportunity_alert import enabled_symbols
 
 from finance_analysis.intraday_options.breakout_alerts import ALERT_THRESHOLD, BREAKOUT_KINDS
@@ -151,7 +152,8 @@ async def send_opportunity(redis, symbol, primary):
     extended = primary.get("status") == "extended"
     try:
         # Frozen winners can outlive an opt-out while another alert is being delivered.
-        if symbol not in await asyncio.to_thread(enabled_symbols, [symbol]):
+        names = await asyncio.to_thread(enabled_symbols, [symbol])
+        if symbol not in names:
             return True
         if breakout and not extended and await redis.get(f"{key}:extended"):
             return True
@@ -159,7 +161,8 @@ async def send_opportunity(redis, symbol, primary):
             return await redis.get(key) == "sent"
         kind = KIND_LABELS[primary["kind"]]
         direction = "偏多" if primary["direction"] == "bullish" else "偏空"
-        title = f"{symbol} 短线机会 · {kind} · {direction}"
+        identity = stock_label(symbol, names[symbol]) if symbol.endswith((".US", ".SH", ".SZ", ".BJ", ".HK")) else symbol
+        title = f"{identity} 短线机会 · {kind} · {direction}"
         reason = "已延伸" if extended else primary.get("breakout_alert_reason")
         if reason:
             title += f" · {reason}"

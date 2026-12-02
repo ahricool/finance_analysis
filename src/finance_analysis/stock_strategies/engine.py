@@ -5,6 +5,7 @@ from math import isfinite
 
 import numpy as np
 
+from finance_analysis.stocks.display import stock_label
 from finance_analysis.stock_strategies.features import DataNotReady, finite
 from finance_analysis.stock_strategies.registry import INITIAL_CAPITAL
 from finance_analysis.stock_strategies.signals import decide
@@ -312,7 +313,7 @@ def settlement_alert(spec, market, day, snapshot):
     lines = ["历史补算" if payload.get("replayed") else "盘后结算"]
     for f in payload["fills"]:
         side = "开仓" if f["action"] == "BUY" else "平仓"
-        lines.append(f"{side} {f['name']} {f['code']} · {f['quantity']:.4f} 股 × {f['price']:.4f} {currency}"
+        lines.append(f"{side} {stock_label(f['code'], f.get('name'))} · {f['quantity']:.4f} 股 × {f['price']:.4f} {currency}"
                      f" · 成交额 {f['amount']:.2f} · 信号日 {f['signal_date']} · {'、'.join(f['reasons'])}")
         if f["pnl"] is not None:
             lines.append(f"本笔已实现盈亏 {f['pnl']:+.2f} {currency}")
@@ -320,7 +321,7 @@ def settlement_alert(spec, market, day, snapshot):
                   f"累计总收益 {snapshot['nav'] - INITIAL_CAPITAL:+.2f} {currency}（{snapshot['total_return']:+.2%}）",
                   "当前持仓"])
     for code, p in payload["positions"].items():
-        lines.append(f"{p['name']} {code} · {p['quantity']:.4f} 股 · 成本 {p['entry_price']:.4f} "
+        lines.append(f"{stock_label(code, p.get('name'))} · {p['quantity']:.4f} 股 · 成本 {p['entry_price']:.4f} "
                      f"· 估值 {p['mark']:.4f}（{p['mark_date']}）")
     if not payload["positions"]:
         lines.append("空仓")
