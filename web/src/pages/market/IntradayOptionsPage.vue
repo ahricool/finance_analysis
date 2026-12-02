@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrackingStatus.vue';
+import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { displayTimezoneLabel } from '@/utils/format';
 import StockDailyChart from '@/components/market-data/instrument-table/StockDailyChart.vue';
@@ -23,6 +25,8 @@ import { clock, entryScore, entryLabel, entryBranch, entryReason, rowDirectionVa
 import { useRealtimeQuotes } from '@/composables/useRealtimeQuotes';
 import SimulationPanel from '@/components/intraday-options/SimulationPanel.vue';
 import IndustryMap from '@/components/intraday-options/IndustryMap.vue';
+
+const { states: trackingStates, unavailable: trackingUnavailable } = useOpportunityTracking();
 
 const TrendPanel = defineAsyncComponent(() => import('@/components/intraday-options/TrendPanel.vue'));
 const snapshot = shallowRef<IntradayOptionsSnapshot | null>(null);
@@ -262,6 +266,11 @@ watch(stream.intradayOptions, result => {
                 >
                   截至 {{ clock(row.result.opportunities.asOf) }}
                 </p>
+                <OpportunityTrackingStatus
+                  :state="trackingStates[row.symbol]"
+                  :now="now"
+                  :unavailable="trackingUnavailable"
+                />
               </TableCell>
               <TableCell
                 class="text-lg font-semibold tabular-nums"

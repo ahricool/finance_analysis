@@ -75,3 +75,35 @@ class IntradayBarsResponse(BaseModel):
     items: list[IntradayBarItem]
     quote: dict[str, Any]
     events: list[dict[str, Any]]
+
+
+OpportunityDirection = Literal["bullish", "bearish"]
+
+
+class OpportunityExit(BaseModel):
+    direction: OpportunityDirection
+    reason: str
+    at: datetime
+    stop: float | None = None
+
+
+class OpportunitySignal(BaseModel):
+    kind: str
+    direction: OpportunityDirection
+    status: Literal["confirmed", "extended"]
+
+
+class OpportunityTracking(BaseModel):
+    as_of: datetime | None
+    direction: OpportunityDirection | None
+    entry: float | None
+    stop: float | None
+    opened_at: datetime | None
+    event_at: datetime | None
+    action: str | None
+    exit: OpportunityExit | None
+    signals: list[OpportunitySignal]
+
+
+class OpportunityTrackingResponse(BaseModel):
+    items: dict[str, OpportunityTracking]

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrackingStatus.vue';
+import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
 import InstrumentRow from '@/components/market-data/instrument-table/InstrumentRow.vue';
 import { useMarket } from '@/composables/useMarket';
@@ -42,6 +44,8 @@ import { currentStockOpportunity, stockOpportunityText, trendSortValue, patternS
 import { calculateIntradayDirection, intradayDirectionSortValue } from '@/utils/intradayDirection';
 import { Eye, Heart, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+
+const { states: trackingStates, unavailable: trackingUnavailable } = useOpportunityTracking();
 
 type TagFilter = 'ALL' | 'UNGROUPED' | number;
 type SortDirection = 'asc' | 'desc';
@@ -727,6 +731,11 @@ onMounted(() => {
                     </TableCell>
                     <TableCell class="whitespace-nowrap">
                       {{ stockOpportunityText(getQuote(item.code, item.marketType), currentTime, realtimeStatus) }}
+                      <OpportunityTrackingStatus
+                        :state="trackingStates[item.code]"
+                        :now="currentTime"
+                        :unavailable="trackingUnavailable"
+                      />
                     </TableCell>
                     <TableCell class="px-4 py-3">
                       <IntradayDirectionStatus

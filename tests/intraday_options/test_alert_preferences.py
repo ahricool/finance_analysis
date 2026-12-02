@@ -14,8 +14,10 @@ from finance_analysis.minute_forecast.models import MinuteForecastPreferencePayl
 def test_default_off_and_independent_stock_contract_switches():
     engine = create_engine("sqlite://")
     migration = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0109_opportunity_alert_optin").module
+    tracking = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0112_opportunity_tracking").module
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
         migration.upgrade()
+        tracking.upgrade()
     FuturesContract.__table__.create(engine)
     with Session(engine) as session:
         session.add(FuturesContract(symbol="BTCUSDT", category="COIN"))
@@ -28,5 +30,6 @@ def test_default_off_and_independent_stock_contract_switches():
         crypto.set_opportunity_alert("BTCUSDT", MinuteForecastPreferencePayload(enabled=False), session)
         assert market_data.get_opportunity_alert("AAPL.US", session).enabled
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+        tracking.downgrade()
         migration.downgrade()
     assert not inspect(engine).has_table("opportunity_alert_preference")

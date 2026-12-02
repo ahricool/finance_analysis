@@ -14,3 +14,22 @@ export async function saveOpportunityAlert(symbol: string, enabled: boolean, con
   const { data } = await apiClient.put<{ enabled: boolean }>(preferencePath(symbol, contract), { enabled });
   return data;
 }
+
+export interface OpportunityTracking {
+  as_of: string | null;
+  direction: 'bullish' | 'bearish' | null;
+  entry: number | null;
+  stop: number | null;
+  opened_at: string | null;
+  event_at: string | null;
+  action: string | null;
+  exit: { direction: 'bullish' | 'bearish'; reason: string; at: string } | null;
+  signals: { kind: import('./intradayOptions').OpportunityBranch['kind']; direction: 'bullish' | 'bearish'; status: string }[];
+}
+
+export async function fetchOpportunityTracking(signal: AbortSignal) {
+  const { data } = await apiClient.get<{ items: Record<string, OpportunityTracking> }>(
+    '/api/v1/market-data/opportunity-tracking', { signal },
+  );
+  return data.items;
+}

@@ -39,6 +39,7 @@ from finance_analysis.interfaces.api.v1.schemas.market_data import (
     ForwardReturnsRequest,
     ForwardReturnsResponse,
     IntradayBarsResponse,
+    OpportunityTrackingResponse,
 )
 from finance_analysis.interfaces.api.deps import get_db, get_effective_uid, require_admin, require_current_user
 from finance_analysis.portfolio.valuation import portfolio_summary
@@ -98,6 +99,12 @@ def _market_symbol(symbol: str) -> tuple[str, str]:
     except ValueError as exc:
         raise HTTPException(422, "证券代码无效或市场不受支持") from exc
     return code, market
+
+
+@router.get("/opportunity-tracking", response_model=OpportunityTrackingResponse, dependencies=[Depends(require_current_user)])
+def get_opportunity_tracking(db: Session = Depends(get_db)):
+    """Shared alert opt-ins and committed strategy state for all table rows."""
+    return {"items": alert_preferences.tracking_views(db)}
 
 
 @router.get("/opportunity-alert/{symbol}", dependencies=[Depends(require_current_user)])

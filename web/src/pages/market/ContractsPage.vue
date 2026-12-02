@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { formatFullDateTimeWithTimezone } from '@/utils/format';
+import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrackingStatus.vue';
+import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
 import InstrumentRow from '@/components/market-data/instrument-table/InstrumentRow.vue';
 import TrendWindowCell from '@/components/market-data/TrendWindowCell.vue';
@@ -29,6 +30,8 @@ import { useTableSort, sortField } from '@/composables/useTableSort';
 import { useContractMarket } from '@/composables/useContractMarket';
 import { useAuthStore } from '@/stores/authStore';
 import { useCurrentTime } from '@/composables/useCurrentTime';
+
+const { states: trackingStates, unavailable: trackingUnavailable } = useOpportunityTracking();
 
 const selectedSymbol = ref('');
 const selectedContract = computed(() => displayRows.value.find(row => row.symbol === selectedSymbol.value));
@@ -213,7 +216,7 @@ onBeforeUnmount(() => { stopped = true; });
             合约列表 <span class="text-xs text-muted-foreground"> {{ rows.length }} 个</span>
           </h2>
           <p class="text-xs text-muted-foreground">
-            点击行展开行情，点击名称查看标的详情 · 日内分析从 {{ formatFullDateTimeWithTimezone(Math.floor(now.getTime() / 86_400_000) * 86_400_000) }} 起使用已收盘分钟线
+            点击行展开行情，点击名称查看标的详情。短线分析滚动使用最近 120 分钟的已闭合 K 线。
           </p>
         </div>
         <Button
@@ -312,6 +315,11 @@ onBeforeUnmount(() => { stopped = true; });
               </TableCell>
               <TableCell class="whitespace-nowrap px-4 py-3 text-right tabular-nums">
                 {{ currentOpportunity(row) ? fmt(currentOpportunity(row)?.quality_score, 0) + '分 · ' + opportunityKinds[currentOpportunity(row)!.kind] : opportunityStatus(row) }}
+                <OpportunityTrackingStatus
+                  :state="trackingStates[row.symbol]"
+                  :now="now"
+                  :unavailable="trackingUnavailable"
+                />
               </TableCell>
               <TableCell class="font-semibold tabular-nums">
                 {{ fmt(row.analysis?.score, 0) }}

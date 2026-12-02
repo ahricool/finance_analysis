@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrackingStatus.vue';
+import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import { formatSecurityLabel } from '@/utils/security';
 import { getDisplayTimezone, displayTimezoneLabel } from '@/utils/format';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
@@ -40,6 +42,8 @@ import { MoreHorizontal } from 'lucide-vue-next';
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { createOperationId } from '@/utils/operationId';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+
+const { states: trackingStates, unavailable: trackingUnavailable } = useOpportunityTracking();
 
 const { market } = useMarket();
 const { portfolio: livePortfolio, status: realtimeStatus, getQuote } = useRealtimeQuotes(() => ({ scope: 'holdings', market: market.value }));
@@ -469,6 +473,11 @@ function closeDetail() {
                 <TableCell><PatternStatus :pattern="getQuote(row.symbol, market)?.pattern1m" /></TableCell>
                 <TableCell class="whitespace-nowrap">
                   {{ stockOpportunityText(getQuote(row.symbol, market), currentTime, realtimeStatus) }}
+                  <OpportunityTrackingStatus
+                    :state="trackingStates[row.symbol]"
+                    :now="currentTime"
+                    :unavailable="trackingUnavailable"
+                  />
                 </TableCell>
                 <TableCell>
                   <IntradayDirectionStatus

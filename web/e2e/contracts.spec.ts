@@ -52,6 +52,12 @@ test('USD-M market lists contract prices, switches native candles and manages sy
     if (url.pathname === '/api/v1/market-data/daily-bars/SOXL.US') return route.fulfill({ json: { symbol: 'SOXL.US', market: 'US', items: [] } });
     if (url.pathname === '/api/v1/stocks/NVDA.US/classification') return route.fulfill({ json: { memberships: { industries: [], indices: [] }, etf_proxies: [] } });
     if (url.pathname === '/api/v1/market-data/daily-bars/NVDA.US') return route.fulfill({ json: { symbol: 'NVDA.US', market: 'US', items: [] } });
+    if (url.pathname === '/api/v1/market-data/opportunity-tracking') return route.fulfill({ json: { items: {
+      NVDAUSDT: { as_of: new Date(now).toISOString(), direction: 'bearish', entry: 123, stop: 125,
+        event_at: new Date(now).toISOString(), action: '开始跟踪', signals: [{ kind: 'box_breakout', direction: 'bearish', status: 'confirmed' }],
+        exit: { direction: 'bullish', reason: '趋势转空', at: new Date(now).toISOString() } },
+      SOXLUSDT: { direction: null, exit: { direction: 'bullish', reason: '趋势转震荡', at: new Date(now).toISOString() }, signals: [] },
+    } } });
     if (url.pathname.endsWith('/favorites')) return route.fulfill({ json: [] });
     if (url.pathname.endsWith('/favorite')) return route.fulfill({ json: ['BTCUSDT'] });
     if (url.pathname.endsWith('/opportunity-alert')) return route.fulfill({ json: { enabled: method === 'PUT' && route.request().postDataJSON().enabled } });
@@ -81,7 +87,15 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   const favorite = page.getByRole('button', { name: '关注 BTCUSDT', exact: true });
   const contractRows = page.getByTestId('contract-row');
   await expect(contractRows.nth(0)).toContainText('NVDAUSDT');
+  await expect(contractRows.nth(0)).toContainText('提醒跟踪 · 偏空');
+  await contractRows.nth(0).locator('summary').filter({ hasText: '最近提醒' }).click();
+  await expect(contractRows.nth(0).getByText(/上次偏多结束 · 趋势转空/)).toBeVisible();
+  await expect(contractRows.nth(0).getByText('偏空箱体突破（确认）')).toBeVisible();
+  await expect(contractRows.nth(0)).toHaveAttribute('aria-expanded', 'false');
+  await expect(contractRows.nth(0)).toContainText('参考 123 · 保护 125');
   await expect(contractRows.nth(1)).toContainText('SOXLUSDT');
+  await expect(contractRows.nth(1)).toContainText('跟踪已结束');
+  await expect(contractRows.nth(1)).toContainText('趋势转震荡');
   await expect(contractRows.nth(2)).toContainText('BTCUSDT');
   await favorite.click();
   await expect(contractRows.nth(0)).toContainText('BTCUSDT');

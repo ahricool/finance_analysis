@@ -27,6 +27,7 @@ from finance_analysis.database.models.paper_trade import (
 from finance_analysis.database.repositories import paper_trade as repo
 from finance_analysis.paper_trade.runtime import PaperRuntime
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
+from tests.market_stream.fakes import FakeRedis
 
 D = Decimal
 
@@ -415,31 +416,7 @@ async def test_strict_1440_prefix_merge_preserves_head_extremes_and_rejects_1439
 
     for offset_ms in (15_000, 175_000, 180_000):
         now_val = end + offset_ms
-        store: dict[str, str] = {}
-
-        class FakePipe:
-            def __init__(self):
-                self.ops = []
-
-            def set(self, k, v, ex=None):
-                self.ops.append(("set", k, v))
-
-            def get(self, k):
-                self.ops.append(("get", k, None))
-
-            async def execute(self):
-                res = []
-                for kind, k, v in self.ops:
-                    if kind == "set":
-                        store[k] = v
-                    else:
-                        res.append(store.get(k))
-                return res
-
-        fake_redis = Mock(
-            get=AsyncMock(side_effect=lambda k: store.get(k)),
-            pipeline=Mock(side_effect=lambda transaction=False: FakePipe()),
-        )
+        fake_redis = FakeRedis()
         monkeypatch.setattr(contract_svc, "now_ms", lambda n=now_val: n)
         p_start = contract_svc.prefix_start(now_val)
         cur_min = contract_svc.minute_start(now_val)
@@ -451,8 +428,8 @@ async def test_strict_1440_prefix_merge_preserves_head_extremes_and_rejects_1439
         await collector.flush()
 
         # Public `:minute` contract stays strictly 1440 bars, `:minute-prefix` holds 4 closed prefix bars
-        raw_minute_list = json.loads(store[contract_svc.key("ETHUSDT", "minute")])
-        raw_prefix_list = json.loads(store[contract_svc.key("ETHUSDT", "minute-prefix")])
+        raw_minute_list = json.loads(await fake_redis.get(contract_svc.key("ETHUSDT", "minute")))
+        raw_prefix_list = json.loads(await fake_redis.get(contract_svc.key("ETHUSDT", "minute-prefix")))
         assert len(raw_minute_list) == 1440
         assert len(raw_prefix_list) == 4
 

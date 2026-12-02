@@ -42,9 +42,10 @@ from finance_analysis.market_stream.symbol_state import (
     SymbolRuntimeState,
     SymbolStatus,
 )
-from finance_analysis.intraday_options.scoring import rolling_bars
+from finance_analysis.intraday_options.scoring import rolling_bars, trend_summary
 from finance_analysis.intraday_options.opportunities import calculate_opportunities, table_summary
-from finance_analysis.intraday_options.opportunity_alert import alert_candidates, queue_opportunities, dispatch_loop
+from finance_analysis.intraday_options.opportunity_alert import queue_observation, dispatch_loop
+from finance_analysis.intraday_options.opportunity_tracking import observation
 from finance_analysis.market_stream.trend import calculate_ma_trend
 from finance_analysis.market_stream.warmup import LongbridgeHistoryLoader, merge_warmup_bars, warmup_bar_starts
 from finance_analysis.market_stream.watchlist_monitor import WatchListMonitor
@@ -537,8 +538,9 @@ class MarketStreamService:
                 if (quote and quote.last_price and quote.last_price > 0 and quote.timestamp_kind != "received"
                         and quote.received_at and timedelta(0) <= now - quote.received_at <= timedelta(seconds=30)):
                     quote_at = quote.event_time
-                await queue_opportunities(self.repository.redis, symbol, alert_candidates(opportunities),
-                                          datetime.fromisoformat(opportunities["as_of"]), quote_at, now)
+                combined, windows = await asyncio.to_thread(trend_summary, ordered, ordered[0].bar_time)
+                sample = observation(opportunities, ordered, combined, windows)
+                await queue_observation(self.repository.redis, symbol, sample, quote_at, now)
             except Exception:
                 logger.exception("短线机会计算或入队失败: %s", symbol)
         try:
