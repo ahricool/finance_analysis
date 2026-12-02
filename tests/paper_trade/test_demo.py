@@ -251,6 +251,39 @@ async def test_submission_uncertain_never_retried_and_manual_conflict(db_repo):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["MANUAL", "CLOSE"])
+async def test_demo_tradfi_order_outside_underlying_session(db_repo, action):
+    from finance_analysis.paper_trade.runtime import now_ms
+
+    symbol = "SOXSUSDT"
+    closing = action == "CLOSE"
+    positions = [{"symbol": symbol, "positionSide": "BOTH", "positionAmt": "1", "entryPrice": "50"}] if closing else []
+    client = Mock(
+        schedule=AsyncMock(return_value={"marketSchedules": {"EQUITY": {"sessions": []}}}),
+        quote=AsyncMock(return_value={"time": now_ms(), "price": "50"}),
+        positions=AsyncMock(return_value=positions),
+        submit=AsyncMock(return_value={"symbol": symbol, "orderId": 42, "status": "FILLED", "updateTime": now_ms()}),
+    )
+    runtime = PaperRuntime(Mock(), client, Mock(renew=AsyncMock(return_value=True)))
+    runtime.rules = [{**RULE, "symbol": symbol, "underlyingType": "EQUITY", "contractType": "TRADIFI_PERPETUAL"}]
+    runtime.view = {"configuration": {"dualSidePosition": False, "canTrade": True},
+                    "positions": positions, "sync_started": now_ms()}
+    repo.set_trade_control(True)
+    payload = ({"expected_quantity": "1", "expected_entry_price": "50"} if closing else
+               {"order_type": "MARKET", "quantity": "1", "side": "BUY", "reduce_only": False})
+    intent = repo.queue(uuid4().hex, symbol, action, payload)
+
+    await runtime.submit(intent, [])
+
+    assert repo.get_intent(intent["id"])["status"] == "FILLED"
+    order, algo = client.submit.await_args.args
+    assert not algo and order["symbol"] == symbol and order["quantity"] == "1"
+    assert order["side"] == ("SELL" if closing else "BUY")
+    assert order.get("reduceOnly") == ("true" if closing else None)
+    client.schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_retired_requests_reconcile_until_exchange_and_algo_child_are_terminal(db_repo, monkeypatch):
     from finance_analysis.crypto_strategy.service import retire_legacy_entries
     from finance_analysis.database.repositories import contracts
