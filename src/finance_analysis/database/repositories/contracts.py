@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.contracts import FuturesContract, FuturesDailyBar, FuturesMetricSample
+from finance_analysis.database.repositories import opportunity_alert
 
 
 class ContractInUseError(Exception):
@@ -32,6 +33,7 @@ def delete_contract(session: Session, symbol: str) -> bool:
     pref = session.get(MinuteForecastPreference, target)
     if pref is not None:
         session.delete(pref)
+    opportunity_alert.set_enabled(session, target, False)
     session.delete(contract)
     return True
 

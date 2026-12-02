@@ -5,6 +5,7 @@ import json
 import logging
 
 from finance_analysis.core.time import utc_now
+from finance_analysis.database.repositories.opportunity_alert import enabled_symbols
 
 from finance_analysis.intraday_options.breakout_alerts import ALERT_THRESHOLD, BREAKOUT_KINDS
 from finance_analysis.intraday_options.notification import KIND_LABELS
@@ -84,7 +85,10 @@ def delivery_key(symbol, branch):
 
 async def select_winners(redis, key, now):
     rows = await redis.hgetall(key)
-    ranked = [(symbol, branch) for symbol, raw in rows.items() for branch in json.loads(raw)
+    if not rows:
+        return []
+    enabled = await asyncio.to_thread(enabled_symbols, list(rows))
+    ranked = [(symbol, branch) for symbol, raw in rows.items() if symbol in enabled for branch in json.loads(raw)
               if now < datetime.fromisoformat(branch["expires_at"])]
     ranked.sort(key=lambda item: (-item[1].get("breakout_alert_score", item[1]["quality_score"]),
                                   item[0], item[1]["structure_id"]))
@@ -145,6 +149,9 @@ async def send_opportunity(redis, symbol, primary):
     key = delivery_key(symbol, primary)
     extended = primary.get("status") == "extended"
     try:
+        # Frozen winners can outlive an opt-out while another alert is being delivered.
+        if symbol not in await asyncio.to_thread(enabled_symbols, [symbol]):
+            return True
         if breakout and not extended and await redis.get(f"{key}:extended"):
             return True
         if not await redis.set(key, "claimed", ex=86400, nx=True):

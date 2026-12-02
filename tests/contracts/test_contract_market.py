@@ -190,7 +190,9 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
     FuturesContract.__table__.create(engine)
     FuturesDailyBar.__table__.create(engine)
     from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
+    from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
     from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
+    OpportunityAlertPreference.__table__.create(engine)
     MinuteForecastPreference.__table__.create(engine)
     SimulationAccount.__table__.create(engine)
     SimulationTrade.__table__.create(engine)
@@ -219,12 +221,15 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
         with session_factory() as db:
             assert db.get(FuturesContract, "SOXLUSDT").category == "ETF"
             assert db.get(FuturesContract, "SOXLUSDT").underlying_symbol == "SOXL.US"
+        alert_pref = base + "/SOXLUSDT/opportunity-alert"
+        assert client.put(alert_pref, json={"enabled": True}).json() == {"enabled": True}
         forecast_pref = base + "/SOXLUSDT/forecast/preference"
         assert client.put(forecast_pref, json={"enabled": True}).json() == {"enabled": True}
         assert client.get(forecast_pref).json() == {"enabled": True}
         assert client.delete(base + "/SOXLUSDT").status_code == 204
         with session_factory() as db:
             assert db.get(MinuteForecastPreference, "SOXLUSDT") is None
+            assert db.get(OpportunityAlertPreference, "SOXLUSDT") is None
         assert client.delete(base + "/SOXLUSDT").status_code == 404
         with session_factory() as db:
             assert db.get(FuturesContract, "SOXLUSDT") is None

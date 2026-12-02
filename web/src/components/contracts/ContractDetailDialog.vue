@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useStockDetail } from '@/composables/useStockDetail';
 import MinuteForecastSwitch from '@/components/stocks/detail/MinuteForecastSwitch.vue';
+import OpportunityAlertSwitch from '@/components/stocks/detail/OpportunityAlertSwitch.vue';
 import ChartPeriodSelector from '@/components/market-data/instrument-table/ChartPeriodSelector.vue';
 import type { ChartPeriod } from '@/components/market-data/instrument-table/state';
 import { signedTextClass } from '@/utils/marketTone';
@@ -55,6 +56,10 @@ async function openAnchor() {
         </Button>
       </div>
       <MinuteForecastSwitch
+        :symbol="row.symbol"
+        contract
+      />
+      <OpportunityAlertSwitch
         :symbol="row.symbol"
         contract
       />

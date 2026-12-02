@@ -163,7 +163,9 @@ __all__.append("PaperTradeControl")
 
 from .minute_forecast import MinuteForecastPreference
 
-__all__.append("MinuteForecastPreference")
+from .opportunity_alert import OpportunityAlertPreference
+
+__all__.extend(["MinuteForecastPreference", "OpportunityAlertPreference"])
 
 from .crypto_strategy import CryptoStrategyPeriod
 

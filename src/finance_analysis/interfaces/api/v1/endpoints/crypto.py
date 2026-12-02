@@ -24,6 +24,8 @@ from finance_analysis.interfaces.api.v1.schemas.contracts import ContractFavorit
 from finance_analysis.market_stream.config import MarketStreamConfig
 from finance_analysis.users.auth import COOKIE_NAME, parse_session_uid
 
+from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
+from finance_analysis.database.repositories import opportunity_alert as alert_preferences
 from finance_analysis.database.models.user import User
 from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
 from finance_analysis.minute_forecast.models import MinuteForecastPreferencePayload, MinuteForecastResponse
@@ -200,6 +202,23 @@ def favorite(symbol: str, payload: ContractFavoriteUpdate, user: User = Depends(
 def require_contract(db, symbol):
     if db.get(FuturesContract, symbol) is None:
         raise HTTPException(404, "合约不存在")
+
+
+@router.get("/contracts/{symbol}/opportunity-alert", dependencies=[Depends(require_current_user)])
+def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> MinuteForecastPreferencePayload:
+    require_contract(db, symbol)
+    return MinuteForecastPreferencePayload(enabled=db.get(OpportunityAlertPreference, symbol) is not None)
+
+
+@router.put("/contracts/{symbol}/opportunity-alert", dependencies=[Depends(require_admin)])
+def set_opportunity_alert(
+    symbol: str, payload: MinuteForecastPreferencePayload, db: Session = Depends(get_db),
+) -> MinuteForecastPreferencePayload:
+    if db.get(FuturesContract, symbol, with_for_update=True) is None:
+        raise HTTPException(404, "合约不存在")
+    alert_preferences.set_enabled(db, symbol, payload.enabled)
+    db.commit()
+    return payload
 
 
 @router.get("/contracts/{symbol}/forecast/preference")
