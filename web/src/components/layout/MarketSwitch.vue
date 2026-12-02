@@ -21,6 +21,7 @@ async function setChecked(checked: boolean) {
   const query: LocationQueryRaw = { ...route.query, market: next };
   for (const key of ['tradeDate', 'symbol']) delete query[key];
   let path = route.path;
+  if (route.name === 'strategies' || route.name === 'strategy-detail') delete query.detail;
   if (route.name === 'strategy-detail') path = '/strategies';
   if (route.name === 'research-quant-signal-detail') path = '/research/quant/signals';
   if (route.name === 'research-quant-model-run') path = '/research/quant/models';

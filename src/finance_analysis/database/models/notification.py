@@ -23,3 +23,21 @@ class Notification(Base):
         Index("ix_notification_route_type_created_at", "route_type", "created_at"),
         Index("ix_notification_severity_created_at", "severity", "created_at"),
     )
+
+
+class TradeAlertPreference(Base):
+    """A shared venue switch. The enabling administrator owns private account alerts."""
+
+    __tablename__ = "trade_alert_preference"
+
+    scope = Column(String(96), primary_key=True)
+    uid = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    enabled_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class TradeAlertReceipt(Base):
+    __tablename__ = "trade_alert_receipt"
+
+    scope = Column(String(16), primary_key=True)
+    symbol = Column(String(32), primary_key=True)
+    fill_id = Column(String(80), primary_key=True)

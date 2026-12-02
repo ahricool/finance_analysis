@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from finance_analysis.crypto_strategy import simulation
 from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.crypto_strategy.service import overview, switch
+from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes, contract_scope
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
 
 router = APIRouter(dependencies=[Depends(require_admin), Depends(private_no_store)])
@@ -36,6 +37,7 @@ def select_strategy(environment: Literal["paper", "live"], payload: Selection, u
 
 
 simulation_router = APIRouter(dependencies=[Depends(private_no_store)])
+simulation_router.include_router(alert_routes(contract_scope), prefix="/{strategy_key}")
 
 
 @simulation_router.get("")

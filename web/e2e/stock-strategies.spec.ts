@@ -9,6 +9,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
       await page.route('**/api/v1/**', route => {
         const url = new URL(route.request().url());
+        if (url.pathname.endsWith('/trade-alerts')) return route.fulfill({ json: { enabled: false, editable: false } });
         if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true,
           user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
         if (url.pathname.endsWith('/stock-strategies')) return route.fulfill({ json: overview });
@@ -22,7 +23,8 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath('strategy-overview.png'), fullPage: true });
       await page.getByTestId('strategy-row').getByRole('link').click();
-      await expect(page).toHaveURL(/strategies\/ma_dd30\?market=US/);
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await expect(page).toHaveURL(/detail=ma_dd30/);
       await expect(page.getByRole('alert')).toContainText('最后成功结算：2026-10-19');
       await expect(page.getByText('当前模拟持仓', { exact: true })).toBeVisible();
       await expect(page.getByTestId('strategy-position').getByRole('button', { name: /AAPL.US.*苹果/ })).toBeVisible();
@@ -34,6 +36,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await page.screenshot({ path: testInfo.outputPath('strategy-detail.png'), fullPage: true });
       expect(errors).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.keyboard.press('Escape');
       await page.getByTestId('global-market-switch').click();
       await expect(page).toHaveURL(/\/strategies\?market=CN$/);
     });
@@ -45,7 +48,8 @@ test('overview restores filters and scroll across actual Shell remounts', async 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.route('**/api/v1/**', route => {
     const url = new URL(route.request().url());
-    if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
+    if (url.pathname.endsWith('/trade-alerts')) return route.fulfill({ json: { enabled: false, editable: false } });
+        if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
     if (url.pathname.endsWith('/stock-strategies')) return route.fulfill({ json: { ...overview, items } });
     if (url.pathname.includes('/stock-strategies/')) return route.fulfill({ json: detail });
     return route.fulfill({ json: {} });
@@ -56,7 +60,7 @@ test('overview restores filters and scroll across actual Shell remounts', async 
   const offset = await page.evaluate(() => window.scrollY);
   expect(offset).toBeGreaterThan(0);
   await card.getByRole('link').click();
-  await page.getByRole('link', { name: '策略列表' }).click();
+  await page.keyboard.press('Escape');
   await expect(page.getByTestId('strategy-row')).toHaveCount(12);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
   await expect(page.getByLabel('搜索策略名称')).toHaveValue('测试');

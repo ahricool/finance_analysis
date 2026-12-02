@@ -8,7 +8,7 @@ import math
 from typing import Any, Callable, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from finance_analysis.config import env_bool, load_env
+from finance_analysis.database.repositories.intraday_simulation import portfolio_context
 
 logger = logging.getLogger(__name__)
 
@@ -25,12 +25,6 @@ KIND_LABELS: dict[str, str] = {
     "trend_continuation": "趋势延续",
     "trend_recovery": "顺势回撤恢复",
 }
-
-
-def trade_notifications_enabled() -> bool:
-    """Return whether simulated intraday trade notifications are enabled."""
-    load_env()
-    return env_bool("INTRADAY_TRADE_NOTIFICATIONS", True)
 
 
 def is_trade_event(event: Any) -> bool:
@@ -279,9 +273,20 @@ def notify_trade_events(
 ) -> int:
     """Persist and push Telegram/ntfy notifications for committed entry/exit events (fail-open)."""
     trade_events = [event for event in events if is_trade_event(event)]
-    if not trade_events or not trade_notifications_enabled():
+    if not trade_events:
         return 0
 
+    try:
+        context = portfolio_context()
+    except Exception:
+        logger.exception("读取日内模拟通知开关与账户快照失败")
+        return 0
+    if context is None:
+        return 0
+    enabled_at, summary = context
+    trade_events = [event for event in trade_events if datetime.fromisoformat(event["at"]) >= enabled_at]
+    if not trade_events:
+        return 0
     symbols = [str(event["trade"].get("symbol") or event.get("symbol") or "").strip() for event in trade_events]
     try:
         symbol_names = dict((names_loader or _load_symbol_names)(symbols) or {})
@@ -308,7 +313,7 @@ def notify_trade_events(
         try:
             title, content = render_trade_notification(event, symbol_name=symbol_name)
             result = notifier.send(
-                content,
+                f"{content}\n\n{summary}",
                 route_type="alert",
                 severity=severity,
                 dedup_key=dedup_key,

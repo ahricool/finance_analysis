@@ -40,6 +40,7 @@ export interface SimulationTrade {
   exit: number | null; profit: number | null; reason: string | null;
 }
 export interface SimulationAccount {
+  description?: string;
   strategy: string; name: string; symbol: string; portfolio?: boolean;
   research?: StrategyResearch | null;
   status: string; started: number | null;

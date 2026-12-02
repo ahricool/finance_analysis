@@ -18,7 +18,10 @@ from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.live_trade.config import LiveConfig
 from finance_analysis.live_trade.runtime import STATUS_KEY
 
+from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
+
 router = APIRouter(dependencies=[Depends(require_admin), Depends(private_no_store)])
+router.include_router(alert_routes("live"))
 router.include_router(execution_routes("live"))
 
 

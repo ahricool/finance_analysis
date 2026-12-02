@@ -10,8 +10,10 @@ import threading
 import time
 from typing import Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import Float, cast, func, or_, select, text
 
+from finance_analysis.core.time import coerce_aware_utc
+from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.database.models.intraday_simulation import (
     IntradaySimulationEvent as Event,
     IntradaySimulationState as State,
@@ -268,3 +270,28 @@ def references(day):
             macro=events,
             macro_status="已存事件，覆盖可能不完整" if events else "暂无可靠时间事件，覆盖未知",
         )
+
+
+def portfolio_context():
+    with DatabaseManager.get_instance().session_scope() as session:
+        session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        pref = session.get(TradeAlertPreference, "intraday")
+        if pref is None:
+            return None
+        realized = session.scalar(select(func.sum(cast(Trade.payload["return_pct"].as_string(), Float))).where(
+            Trade.status == "closed",
+        )) or 0
+        positions = [s["position"] for s in session.scalars(select(State.payload)) if s.get("position")]
+        floating = sum(p.get("return_pct", 0) for p in positions)
+        lines = [
+            f"模拟累计收益（各笔标的收益率相加，含估算退出） {realized + floating:+.2f} 个百分点",
+            f"已平仓 {realized:+.2f} · 持仓 {floating:+.2f} 个百分点",
+            "当前持仓",
+        ]
+        for p in sorted(positions, key=lambda p: p["symbol"]):
+            side = "多" if p["side"] > 0 else "空"
+            lines.append(f"{p['symbol']} {side} · 入场 {p['entry_price']} · 最新 {p['last_price']} "
+                         f"· 收益 {p['return_pct']:+.2f}%")
+        if not positions:
+            lines.append("空仓")
+        return coerce_aware_utc(pref.enabled_at), "\n".join(lines)

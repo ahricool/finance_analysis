@@ -11,6 +11,8 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
+from finance_analysis.database.models.user import User
+from finance_analysis.database.models.notification import Notification, TradeAlertPreference
 from finance_analysis.database.models.stock_strategies import (
     StockStrategyDay,
     StockStrategyLaunch,
@@ -34,7 +36,7 @@ def postgres():
     with engine.begin() as conn:
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
     scoped = engine.execution_options(schema_translate_map={None: schema})
-    for model in (StockStrategyLaunch, StockStrategyState, StockStrategyDay, StockStrategyRun):
+    for model in (User, Notification, TradeAlertPreference, StockStrategyLaunch, StockStrategyState, StockStrategyDay, StockStrategyRun):
         model.__table__.create(scoped)
 
     class DB:
@@ -108,13 +110,16 @@ def test_postgres_migration_creates_jsonb_and_downgrades(postgres):
         schema = connection.get_execution_options()["schema_translate_map"][None]
         for model in (StockStrategyRun, StockStrategyDay, StockStrategyState, StockStrategyLaunch):
             model.__table__.drop(connection)
+        existing = set(inspect(connection).get_table_names(schema=schema))
         migration.op = Operations(MigrationContext.configure(connection))
         migration.upgrade()
-        assert len(inspect(connection).get_table_names(schema=schema)) == 4
+        assert set(inspect(connection).get_table_names(schema=schema)) - existing == {
+            "stock_strategy_day", "stock_strategy_run", "stock_strategy_state", "stock_strategy_launch",
+        }
         columns = {c["name"]: c for c in inspect(connection).get_columns("stock_strategy_day", schema=schema)}
         assert isinstance(columns["payload"]["type"], JSONB)
         migration.downgrade()
-        assert inspect(connection).get_table_names(schema=schema) == []
+        assert set(inspect(connection).get_table_names(schema=schema)) == existing
 
 
 @pytest.mark.parametrize("allow_entry", [False, True])

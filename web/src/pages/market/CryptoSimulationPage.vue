@@ -4,7 +4,11 @@ import { usdt, type SimulationAccount } from '@/api/cryptoStrategy';
 import { useCryptoSimulation } from '@/composables/useCryptoSimulation';
 import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
-import { ChevronDown } from 'lucide-vue-next';
+import { ArrowUpRight } from 'lucide-vue-next';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { performanceTone as tone, signedValue, percentage, simulationMetrics } from '@/utils/cryptoSimulation';
 import { formatDateTime } from '@/utils/format';
 
@@ -56,7 +60,7 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
 </script>
 
 <template>
-  <main class="space-y-5 py-6">
+  <main class="page-shell min-w-0 space-y-5">
     <header class="flex flex-wrap items-end justify-between gap-3 border-b pb-5">
       <div>
         <h1 class="text-3xl font-semibold tracking-tight">
@@ -94,31 +98,32 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
             <h2 class="text-lg font-semibold tracking-tight">
               {{ item.name }}
             </h2>
-            <span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
-              <span
-                aria-hidden="true"
-                class="size-1.5 rounded-full"
-                :class="item.status === 'RUNNING' ? 'bg-emerald-500' : item.status === 'MAX_LOSS' ? 'bg-destructive' : 'bg-amber-500'"
-              />{{ status[item.status] ?? item.status }}
-            </span>
+            <Badge variant="secondary">
+              {{ status[item.status] ?? item.status }}
+            </Badge>
           </div>
           <p class="text-xs text-muted-foreground">
             {{ item.symbol }} · {{ holdingLabel(item) }}
           </p>
         </template>
-        <details class="group border-t">
-          <summary class="flex cursor-pointer list-none flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-xs sm:px-5">
-            <span class="text-muted-foreground">已实现 <b
-              class="font-medium tabular-nums"
-              :class="tone(item.realized)"
-            >{{ signedValue(item.realized) }}</b></span>
-            <span class="text-muted-foreground">浮动盈亏 <b
-              class="font-medium tabular-nums"
-              :class="tone(item.unrealized)"
-            >{{ signedValue(item.unrealized) }}</b></span>
-            <span class="ml-auto inline-flex items-center gap-1 font-medium">策略明细 <ChevronDown class="size-3.5 transition-transform group-open:rotate-180" /></span>
-          </summary>
-          <div class="space-y-3 border-t bg-muted/20 p-4 sm:px-5">
+        <Dialog>
+          <DialogTrigger as-child>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="mb-3 ml-4"
+            >
+              查看持仓、成交与规则 <ArrowUpRight class="size-4" />
+            </Button>
+          </DialogTrigger>
+          <DialogContent class="max-h-[90dvh] overflow-y-auto sm:max-w-5xl">
+            <DialogTitle>{{ item.name }}</DialogTitle>
+            <DialogDescription>合约策略模拟 · {{ item.symbol }}</DialogDescription>
+            <p v-if="item.description">
+              {{ item.description }}
+            </p>
+            <TradeAlertSwitch :venue="{ strategy: item.strategy }" />
+            <p>账户权益 {{ usdt(item.equity) }} · 累计收益 {{ signedValue(simulationMetrics(item, snapshot!.initial_equity).pnl) }} USDT · 已实现 {{ signedValue(item.realized) }} · 浮动盈亏 {{ signedValue(item.unrealized) }}</p>
             <div
               v-if="item.open_positions?.length"
               class="space-y-1 rounded-md bg-muted/40 p-3 text-xs"
@@ -139,6 +144,9 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
               </p>
             </div>
 
+            <p v-else>
+              当前持仓：空仓
+            </p>
             <div class="text-sm text-muted-foreground">
               <p>参考报价 {{ usdt(item.price) }} · {{ stamp(item.quote_time) }}</p>
               <p>启动 {{ stamp(item.started) }} · 最近评估 {{ stamp(item.evaluated) }}</p>
@@ -179,8 +187,8 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
                 </p>
               </li>
             </ol>
-          </div>
-        </details>
+          </DialogContent>
+        </Dialog>
       </StrategyPerformanceRow>
     </div>
     <p

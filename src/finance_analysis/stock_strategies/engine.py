@@ -303,3 +303,25 @@ def advance(spec, previous, data, start_date):
         payload=deepcopy(payload),
     )
     return native_scalars(state), native_scalars(snapshot)
+
+
+def settlement_alert(spec, market, day, snapshot):
+    currency = "CNY" if market == "CN" else "USD"
+    payload = snapshot["payload"]
+    title = f"{market} 策略模拟 · {spec.name} · {day} 成交"
+    lines = ["历史补算" if payload.get("replayed") else "盘后结算"]
+    for f in payload["fills"]:
+        side = "开仓" if f["action"] == "BUY" else "平仓"
+        lines.append(f"{side} {f['name']} {f['code']} · {f['quantity']:.4f} 股 × {f['price']:.4f} {currency}"
+                     f" · 成交额 {f['amount']:.2f} · 信号日 {f['signal_date']} · {'、'.join(f['reasons'])}")
+        if f["pnl"] is not None:
+            lines.append(f"本笔已实现盈亏 {f['pnl']:+.2f} {currency}")
+    lines.extend([f"账户权益 {snapshot['nav']:.2f} {currency} · 现金 {payload['cash']:.2f} {currency}",
+                  f"累计总收益 {snapshot['nav'] - INITIAL_CAPITAL:+.2f} {currency}（{snapshot['total_return']:+.2%}）",
+                  "当前持仓"])
+    for code, p in payload["positions"].items():
+        lines.append(f"{p['name']} {code} · {p['quantity']:.4f} 股 · 成本 {p['entry_price']:.4f} "
+                     f"· 估值 {p['mark']:.4f}（{p['mark_date']}）")
+    if not payload["positions"]:
+        lines.append("空仓")
+    return title, lines

@@ -1,6 +1,7 @@
 """Forward-only contract simulations. Every preset owns a separate transactional ledger."""
 import asyncio
 from decimal import Decimal
+from datetime import datetime, timezone
 import json
 import logging
 import time
@@ -9,6 +10,7 @@ import httpx
 
 from sqlalchemy import select
 
+from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.service import key, read_strategy_minutes
 from finance_analysis.crypto_strategy import turtle
 from finance_analysis.crypto_strategy.catalog import (
@@ -21,6 +23,8 @@ from finance_analysis.crypto_strategy.catalog import (
     decision_period_ms,
 )
 from finance_analysis.database import DatabaseManager
+from finance_analysis.database.models.notification import TradeAlertPreference
+from finance_analysis.notification import simulation as alerts
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.database.repositories import contracts
@@ -657,12 +661,58 @@ def publish_allocation(session, strategy, now):
     account.allocation = {"revision": revision, "decision": account.decision, "quantities": quantities, "targets": targets}
 
 
+def _fill_alert(session, strategy, now, before):
+    positions = list(session.scalars(select(SimulationTrade).where(
+        SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None),
+    ).order_by(SimulationTrade.symbol)))
+    fills = []
+    for t in session.scalars(select(SimulationTrade).where(
+        SimulationTrade.strategy == strategy, SimulationTrade.closed == now,
+    ).order_by(SimulationTrade.id)):
+        side = "平多" if t.quantity > 0 else "平空"
+        fills.append(f"{side} {t.symbol} · {abs(t.quantity):.8f} × {t.exit:.6f} USDT · "
+                     f"本笔盈亏 {t.profit:+.2f} USDT · {t.reason}")
+    floating = D(0)
+    holdings = []
+    for t in positions:
+        mark = _trade_mark_price(t)
+        previous = before.get(t.id, D(0))
+        if abs(t.quantity) > abs(previous):
+            side = "开多" if t.quantity > 0 else "开空"
+            fills.append(f"{side} {t.symbol} · {abs(t.quantity - previous):.8f} × {mark:.6f} USDT")
+        pnl = t.quantity * (mark - t.entry)
+        floating += pnl
+        holdings.append(f"{t.symbol} {'多' if t.quantity > 0 else '空'} {abs(t.quantity):.8f} · "
+                        f"均价 {t.entry:.6f} · 标记价 {mark:.6f} · 浮盈亏 {pnl:+.2f} USDT")
+    if not fills:
+        return None
+    realized = session.get(SimulationAccount, strategy).realized
+    total = realized + floating
+    title = f"合约策略模拟 · {SIMULATION_CATALOG[strategy]['name']} · 成交"
+    return alerts.record(session, title, [
+        datetime.fromtimestamp(now / 1000, timezone.utc).isoformat(), *fills,
+        f"账户权益 {INITIAL_EQUITY + total:.2f} USDT · 累计总收益 {total:+.2f} USDT（{total / INITIAL_EQUITY:+.2%}）",
+        f"已实现 {realized:+.2f} USDT · 浮盈亏 {floating:+.2f} USDT", "当前持仓", *(holdings or ["空仓"]),
+    ])
+
+
 def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligible=None):
     with DatabaseManager.get_instance().session_scope() as session:
         if eligible is not None:
             session.info["eligible_symbols"] = eligible
+        enabled = session.get(TradeAlertPreference, f"contract:{strategy}")
+        before = None
+        if enabled and coerce_aware_utc(enabled.enabled_at).timestamp() * 1000 <= now:
+            account = session.get(SimulationAccount, strategy, with_for_update=True)
+            if account and now <= account.evaluated:
+                return
+            before = dict(session.execute(select(SimulationTrade.id, SimulationTrade.quantity).where(
+                SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None),
+            )).all())
         advance_portfolio(session, strategy, snapshots, now)
         publish_allocation(session, strategy, now)
+        message = _fill_alert(session, strategy, now, before) if before is not None else None
+    alerts.push(message)
 
 
 def _open_simulation_symbols() -> set[str]:
@@ -829,6 +879,7 @@ def overview():
             items.append({
                 "strategy": strategy,
                 "name": preset["name"],
+                "description": preset["description"],
                 "symbol": cfg["scope_symbol"],
                 "portfolio": cfg["portfolio"],
                 "research": preset.get("research"),

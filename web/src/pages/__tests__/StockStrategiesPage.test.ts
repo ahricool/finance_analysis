@@ -25,7 +25,7 @@ async function setup() {
     { path: '/strategies/:strategyKey', name: 'strategy-detail', component: StockStrategiesPage },
   ] });
   await router.push('/strategies?market=US'); await router.isReady();
-  const wrapper = mount(StockStrategiesPage, { global: { plugins: [router] } });
+  const wrapper = mount(StockStrategiesPage, { global: { plugins: [router], stubs: { DialogPortal: { template: '<div><slot /></div>' }, TradeAlertSwitch: true, PerformanceChart: true } } });
   return { router, wrapper };
 }
 
@@ -39,7 +39,7 @@ describe('stock strategy page', () => {
     expect(wrapper.text()).toContain('2026-10-19');
     expect(wrapper.text()).toContain('2026-10-20：等待缺失输入');
     expect(wrapper.text()).toContain('+1.00%');
-    expect(wrapper.find('a[href="/strategies/ma_dd30?market=US"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="strategy-row"] a').attributes('href')).toBe('/strategies?market=US&detail=ma_dd30');
     expect(wrapper.text()).not.toContain('检查本市场');
     wrapper.unmount();
   });
@@ -65,7 +65,8 @@ describe('stock strategy page', () => {
     expect(wrapper.findAll('[data-testid="strategy-row"]')).toHaveLength(1);
     await wrapper.find('[data-testid="strategy-row"] a').trigger('click'); await flushPromises();
     expect(router.currentRoute.value.query).toMatchObject({ search: '测试', status: 'failed', sort: 'return_desc' });
-    await wrapper.findAll('a').find(a => a.text().includes('策略列表'))!.trigger('click'); await flushPromises();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    await wrapper.get('[data-slot="dialog-close"]').trigger('click'); await flushPromises();
     expect(wrapper.findAll('[data-testid="strategy-row"]')).toHaveLength(1); wrapper.unmount();
   });
   it('retains the current strategy while refreshing but clears it on strategy change', async () => {
@@ -74,7 +75,7 @@ describe('stock strategy page', () => {
     const { router, wrapper } = await setup(); await router.push('/strategies/ma_dd30?market=US'); await flushPromises();
     let finish: (d: Detail) => void = () => {};
     vi.mocked(api.detail).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    await wrapper.findAll('button').find(b => b.text().includes('刷新'))!.trigger('click');
+    await wrapper.get('[role="dialog"]').findAll('button').find(b => b.text().includes('刷新'))!.trigger('click');
     expect(wrapper.text()).toContain(rawDetail.strategy.name);
     vi.mocked(api.detail).mockRejectedValueOnce(new Error('unavailable'));
     await router.push('/strategies/other?market=US'); await flushPromises();

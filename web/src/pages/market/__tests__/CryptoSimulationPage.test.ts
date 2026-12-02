@@ -47,13 +47,18 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
       trades: [{ ...portfolioItem.trades[0], reason: 'CHANNEL_STOP' }],
     }, { ...waitingItem, strategy: 'fa_strict_trigger_1h', name: 'FA 顺势突破 1h', symbol: '多合约 Top-4 (1h突破)' }],
   });
-  const wrapper = mount(CryptoSimulationPage, { global: { plugins: [createPinia()] } });
+  const wrapper = mount(CryptoSimulationPage, { global: { plugins: [createPinia()], stubs: { DialogPortal: { template: '<div><slot /></div>' }, TradeAlertSwitch: true } } });
   try {
     await flushPromises();
     expect(wrapper.findAll('article')).toHaveLength(5);
+    await wrapper.get('[data-testid="sim-card-turtle_border_pyramid_1x"] button').trigger('click');
+    await flushPromises();
     expect(wrapper.text()).toContain('金字塔 2/3 单元');
     expect(wrapper.text()).toContain('保护价 90750.00 USDT');
     expect(wrapper.text()).toContain('海龟保护止损');
+    await wrapper.get('[data-slot="dialog-close"]').trigger('click');
+    await wrapper.get('[data-testid="sim-card-fa_core_elite_1x"] button').trigger('click');
+    await flushPromises();
     expect(wrapper.text()).toContain('FA 核心精选 1x');
     expect(wrapper.text()).toContain('+48.35%');
     expect(wrapper.text()).toContain('BTCUSDT');

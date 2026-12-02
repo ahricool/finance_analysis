@@ -70,3 +70,27 @@ def test_trend40_version_keeps_legacy_account_and_curve_separate(repository):
     assert repository.state(legacy, "CN")["last_date"] == DAY
     assert len(repository.curve(legacy, "CN")) == 1
     assert current.source_id("CN") != legacy.source_id("CN")
+
+
+def test_opted_in_settlement_sends_committed_fills_only(repository, monkeypatch):
+    from finance_analysis.database.models.notification import Notification, TradeAlertPreference
+    from finance_analysis.notification import simulation as alerts
+
+    messages = []
+    monkeypatch.setattr(alerts, "push", lambda message: messages.append(message) if message else None)
+    repository.initialize(SPEC, "US", DAY)
+    with repository.db.session_scope() as session:
+        session.add(TradeAlertPreference(scope=f"stock:US:{SPEC.key}", uid=1))
+
+    def calculate(state):
+        state, snapshot = advance(SPEC, state, inputs(), DAY)
+        snapshot["payload"]["fills"] = [dict(action="SELL", name="样本", code="A.US", quantity=2, price=3,
+                                            amount=6, signal_date=DAY.isoformat(), pnl=1, reasons=["止盈"])]
+        return state, snapshot
+
+    repository.settle(SPEC, "US", DAY, None, calculate)
+    assert repository.settle(SPEC, "US", DAY, None, calculate) is None
+    with repository.db.get_session() as session:
+        message = session.scalars(select(Notification)).one()
+        assert message.uid is None and messages[0][0] == message.id
+        assert all(text in message.content for text in ("平仓 样本 A.US", "累计总收益", "空仓", "止盈", "USD"))
