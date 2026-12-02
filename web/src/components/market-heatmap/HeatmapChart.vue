@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { formatSecurityLabel } from '@/utils/security';
 import { computed, ref } from 'vue';
 import { useElementSize } from '@vueuse/core';
 import type { HeatmapSnapshot, HeatmapStock } from '@/api/marketHeatmap';
@@ -57,7 +56,7 @@ const groups = computed(() => heatmapGroups(props.snapshot.items, panelWidth.val
                 type="button"
                 class="heatmap-tile text-white outline-none hover:brightness-110 focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
                 :style="{ backgroundColor: changeColor(tile.stock.changePct), left: `${tile.x / panelWidth * 100}%`, top: `${tile.y}px`, width: `${tile.width / panelWidth * 100}%`, height: `${tile.height}px` }"
-                :aria-label="`${formatSecurityLabel(tile.stock.code, tile.stock.name)} ${formatChange(tile.stock.changePct)}，总市值 ${formatCap(tile.stock.marketCap, snapshot.market)}，查看详情`"
+                :aria-label="`${tile.stock.name} ${tile.stock.code} ${formatChange(tile.stock.changePct)}，总市值 ${formatCap(tile.stock.marketCap, snapshot.market)}，查看详情`"
                 :data-code="tile.stock.code"
                 data-testid="heatmap-stock"
                 @click="emit('select', tile.stock)"
@@ -66,7 +65,7 @@ const groups = computed(() => heatmapGroups(props.snapshot.items, panelWidth.val
                   <span
                     class="heatmap-stock-name"
                     data-testid="heatmap-stock-name"
-                  >{{ formatSecurityLabel(tile.stock.code, tile.stock.name) }}</span>
+                  >{{ snapshot.market === 'US' ? tile.stock.code.replace(/\.US$/, '') : (tile.stock.name?.trim() || tile.stock.code) }}</span>
                   <span
                     class="heatmap-stock-change"
                     data-testid="heatmap-stock-change"
@@ -76,7 +75,7 @@ const groups = computed(() => heatmapGroups(props.snapshot.items, panelWidth.val
             </TooltipTrigger>
             <TooltipContent class="flex-col items-start">
               <p class="font-semibold">
-                {{ formatSecurityLabel(tile.stock.code, tile.stock.name) }}
+                {{ tile.stock.name }} · {{ tile.stock.code }}
               </p>
               <p>{{ formatChange(tile.stock.changePct) }} · 总市值 {{ formatCap(tile.stock.marketCap, snapshot.market) }}</p>
             </TooltipContent>

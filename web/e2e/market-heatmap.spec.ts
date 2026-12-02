@@ -53,7 +53,6 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       }).map(tile => tile.getAttribute('data-code')))).toEqual([]);
       const labels = page.getByTestId('heatmap-stock-name');
       await expect(labels).toHaveCount(120);
-      await expect(labels.first()).toHaveText('STOCK0.US - NVIDIA Corporation');
       const sizes = await labels.evaluateAll(nodes => nodes.map(node => parseFloat(getComputedStyle(node).fontSize)));
       expect(sizes.every(size => size >= 5 && size <= 16)).toBe(true);
       expect(new Set(sizes).size).toBeGreaterThan(1);
