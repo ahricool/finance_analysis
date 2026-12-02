@@ -13,6 +13,7 @@ import re
 
 
 from finance_analysis.core.retry import retry_call, transient_response
+from finance_analysis.notification.routing import TelegramTopic
 
 logger = logging.getLogger(__name__)
 
@@ -29,14 +30,13 @@ class TelegramSender:
         self._telegram_config = {
             'bot_token': getattr(config, 'telegram_bot_token', None),
             'chat_id': getattr(config, 'telegram_chat_id', None),
-            'message_thread_id': getattr(config, 'telegram_message_thread_id', None),
         }
     
     def _is_telegram_configured(self) -> bool:
         """检查 Telegram 配置是否完整"""
         return bool(self._telegram_config['bot_token'] and self._telegram_config['chat_id'])
    
-    def send_to_telegram(self, content: str, *, timeout_seconds: Optional[float] = None) -> bool:
+    def send_to_telegram(self, content: str, *, topic: TelegramTopic = TelegramTopic.OTHER, timeout_seconds: Optional[float] = None) -> bool:
         """
         推送消息到 Telegram 机器人
         
@@ -60,13 +60,13 @@ class TelegramSender:
         
         bot_token = self._telegram_config['bot_token']
         chat_id = self._telegram_config['chat_id']
-        message_thread_id = self._telegram_config.get('message_thread_id')
+        message_thread_id = int(topic)
         
         try:
             # Telegram API 端点
             api_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
             
-            # 统一使用 ntfy 的 4096 UTF-8 字节上限，覆盖纯文本回退。
+            # 使用 4096 UTF-8 字节上限，覆盖纯文本回退。
             max_length = 4096
             
             if len(content.encode("utf-8")) <= max_length:
@@ -87,7 +87,7 @@ class TelegramSender:
         api_url: str,
         chat_id: str,
         text: str,
-        message_thread_id: Optional[str] = None,
+        message_thread_id: int,
         *,
         timeout_seconds: Optional[float] = None,
     ) -> bool:
@@ -188,7 +188,7 @@ class TelegramSender:
         api_url: str,
         chat_id: str,
         content: str,
-        message_thread_id: Optional[str] = None,
+        message_thread_id: int,
         *,
         timeout_seconds: Optional[float] = None,
     ) -> bool:
@@ -203,13 +203,13 @@ class TelegramSender:
                 return False
         return True
 
-    def _send_telegram_photo(self, image_bytes: bytes) -> bool:
+    def _send_telegram_photo(self, image_bytes: bytes, *, topic: TelegramTopic = TelegramTopic.OTHER) -> bool:
         """Send image via Telegram sendPhoto API (Issue #289)."""
         if not self._is_telegram_configured():
             return False
         bot_token = self._telegram_config['bot_token']
         chat_id = self._telegram_config['chat_id']
-        message_thread_id = self._telegram_config.get('message_thread_id')
+        message_thread_id = int(topic)
         api_url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
         try:
             data = {"chat_id": chat_id}

@@ -272,63 +272,9 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         mock_md2img.assert_not_called()
         mock_post.assert_called_once()
 
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    def test_send_to_ntfy_via_notification_service(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(ntfy_url="https://ntfy.sh/fa-topic")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200)
 
-        service = NotificationService()
-        self.assertIn(NotificationChannel.NTFY, service.get_available_channels())
 
-        ok = service.send("ntfy content")
 
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-        self.assertEqual(mock_post.call_args.args[0], "https://ntfy.sh")
-        self.assertEqual(json.loads(mock_post.call_args.kwargs["data"])["topic"], "fa-topic")
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    def test_ntfy_url_without_topic_is_not_available(self, mock_get_config: mock.MagicMock):
-        mock_get_config.return_value = _make_config(ntfy_url="https://ntfy.sh")
-
-        service = NotificationService()
-
-        self.assertNotIn(NotificationChannel.NTFY, service.get_available_channels())
-        self.assertFalse(service.is_available())
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    def test_ntfy_url_with_unsupported_scheme_is_not_available(
-        self, mock_get_config: mock.MagicMock
-    ):
-        mock_get_config.return_value = _make_config(ntfy_url="ntfy://ntfy.sh/fa-topic")
-
-        service = NotificationService()
-
-        self.assertNotIn(NotificationChannel.NTFY, service.get_available_channels())
-        self.assertFalse(service.is_available())
-
-    @mock.patch("finance_analysis.notification.service.get_report_config")
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    def test_send_to_ntfy_does_not_trigger_markdown_to_image(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock, mock_get_report_config: mock.MagicMock
-    ):
-        cfg = _make_config(ntfy_url="https://ntfy.sh/fa-topic")
-        mock_get_config.return_value = cfg
-        mock_get_report_config.return_value = _make_report_config(markdown_to_image_channels=["ntfy"])
-        mock_post.return_value = _make_response(200)
-
-        service = NotificationService()
-        with mock.patch("finance_analysis.reporting.md2img.markdown_to_image", return_value=b"png") as mock_md2img:
-            ok = service.send("ntfy content")
-
-        self.assertTrue(ok.push_sent)
-        mock_md2img.assert_not_called()
-        mock_post.assert_called_once()
 
     @mock.patch("finance_analysis.notification.service.get_notification_config")
     @mock.patch("requests.post")

@@ -99,7 +99,7 @@ src/finance_analysis/ <!-- pragma: allowlist secret -->
   holdings_review/         双市场私有持仓复盘、冻结输入与结构化LLM建议
   llm/                     API / SSH CLI 调用、重试、审计日志与用量统计
   reporting/               报告语言配置与 Markdown 图片转换
-  notification/            路由、降噪及 Telegram/ntfy 与消息持久化
+  notification/            路由、降噪及 Telegram 与消息持久化
   patches/                 受配置控制的第三方兼容补丁
   users/                   会话 JWT、用户配置和数据归属
 qlib_worker/               独立 Python 3.12 Qlib Celery 包及自身锁文件/测试
@@ -154,7 +154,7 @@ Quant 0081：每日推理输入为任务级临时工件，不再创建 dataset �
 
 所有 `/api/v1/*` 默认由会话中间件保护；认证入口、OpenAPI 与兼容 health 路径的完整豁免表见 `interfaces/api/middlewares/auth.py::EXEMPT_PATHS`。主要路由聚合在 `interfaces/api/v1/router.py`：
 
-- `/auth`：登录、状态、用户资料、密码和通知配置。
+- `/auth`：登录、状态、用户资料、密码。
 - `/stocks`：证券静态信息、实时 Quote、日线历史和证券主数据搜索。
 - `/watch-list`：用户级自选股 CRUD 与跨市场用户标签；列表及实时接口按市场/分组筛选，标签不影响后台任务范围。见 `docs/watch-list.md`。
 - `/calendar`：日历记录和财经事件。
@@ -178,7 +178,7 @@ Quant 0081：每日推理输入为任务级临时工件，不再创建 dataset �
 - LLM：`LLM_*`；统一调用在 `llm/`，不要在业务模块直接创建厂商 SDK client。
 - 行情：`TICKFLOW_*`、`LONGBRIDGE_*`、`MARKET_DATA_*`、`REALTIME_REDIS_URL`、`MARKET_STREAM_*`。
 - 量化：`QUANT_ARTIFACT_ROOT`、`QUANT_MIN_UNIVERSE_COVERAGE`。
-- 通知：`TELEGRAM_*`、`NTFY_*`。
+- 通知：`TELEGRAM_*`。
 
 以各领域 `config.py` 与 `.env.example` 为准。不要提交 `.env`、token、数据库密码或真实通知地址。
 
@@ -331,7 +331,7 @@ contracts/ 共享行情模块由已选举的 Streamer 订阅 Binance USD-M 公�
 
 ## 消息边界
 
-所有系统消息先写 `notification`（`uid` 非空为用户消息，空为全局消息），再执行现有 Noise Control 和 Telegram/ntfy 推送；不保存 delivery 状态。读取仅限本人 + 全局。报告不再写 Timeline 或本地文件；Calendar 只保存 earnings/macro 真实事件。详见 `docs/notifications.md`。
+所有系统消息先写 `notification`（`uid` 非空为用户消息，空为全局消息），再执行现有 Noise Control 和 Telegram 推送；不保存 delivery 状态。读取仅限本人 + 全局。报告不再写 Timeline 或本地文件；Calendar 只保存 earnings/macro 真实事件。详见 `docs/notifications.md`。
 
 ## Market Structure / Trend Health
 
@@ -470,7 +470,7 @@ Trend、ETF、行业和期权研究 preview 使用独立 `research_preview` / `r
 `holdings_review/` 独立于已退役交易引擎，CN14:10、US15:10（提前收盘12:10）按实际收盘前50分钟触发。
 按用户扇出，冻结真实持仓、指数20根日K、持仓20根日K/12根5min、精简当日ETF/Trend/行业Preview。
 每用户每市场一次业务级LLM请求，允许联网并返回结构化HOLD/BUY/REDUCE/SELL/WATCH；BUY只为已有持仓加仓。
-uid+market advisory lock，结果与本人notification同事务保存，每天每市场一份Markdown；个人收件地址隔离，默认管理员可用全局地址。
+uid+market advisory lock，结果与本人notification同事务保存，每天每市场一份Markdown；Telegram 统一发送到市场研究话题 15。
 GET本人历史不重算，默认今日或上一交易日；手动触发仅当前复盘窗口。迁移0088，页面“市场→投资组合”下方。
 缺失/过期输入明确降级，不传复杂研究诊断或全市场逐股快照，不恢复旧analysis/trade_engine。详见`docs/holdings-review.md`。
 

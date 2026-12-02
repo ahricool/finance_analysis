@@ -9,7 +9,7 @@ import hmac
 import logging
 import secrets
 from uuid import uuid4
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -25,36 +25,13 @@ DEFAULT_ADMIN_EMAIL = "whoreahri@gmail.com"
 VALID_GENDERS = {"male", "female", "unknown"}
 
 
-def _normalize_notification_items(items: Any, allowed_keys: List[str]) -> List[Dict[str, str]]:
-    if not isinstance(items, list):
-        return [{key: "" for key in allowed_keys}]
-
-    normalized: List[Dict[str, str]] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        normalized.append({key: str(item.get(key) or "").strip() for key in allowed_keys})
-
-    return normalized or [{key: "" for key in allowed_keys}]
-
-
 def normalize_user_extra(extra: Any) -> Dict[str, Any]:
     raw = extra if isinstance(extra, dict) else {}
     gender = str(raw.get("gender") or "unknown").strip()
     if gender not in VALID_GENDERS:
         gender = "unknown"
 
-    notification_raw = raw.get("notification") if isinstance(raw.get("notification"), dict) else {}
-    return {
-        "gender": gender,
-        "notification": {
-            "ntfy": _normalize_notification_items(notification_raw.get("ntfy"), ["url"]),
-            "telegram": _normalize_notification_items(
-                notification_raw.get("telegram"),
-                ["bot_token", "chat_id"],
-            ),
-        },
-    }
+    return {"gender": gender}
 
 
 def _hash_password(plain: str) -> str:
@@ -150,7 +127,6 @@ class UserRepository:
         *,
         username: Optional[str] = None,
         gender: Optional[str] = None,
-        notification: Optional[Dict[str, Any]] = None,
     ) -> Optional[User]:
         username_val = username.strip() if username is not None else None
         if username is not None and not username_val:
@@ -169,8 +145,6 @@ class UserRepository:
             next_extra = normalize_user_extra(row.extra)
             if gender is not None:
                 next_extra["gender"] = gender
-            if notification is not None:
-                next_extra["notification"] = normalize_user_extra({"notification": notification})["notification"]
             row.extra = {**(row.extra or {}), **next_extra}
             session.flush()
             return row.id

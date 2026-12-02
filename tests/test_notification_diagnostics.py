@@ -29,14 +29,12 @@ class NotificationDiagnosticsTestCase(unittest.TestCase):
         }
 
         self.assertTrue(expected.issubset(spec_channels))
-        self.assertEqual(spec_channels, {"telegram", "ntfy"})
+        self.assertEqual(spec_channels, {"telegram"})
 
     def test_key_specs_include_minimal_and_advanced_keys(self):
         key_tiers = {(spec.key, spec.tier) for spec in KEY_SPECS}
 
-        self.assertIn(("NTFY_URL", "minimal"), key_tiers)
-        self.assertIn(("NTFY_TOKEN", "advanced"), key_tiers)
-        self.assertIn(("WEBHOOK_VERIFY_SSL", "advanced"), key_tiers)
+        self.assertIn(("TELEGRAM_BOT_TOKEN", "minimal"), key_tiers)
         for key in P3_ROUTE_ENV_KEYS:
             self.assertIn((key, "advanced"), key_tiers)
         for key in P4_NOISE_ENV_KEYS:
@@ -60,21 +58,7 @@ class NotificationDiagnosticsTestCase(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("TELEGRAM_CHAT_ID", {item.key for item in result.errors})
 
-    def test_ntfy_url_without_topic_reports_error(self):
-        result = run_notification_diagnostics(_config(ntfy_url="https://ntfy.sh"))
 
-        self.assertFalse(result.ok)
-        self.assertNotIn("ntfy", result.configured_channels)
-        self.assertIn("invalid_ntfy_url", {item.code for item in result.errors})
-        self.assertIn("NTFY_URL", {item.key for item in result.errors})
-
-    def test_ntfy_url_with_unsupported_scheme_reports_error(self):
-        result = run_notification_diagnostics(_config(ntfy_url="ftp://ntfy.example/fa-topic"))
-
-        self.assertFalse(result.ok)
-        self.assertNotIn("ntfy", result.configured_channels)
-        self.assertIn("invalid_ntfy_url", {item.code for item in result.errors})
-        self.assertIn("NTFY_URL", {item.key for item in result.errors})
 
 
 if __name__ == "__main__":

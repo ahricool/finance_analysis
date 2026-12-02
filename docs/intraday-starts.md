@@ -49,7 +49,7 @@ V8 针对 V7“28 只固定池 + 22 分钟窄窗口导致单日成交过于稀�
 
 当模拟交易真正发生 **开仓（`entry`）** 或 **平仓（`exit`）** 并完成数据库提交后，`scheduler.py` 会在独立的后台通知线程池中调用 `intraday_options/notification.py::notify_trade_events()`，复用全局 `NotificationService.send()`（`uid=None`、`route_type="alert"`）：
 
-- 先写入 PostgreSQL `notification` 消息中心，再向全局已配置的 Telegram / ntfy 渠道推送（支持 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`、`TELEGRAM_MESSAGE_THREAD_ID`）。
+- 先写入 PostgreSQL `notification` 消息中心，再向全局已配置的 Telegram 渠道推送（支持 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`）。
 - 仅通知实际成交的开仓与平仓，不推送形态确认、浮盈锁盈调整或行情心跳事件；重启补记的估算退出会显式标注估算原因并使用 `warning` 级别。
 - 通知发送采用 fail-open 与非阻塞隔离：通知异常或网络超时不会回滚模拟成交，也不会阻塞 5 秒行情调度或止损检查；管理员在日内期权交易页开启「开平仓通知」后生效，默认关闭。消息附当前模拟持仓和所有标的逐笔收益率之和（含估算退出），单位为百分点。
 

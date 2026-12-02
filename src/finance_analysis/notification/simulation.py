@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import logging
 
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.database.models.notification import Notification
 from finance_analysis.notification.service import NotificationService
 
@@ -27,6 +28,7 @@ def push(message):
             ident, content, title = message
             key = f"simulation-fill:{ident}"
             NotificationService().push_existing(content, notification_id=ident, title=title,
+                                                topic=TelegramTopic.FILLS,
                                                 route_type="alert", dedup_key=key, cooldown_key=key)
         except Exception:
             logger.exception("模拟成交通知外部推送失败")

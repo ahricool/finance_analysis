@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
 
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -58,24 +57,9 @@ class ChangePasswordRequest(BaseModel):
     new_password_confirm: str = Field(default="", alias="newPasswordConfirm")
 
 
-class NtfyProfileConfig(BaseModel):
-    url: str = ""
-
-
-class TelegramProfileConfig(BaseModel):
-    bot_token: str = ""
-    chat_id: str = ""
-
-
-class NotificationProfileConfig(BaseModel):
-    ntfy: list[NtfyProfileConfig] = Field(default_factory=lambda: [NtfyProfileConfig()])
-    telegram: list[TelegramProfileConfig] = Field(default_factory=lambda: [TelegramProfileConfig()])
-
-
 class ProfileUpdateRequest(BaseModel):
     username: str | None = None
     gender: str | None = None
-    notification: NotificationProfileConfig | None = None
 
 
 def _cookie_params(request: Request) -> dict:
@@ -130,18 +114,6 @@ def _get_request_uid(request: Request) -> int | None:
     return parse_session_uid(request.cookies.get(COOKIE_NAME) or "")
 
 
-def _notification_to_dict(notification: NotificationProfileConfig | None) -> dict[str, Any] | None:
-    if notification is None:
-        return None
-    return {
-        "ntfy": [{"url": item.url} for item in notification.ntfy],
-        "telegram": [
-            {"bot_token": item.bot_token, "chat_id": item.chat_id}
-            for item in notification.telegram
-        ],
-    }
-
-
 @router.get(
     "/status",
     summary="Get auth status",
@@ -172,7 +144,7 @@ async def auth_profile(request: Request):
 @router.patch(
     "/profile",
     summary="Update current user profile",
-    description="Updates nickname, gender, and notification settings for the current user.",
+    description="Updates nickname and gender for the current user.",
 )
 async def auth_update_profile(request: Request, body: ProfileUpdateRequest):
     uid = _get_request_uid(request)
@@ -193,7 +165,6 @@ async def auth_update_profile(request: Request, body: ProfileUpdateRequest):
             uid,
             username=username,
             gender=body.gender,
-            notification=_notification_to_dict(body.notification),
         )
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"error": "invalid_profile", "message": str(exc)})

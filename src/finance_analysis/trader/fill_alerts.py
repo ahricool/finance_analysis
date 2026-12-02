@@ -12,7 +12,8 @@ from finance_analysis.database.models.notification import Notification, TradeAle
 from finance_analysis.database.models.paper_trade import PaperAccountSnapshot, PaperExchangeRecord
 from finance_analysis.database.models.user import User
 from finance_analysis.database.session import DatabaseManager
-from finance_analysis.notification.private import push_private
+from finance_analysis.notification.routing import TelegramTopic
+from finance_analysis.notification.service import NotificationService
 
 VENUES = {
     "paper": ("Paper Trade 模拟账户", PaperExchangeRecord, PaperAccountSnapshot),
@@ -122,4 +123,5 @@ def dispatch(scope):
             if user:
                 session.expunge(user)
         if user and user.role == "admin":
-            push_private(user, message_id, content, route="alert", key=key)
+            NotificationService().push_existing(content, notification_id=message_id, topic=TelegramTopic.FILLS,
+                                                route_type="alert", dedup_key=key, cooldown_key=key)

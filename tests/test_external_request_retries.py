@@ -132,10 +132,9 @@ def test_async_cancellation_is_not_retried(external_retry_waits):
     external_retry_waits[1].assert_not_called()
 
 
-@pytest.mark.parametrize("kind", ["plain", "photo", "ntfy"])
+@pytest.mark.parametrize("kind", ["plain", "photo"])
 def test_notification_paths_share_retry_policy(monkeypatch, external_retry_waits, kind):
     from finance_analysis.notification.senders.telegram import TelegramSender
-    from finance_analysis.notification.senders.ntfy import NtfySender
 
     response = Mock(status_code=200)
     response.json.return_value = {"ok": True}
@@ -146,9 +145,6 @@ def test_notification_paths_share_retry_policy(monkeypatch, external_retry_waits
         assert sender._send_plain_text_fallback("https://test.invalid", {"chat_id": "test"}, "text")
     elif kind == "photo":
         assert sender._send_telegram_photo(b"image")
-    else:
-        sender = NtfySender(SimpleNamespace(ntfy_url="https://test.invalid/topic"))
-        assert sender.send_to_ntfy("test")
     assert post.call_count == 2
     assert external_retry_waits[0].call_args_list == [call(2)]
 

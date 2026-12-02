@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.database.models import FinanceEvent
 from finance_analysis.database.repositories.market_calendar_event import (
     FinanceEventUpsertResult,
@@ -382,6 +383,7 @@ class MarketCalendarSyncService:
             notifier = self._notifier()
             notification_result = notifier.send(
                 render_notification(events, start_date, end_date),
+                topic=TelegramTopic.RESEARCH,
                 route_type="alert",
                 severity="info",
                 dedup_key=f"market_calendar:{digest}",

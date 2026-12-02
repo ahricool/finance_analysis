@@ -116,15 +116,8 @@ class FakeUserRepository:
 
     @staticmethod
     def _normalized_extra(extra):
-        notification = (extra or {}).get("notification") if isinstance(extra, dict) else None
-        if not isinstance(notification, dict):
-            notification = {}
         return {
             "gender": (extra or {}).get("gender", "unknown") if isinstance(extra, dict) else "unknown",
-            "notification": {
-                "ntfy": notification.get("ntfy") or [{"url": ""}],
-                "telegram": notification.get("telegram") or [{"bot_token": "", "chat_id": ""}],
-            },
         }
 
     def to_public_dict(self, user: FakeUser):
@@ -335,10 +328,9 @@ class AuthApiTestCase(unittest.TestCase):
 
         self.assertEqual(data["email"], DEFAULT_ADMIN_EMAIL)
         self.assertEqual(data["extra"]["gender"], "unknown")
-        self.assertEqual(data["extra"]["notification"]["ntfy"], [{"url": ""}])
-        self.assertEqual(data["extra"]["notification"]["telegram"], [{"bot_token": "", "chat_id": ""}])
+        self.assertNotIn("notification", data["extra"])
 
-    def test_profile_update_saves_gender_and_notification_extra(self) -> None:
+    def test_profile_update_saves_gender_in_extra(self) -> None:
         token = auth.create_session(uid=1)
         request = self._build_request(cookies={auth.COOKIE_NAME: token})
 
@@ -348,18 +340,13 @@ class AuthApiTestCase(unittest.TestCase):
                 auth_endpoint.ProfileUpdateRequest(
                     username="Alice",
                     gender="female",
-                    notification=auth_endpoint.NotificationProfileConfig(
-                        ntfy=[auth_endpoint.NtfyProfileConfig(url="https://ntfy.sh/demo")],
-                        telegram=[auth_endpoint.TelegramProfileConfig(bot_token="token", chat_id="42")],
-                    ),
                 ),
             )
         )
 
         self.assertEqual(data["username"], "Alice")
         self.assertEqual(data["extra"]["gender"], "female")
-        self.assertEqual(data["extra"]["notification"]["ntfy"], [{"url": "https://ntfy.sh/demo"}])
-        self.assertEqual(data["extra"]["notification"]["telegram"], [{"bot_token": "token", "chat_id": "42"}])
+        self.assertNotIn("notification", data["extra"])
 
     def test_avatar_upload_stores_webp_and_updates_avatar_url(self) -> None:
         request = self._build_request(cookies={auth.COOKIE_NAME: auth.create_session(uid=1)})

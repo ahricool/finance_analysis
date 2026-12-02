@@ -1,7 +1,7 @@
-"""Deliver private reviews only to their owner's configured recipients."""
+"""Deliver private reviews to the research topic."""
 
 from finance_analysis.database.repositories.user import UserRepository
-from finance_analysis.notification.private import push_private
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.notification.service import NotificationService
 
 
@@ -9,5 +9,5 @@ def push_review(uid, notification_id, market, day, markdown, *, users=None, fact
     user = (users or UserRepository()).get_by_uid(uid)
     if user is None:
         return
-    push_private(user, notification_id, markdown, route="report",
-                 key=f"holdings-review:{uid}:{market}:{day}", factory=factory)
+    factory().push_existing(markdown, notification_id=notification_id, topic=TelegramTopic.RESEARCH,
+                            route_type="report", dedup_key=f"holdings-review:{uid}:{market}:{day}")

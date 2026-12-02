@@ -2,6 +2,7 @@
 
 import json
 import logging
+from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.repositories.signal_center import SignalCenterRepository
 from finance_analysis.llm import LLMClient, LLMError
@@ -138,6 +139,7 @@ class SignalCenterService:
                     self.notifier.push_existing(
                         content,
                         notification_id=notification_id,
+                        topic=TelegramTopic.RESEARCH,
                         route_type="report",
                         dedup_key=f"signal-center:{market}:{day}",
                     )

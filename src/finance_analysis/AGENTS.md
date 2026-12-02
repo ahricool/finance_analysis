@@ -62,7 +62,7 @@ interfaces/api + tasks/celery/jobs
 
 | 模块 | 责任 |
 | --- | --- |
-| `auth.py` | 登录两阶段流程、状态、资料、密码、通知设置 |
+| `auth.py` | 登录两阶段流程、状态、资料、密码 |
 | `stocks.py` | 证券静态信息、实时 Quote、日线历史和证券主数据搜索 |
 | `watch_list.py` | 用户自选股 CRUD |
 | `calendar.py` | 日历条目和财经事件 |
@@ -224,7 +224,7 @@ Qlib worker 不可访问 PostgreSQL。主 Worker 不同步等待 Qlib，训练�
 ## 报告和通知
 
 - `reporting/` 只保留共享语言配置和 Markdown 图片转换；个股报告渲染器、schema 及 Jinja 模板已删除。
-- `notification/` 先将消息写入 `notification`，再按 route 过滤 Telegram/ntfy 并执行原有去重/冷却；推送状态不入库。
+- `notification/` 先将消息写入 `notification`，再按 route 过滤 Telegram 并执行原有去重/冷却；推送状态不入库。
 - 通知失败通常应隔离到单渠道，不应抹掉成功分析；保持现有 fail-open/finalize 语义。
 
 ## 测试定位
@@ -314,7 +314,7 @@ LLM允许web_search，但只能建议已有position；BUY为加仓，数量不�
 日内期权面板虚拟交易：`intraday_options/scheduler.py` 在独立 Trader 每 5 秒用有界线程池（默认 6 workers）运行，
 动态读取 `us_nasdaq100` 成分股 + `SPY/QQQ` 基准并按日批量加载严格因果 14 日 ATR/昨收上下文，每轮共享一次只读 peer 快照；
 `intraday_simulation_*` 为独立共享研究表，事务锁与唯一约束防重入，不关联 portfolio。开仓/平仓事件在事务提交后由独立有界通知线程池经 `NotificationService` 写入全局 `notification`
-并推送 Telegram/ntfy（fail-open、不阻塞行情与交易状态机）。首次确认／入场依据冻结，停机恢复补记估算退出，
+并推送 Telegram（fail-open、不阻塞行情与交易状态机）。首次确认／入场依据冻结，停机恢复补记估算退出，
 正常与估算分开统计。WS/SSE `scope=intraday-options&delta=true` 每连接维护基线和序号，首次/重连/换交易日或版本全量，
 其余仅传变化字段和新增事件，无变化发轻量快照心跳；兼容旧客户端及REST全量契约，不改变底层交易计算。
 详见 `docs/intraday-options.md` 与 `docs/intraday-starts.md`（仓库根）。
