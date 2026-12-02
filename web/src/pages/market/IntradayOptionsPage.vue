@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { displayTimezoneLabel } from '@/utils/format';
 import StockDailyChart from '@/components/market-data/instrument-table/StockDailyChart.vue';
 import StockLink from '@/components/stocks/StockLink.vue';
@@ -98,6 +99,7 @@ watch(stream.intradayOptions, result => {
       en="Intraday Options"
       description="QQQ（纳指100）成分股 + SPY/QQQ 观察池 · 趋势质量与日内入场机会分开观察；分数不是盈利概率。"
     />
+    <TradeAlertSwitch venue="intraday" />
     <SimulationPanel
       v-if="snapshot"
       :snapshot="snapshot"

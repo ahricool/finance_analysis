@@ -31,6 +31,12 @@ from finance_analysis.notification.service import NotificationResult, Notificati
 from tests.market_stream.fakes import FakeRedis
 
 
+@pytest.fixture(autouse=True)
+def enabled_account_context(monkeypatch):
+    monkeypatch.setattr("finance_analysis.intraday_options.notification.portfolio_context",
+                        lambda: (datetime(2020, 1, 1, tzinfo=timezone.utc), "当前持仓\n空仓"))
+
+
 def _entry_event(*, side: int = 1, target: float | None = 150.28, exit_policy: str | None = "v7_fixed_wave"):
     entry_price = 145.20
     invalidation = round(entry_price * (1 - side * 0.025), 2)
@@ -185,7 +191,7 @@ def test_notify_trade_events_filters_non_trade_events_and_uses_alert_route():
     assert exit_kwargs["dedup_key"] == f"intraday-simulation:exit:{events[4]['trade_id']}"
 
 
-def test_notify_trade_events_respects_env_disable_and_fail_open(monkeypatch):
+def test_notify_trade_events_respects_page_switch_and_fail_open(monkeypatch):
     calls = []
 
     class FakeNotifier:
@@ -195,11 +201,12 @@ def test_notify_trade_events_respects_env_disable_and_fail_open(monkeypatch):
                 raise RuntimeError("telegram timeout")
             return NotificationResult(notification_id=2, push_attempted=True, push_sent=True)
 
-    monkeypatch.setenv("INTRADAY_TRADE_NOTIFICATIONS", "false")
+    context = "finance_analysis.intraday_options.notification.portfolio_context"
+    monkeypatch.setattr(context, lambda: None)
     assert notify_trade_events([_entry_event()], notifier_factory=FakeNotifier, names_loader=lambda _: {}) == 0
     assert calls == []
 
-    monkeypatch.setenv("INTRADAY_TRADE_NOTIFICATIONS", "true")
+    monkeypatch.setattr(context, lambda: (datetime(2020, 1, 1, tzinfo=timezone.utc), "空仓"))
 
     def broken_names(_symbols):
         raise RuntimeError("db temporarily down")

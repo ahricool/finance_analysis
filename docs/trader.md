@@ -31,3 +31,6 @@ Demo 实际报价/标记价与成交来源保持原有执行层定义，不能�
 - 本地可用 `uv run finance-analysis-trader`，生产通过 Compose 独立启动。更改 Demo/Live 环境变量后重启 Trader。
 
 验证：`uv run pytest tests/trader tests/market_stream tests/intraday_options tests/paper_trade tests/live_trade tests/test_deploy.py -q`。
+
+
+合约策略模拟列表每行一个独立账户，详情弹窗内的「开平仓通知」按策略持久化，默认关闭。开启后，Trader 在模拟结算事务中记录每次开平仓、加仓或部分平仓，再异步推送。消息包括成交时间、价量、已实现及浮动盈亏、当前持仓与累计收益。账户仅更新报价时不生成通知。

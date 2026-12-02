@@ -12,11 +12,16 @@ for (const view of ['simulation', 'strategy']) {
       description: '在共同可交易的合约中按策略窗口选仓。', backtest: 62, paper: null, live: null,
     }));
     let runtimeRequests = 0;
+    let enabled = false;
     await page.route('**/api/v1/**', async route => {
       const url = new URL(route.request().url());
       if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
         loggedIn: true, user: { uid: 7, username: 'Tester', role: 'admin' },
       } });
+      if (url.pathname === '/api/v1/crypto/simulation/preset0/trade-alerts') {
+        if (route.request().method() === 'PUT') enabled = route.request().postDataJSON().enabled;
+        return route.fulfill({ json: { enabled, editable: true } });
+      }
       if (url.pathname === '/api/v1/crypto/simulation') { runtimeRequests++; return route.fulfill({ json: { initial_equity: 1000, items } }); }
       if (url.pathname === '/api/v1/crypto/strategy/backtests') return route.fulfill({ json: { items: items.map(i => ({
         ...i, research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '原生 Top-3' },
@@ -47,8 +52,14 @@ for (const view of ['simulation', 'strategy']) {
       expect(runtimeRequests).toBe(0);
       await expect(rows.getByText('运行时间', { exact: true })).toHaveCount(0);
     } else {
-      await rows.first().locator('summary').click();
-      await expect(rows.first().getByText('最近交易', { exact: true })).toBeVisible();
+      await rows.first().getByRole('button', { name: '查看持仓、成交与规则' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText('最近交易', { exact: true })).toBeVisible();
+      const toggle = dialog.getByRole('switch', { name: '开平仓通知' });
+      await expect(toggle).not.toBeChecked();
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+      expect(enabled).toBe(true);
     }
   });
 }

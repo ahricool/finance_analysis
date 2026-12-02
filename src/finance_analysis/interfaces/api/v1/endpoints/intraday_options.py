@@ -18,7 +18,10 @@ from finance_analysis.intraday_options.industry_map import read_industry_map_met
 from finance_analysis.intraday_options.runtime import read_snapshot
 from finance_analysis.market_stream.config import MarketStreamConfig
 
+from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
+
 router = APIRouter(dependencies=[Depends(require_current_user)])
+router.include_router(alert_routes("intraday"))
 
 
 def load_names(symbols=None):

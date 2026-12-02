@@ -4,6 +4,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes, stock_scope
 from finance_analysis.interfaces.api.deps import require_admin, require_current_user
 from finance_analysis.interfaces.api.v1.schemas.stock_strategies import (
     Detail,
@@ -16,6 +17,7 @@ from finance_analysis.stock_strategies.registry import STRATEGIES
 from finance_analysis.stock_strategies.service import StockStrategyService
 
 router = APIRouter()
+router.include_router(alert_routes(stock_scope), prefix="/{market}/{strategy_key}")
 
 
 def get_service():

@@ -30,7 +30,10 @@ from finance_analysis.paper_trade.ledger import (
 from finance_analysis.paper_trade.runtime import STATUS_KEY, ms, now_ms
 from finance_analysis.paper_trade.strategy import D
 
+from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
+
 router = APIRouter(dependencies=[Depends(require_admin), Depends(private_no_store)])
+router.include_router(alert_routes("paper"))
 router.include_router(execution_routes("paper"))
 
 

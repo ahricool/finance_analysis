@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { Button } from '@/components/ui/button';
@@ -133,6 +134,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         </Button>
       </div>
     </header>
+    <TradeAlertSwitch venue="paper" />
     <AppApiErrorAlert
       v-if="error"
       :error="error"

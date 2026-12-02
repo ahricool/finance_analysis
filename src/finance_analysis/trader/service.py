@@ -1,6 +1,7 @@
 """Independent elected Trader: stock simulation, Demo execution, Live read-only sync."""
 from __future__ import annotations
 
+from functools import partial
 import asyncio
 import logging
 import os
@@ -129,6 +130,12 @@ class TraderService:
         from finance_analysis.crypto_strategy.simulation import run
         await run(self.redis, self.stop_event)
 
+    async def _fill_alerts(self, scope):
+        from finance_analysis.trader.fill_alerts import dispatch
+        while not self.stop_event.is_set():
+            await asyncio.to_thread(dispatch, scope)
+            await self._pause(5)
+
     async def _run_paper(self):
         from finance_analysis.paper_trade.runtime import run_paper_trade
         await run_paper_trade(self.redis, self.leader)
@@ -157,6 +164,8 @@ class TraderService:
                 asyncio.create_task(self._supervise("paper_trade", self._run_paper), name="trader-paper"),
                 asyncio.create_task(self._supervise("live_monitor", self._run_live), name="trader-live"),
             ]
+            for venue in ("paper", "live"):
+                jobs.append(asyncio.create_task(self._supervise(f"{venue}_alerts", partial(self._fill_alerts, venue))))
             control = [
                 asyncio.create_task(self._renew(), name="trader-lease"),
                 asyncio.create_task(self._heartbeat(), name="trader-heartbeat"),

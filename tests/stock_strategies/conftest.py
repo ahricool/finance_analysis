@@ -5,6 +5,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from finance_analysis.database.models.user import User
+from finance_analysis.database.models.notification import Notification, TradeAlertPreference
 from finance_analysis.database.models.stock_strategies import (
     StockStrategyDay,
     StockStrategyLaunch,
@@ -17,7 +19,7 @@ from finance_analysis.database.repositories.stock_strategies import StockStrateg
 @pytest.fixture
 def repository():
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (StockStrategyLaunch, StockStrategyState, StockStrategyDay, StockStrategyRun):
+    for model in (User, Notification, TradeAlertPreference, StockStrategyLaunch, StockStrategyState, StockStrategyDay, StockStrategyRun):
         model.__table__.create(engine)
 
     class DB:

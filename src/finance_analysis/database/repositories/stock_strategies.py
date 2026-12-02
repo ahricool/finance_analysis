@@ -12,7 +12,9 @@ from finance_analysis.database.models.stock_strategies import (
     StockStrategyRun,
     StockStrategyState,
 )
-from finance_analysis.stock_strategies.engine import initial_state
+from finance_analysis.database.models.notification import TradeAlertPreference
+from finance_analysis.notification import simulation as alerts
+from finance_analysis.stock_strategies.engine import initial_state, settlement_alert
 
 
 def values(row):
@@ -94,7 +96,11 @@ class StockStrategyRepository:
                 StockStrategyDay(strategy_key=spec.key, version=spec.version, market=market, trade_date=day, **snapshot)
             )
             self._attempt(session, spec, market, day, "success", None)
-            return snapshot
+            message = None
+            if snapshot["payload"]["fills"] and session.get(TradeAlertPreference, f"stock:{market}:{spec.key}"):
+                message = alerts.record(session, *settlement_alert(spec, market, day, snapshot))
+        alerts.push(message)
+        return snapshot
 
     def _attempt(self, session, spec, market, day, status, reason):
         row = session.get(StockStrategyRun, (spec.key, spec.version, market, day))
