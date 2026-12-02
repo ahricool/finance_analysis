@@ -39,7 +39,7 @@ RECOVERABLE_PRECLAIM_CLOSE_REASONS = frozenset({
     "INTENT_EXPIRED",
     "POSITION_CHANGED_CONFIRM_AGAIN",
     "DEMO_QUOTE_STALE",
-    "DEMO_TRADING_SESSION_UNVERIFIED",
+    "DEMO_TRADING_SESSION_UNVERIFIED",  # Unclaimed close intents persisted by older versions.
     "UNRESOLVED_ORDER",
 })
 
@@ -473,15 +473,6 @@ class PaperRuntime:
             if self.view["configuration"].get("canTrade") is not True:
                 raise ValueError("DEMO_TRADE_PERMISSION_REQUIRED")
             rule = contract_rule(self.rules, symbol)
-            if rule.get("underlyingType") != "COIN":
-                schedule = await self.client.schedule()
-                market = schedule.get("marketSchedules", {}).get(rule.get("underlyingType"), {})
-                if not any(
-                    s["startTime"] <= now_ms() < s["endTime"]
-                    and s["type"] in {"REGULAR", "PRE_MARKET", "AFTER_MARKET", "OVERNIGHT"}
-                    for s in market.get("sessions", [])
-                ):
-                    raise ValueError("DEMO_TRADING_SESSION_UNVERIFIED")
             quote = await self.client.quote(symbol)
             price = D(quote["price"])
             if price <= 0 or abs(now_ms() - int(quote.get("time", 0))) > 60_000:

@@ -88,16 +88,6 @@ async def manual_leverage(env, client, leader, row, symbols, current):
         await asyncio.to_thread(commands.transition, env, row["id"], "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
 
 
-async def tradable_session(client, rule):
-    if rule.get("underlyingType") == "COIN":
-        return True
-    schedule = await client.schedule()
-    sessions = schedule.get("marketSchedules", {}).get(rule.get("underlyingType"), {}).get("sessions", [])
-    return any(s["startTime"] <= millis() < s["endTime"] and s["type"] in {
-        "REGULAR", "PRE_MARKET", "AFTER_MARKET", "OVERNIGHT",
-    } for s in sessions)
-
-
 async def run_cycle(env, client, leader, view, rules):
     if millis() - view.get("sync_started", millis()) > 90_000:
         return False
@@ -162,9 +152,6 @@ async def run_cycle(env, client, leader, view, rules):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "该合约有其他挂单")
                 continue
             rule = contract_rule(rules, symbol)
-            if not await tradable_session(client, rule):
-                await asyncio.to_thread(commands.record_block, env, model, symbol, "合约当前处于非交易时段")
-                continue
             quote = await client.quote(symbol)
             price = D(quote["price"])
             if price <= 0 or abs(millis() - int(quote["time"])) > 60_000:

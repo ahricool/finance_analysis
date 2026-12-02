@@ -87,7 +87,7 @@ class Exchange:
         return self.by_id[key]
 
 
-def seed(db, preset):
+def seed(db, preset, holdings=(("BTCUSDT", 2), ("SOLUSDT", -1))):
     now = utc_now()
     stamp = int(now.timestamp() * 1000)
     with db() as s:
@@ -98,7 +98,7 @@ def seed(db, preset):
         acct = SimulationAccount(strategy=preset, started=stamp, evaluated=stamp, realized=0, status="RUNNING")
         s.add(acct)
         s.flush()
-        for sym, quantity in (("BTCUSDT", 2), ("SOLUSDT", -1)):
+        for sym, quantity in holdings:
             s.add(SimulationTrade(strategy=preset, symbol=sym, quantity=quantity, entry=100,
                                   opened=stamp, stage=0, profile={"mark_price": "100"}))
         publish_allocation(s, preset, stamp)
@@ -135,6 +135,31 @@ async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_ea
         await cycle(env, client)
         assert client.orders[-1]["reduceOnly"] == "true"
         assert not client.held["SOLUSDT"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_tradfi_orders_follow_contract_status_without_an_underlying_session(db, env):
+    seed(db, "fa_core_elite_1x", holdings=(("SPCXUSDT", 1), ("SOXSUSDT", 1)))
+    rules = [
+        {**rule("SPCXUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "PREMARKET"},
+        {**rule("SOXSUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "EQUITY", "status": "TRADING_HALT"},
+    ]
+    client = Exchange(1000, 1)
+    client.schedule = AsyncMock(return_value={"marketSchedules": {}})
+    leader = AsyncMock()
+    leader.renew.return_value = True
+
+    # Each cycle may submit one order. Give both targets a turn in either evaluation order.
+    for _ in rules:
+        await execution.run_cycle(env, client, leader, await client.view(), rules)
+
+    assert {r["symbol"]: (r["action"], r["status"], r["reason"]) for r in commands.recent(env)} == {
+        "SPCXUSDT": ("MARKET", "FILLED", None),
+        "SOXSUSDT": ("CHECK", "BLOCKED", "DEMO_SYMBOL_UNAVAILABLE"),
+    }
+    assert [order["symbol"] for order in client.orders] == ["SPCXUSDT"]
+    client.schedule.assert_not_awaited()
 
 
 @pytest.mark.asyncio
