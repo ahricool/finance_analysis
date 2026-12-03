@@ -6,7 +6,7 @@ import json
 
 from finance_analysis.database.repositories.stock_strategies import StockStrategyRepository
 from finance_analysis.database.repositories.universe import UniverseRepository, UniverseResolver
-from finance_analysis.market_review.trading_calendar import get_trading_days_between
+from finance_analysis.market_review.trading_calendar import get_trading_days_between, get_upcoming_trading_days
 from finance_analysis.stock_strategies.features import DailyInputs, DataNotReady, etf_strength, indicators
 
 BENCHMARKS = {"CN": "510300.SH", "US": "SPY.US"}
@@ -40,7 +40,7 @@ class InputLoader:
         start = day - timedelta(days=550)
         sessions = get_trading_days_between(market.lower(), start, day)[-270:]
         start = sessions[0] if sessions else start
-        future = get_trading_days_between(market.lower(), day + timedelta(days=1), day + timedelta(days=30))
+        future = get_upcoming_trading_days(market.lower(), day, count=1)
         if not future or not sessions or sessions[-1] != day:
             raise DataNotReady("交易日历缺少当前或下一交易日")
         codes = sorted(set(universe["stocks"] + universe["etfs"] + universe["breadth"] + [BENCHMARKS[market]]))

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from finance_analysis.market_review import trading_calendar
 from finance_analysis.market_review.trading_calendar import get_trading_days_between
 from finance_analysis.stock_strategies.features import DataNotReady
 from finance_analysis.stock_strategies.inputs import InputLoader
@@ -11,13 +12,14 @@ from finance_analysis.stock_strategies.inputs import InputLoader
 class Repository:
     db = None
 
-    def __init__(self):
+    def __init__(self, market="us"):
+        self.market = market
         self.calls = []
         self.missing_etf = False
 
     def daily_groups(self, codes, start, end):
         self.calls.append((codes, start, end))
-        sessions = get_trading_days_between("us", start, end)
+        sessions = get_trading_days_between(self.market, start, end)
         for code in codes:
             if self.missing_etf and code == "QQQ.US":
                 continue
@@ -57,6 +59,26 @@ def test_bulk_db_window_bounded_shared_features_and_older_anchor_bridge():
     assert data.provenance["universe_hash"] == "frozen"
     assert data.features["A.US"]["ma200"] > 0
     assert data.next_day == day + timedelta(days=1)
+
+
+def test_cn_settlement_near_calendar_end_uses_the_next_known_session(monkeypatch):
+    calendar = trading_calendar.xcals.get_calendar("XSHG", start="2025-01-01", end="2026-12-31")
+    monkeypatch.setattr(trading_calendar, "xcals", SimpleNamespace(get_calendar={"XSHG": calendar}.__getitem__))
+    repo = Repository(market="cn")
+    loader = InputLoader(repository=repo, resolver=SimpleNamespace())
+    frozen = dict(stocks=["600519.SH"], etfs=["510300.SH"], breadth=["600519.SH"], instruments={}, hash="frozen")
+
+    month_end = loader.load("CN", date(2026, 10, 30), frozen)
+    assert month_end.next_day == date(2026, 11, 2)
+    assert month_end.month_end
+
+    data = loader.load("CN", date(2026, 12, 2), frozen)
+    assert data.next_day == date(2026, 12, 3)
+    assert not data.month_end
+
+    with pytest.raises(DataNotReady, match="下一交易日"):
+        loader.load("CN", date(2026, 12, 31), frozen)
+    assert len(repo.calls) == 2
 
 
 def test_incomplete_etf_window_waits_instead_of_silently_shrinking_pool():
