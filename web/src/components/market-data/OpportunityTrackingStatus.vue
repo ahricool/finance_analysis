@@ -36,7 +36,7 @@ const price = (value: number | null) => value?.toLocaleString('zh-CN', { maximum
         @keydown.stop
       >
         <summary class="cursor-pointer">
-          最近提醒 {{ formatDateTime(state.event_at) }}
+          最近跟踪事件 {{ formatDateTime(state.event_at) }}
         </summary>
         <p v-if="state.action">
           {{ state.action }}

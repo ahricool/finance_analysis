@@ -9,11 +9,9 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
-from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.notification import Notification
 from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference as Preference
 from finance_analysis.database.repositories.opportunity_alert import record_batch, set_enabled, tracking_views
-from finance_analysis.database.repositories.stock import InstrumentRepository
 from finance_analysis.intraday_options.opportunity_tracking import alert_candidates, transition
 
 START = datetime(2026, 11, 30, 12, tzinfo=UTC)
@@ -81,33 +79,29 @@ def test_reverse_confirmation_and_stop_are_reported_together():
     assert "触及保护位" in event["exit"]["reason"] and "出现反向形态" in event["exit"]["reason"]
 
 
-def test_batch_commits_all_enabled_symbols_and_messages_once_and_rollback_is_retryable(monkeypatch):
+def test_batch_tracks_enabled_symbols_without_creating_minute_notifications():
     db = create_engine("sqlite://")
-    for table in (Preference, FuturesContract, Notification):
+    for table in (Preference, Notification):
         table.__table__.create(db)
-    monkeypatch.setattr(InstrumentRepository, "names_in_session", lambda session, codes: {"AAPL.US": "苹果"})
-    symbols = ["AAPL.US", "NVDA.US", "C.US", "D.US", "BTCUSDT", "OFF.US"]
+    symbols = ["AAPL.US", "NVDA.US", "BTCUSDT", "OFF.US"]
     rows = {s: json.dumps(bar(0, [signal(), signal("trend_recovery")])) for s in symbols}
     with Session(db) as session, session.begin():
         session.add_all(Preference(symbol=s) for s in symbols[:-1])
-        session.add(FuturesContract(symbol="EQUITYUSDT", category="EQUITY", underlying_symbol="AAPL.US"))
-        session.add(Preference(symbol="EQUITYUSDT"))
-        rows["EQUITYUSDT"] = rows["AAPL.US"]
     with Session(db) as session:
-        assert len(record_batch(session, rows, START)) == 6
+        record_batch(session, rows, START)
+        assert tracking_views(session)["BTCUSDT"]["stop"] == 99
         session.rollback()
     with Session(db) as session, session.begin():
-        msgs = record_batch(session, rows, START)
-        assert len(msgs) == 6 and any(m[1].startswith("AAPL.US - 苹果") for m in msgs)
-        assert any(m[1].startswith("EQUITYUSDT（AAPL.US - 苹果）") for m in msgs)
-        assert all("箱体突破" in m[2] and "顺势回撤恢复" in m[2] for m in msgs)
+        assert tracking_views(session)["BTCUSDT"]["stop"] is None
+        record_batch(session, rows, START)
     with Session(db) as session, session.begin():
-        assert record_batch(session, rows, START) == []
+        record_batch(session, rows, START)
         states = tracking_views(session)
         assert "OFF.US" not in states and states["BTCUSDT"]["stop"] == 99
+        assert len(states["AAPL.US"]["signals"]) == 2
         set_enabled(session, "BTCUSDT", False)
         assert "BTCUSDT" not in tracking_views(session)
-        assert len(session.scalars(select(Notification)).all()) == 6
+        assert session.scalars(select(Notification)).all() == []
 
 
 def test_migration_preserves_existing_optins():
@@ -162,33 +156,34 @@ def test_reenabled_symbol_skips_observations_before_reenable(monkeypatch):
         set_enabled(session, "AAPL.US", False)
         monkeypatch.setattr(opportunity_alert, "utc_now", lambda: START + timedelta(seconds=3))
         set_enabled(session, "AAPL.US", True)
-        assert record_batch(session, {"AAPL.US": json.dumps(bar(0, [signal()]))}, START + timedelta(seconds=5)) == []
+        record_batch(session, {"AAPL.US": json.dumps(bar(0, [signal()]))}, START + timedelta(seconds=5))
         assert tracking_views(session)["AAPL.US"]["as_of"] is None
 
 
-def test_freshness_quote_recovery_and_committed_message_survives_redis_ack_failure(monkeypatch):
+def test_freshness_quote_recovery_and_committed_state_survives_redis_ack_failure(monkeypatch):
     import asyncio
     from finance_analysis.intraday_options import opportunity_alert
     from tests.market_stream.fakes import FakeRedis
 
     state = None
+    events = []
 
     def record(rows, now):
         nonlocal state
         state, event = transition(state, json.loads(rows["S.US"]))
-        return [event] if event else []
+        if event:
+            events.append(event)
 
     async def run():
         redis = FakeRedis()
-        pending = asyncio.Queue()
         sample = bar(0, [signal()])
         queue = opportunity_alert.queue_observation
         await queue(redis, "S.US", sample, START, START - timedelta(seconds=2))
-        await opportunity_alert.dispatch_minute(redis, START, pending)
+        await opportunity_alert.dispatch_minute(redis, START)
         assert state is None
         await queue(redis, "S.US", sample, START - timedelta(seconds=61), START)
-        await opportunity_alert.dispatch_minute(redis, START, pending)
-        assert not state["position"] and pending.empty()
+        await opportunity_alert.dispatch_minute(redis, START)
+        assert not state["position"] and not events
         await queue(redis, "S.US", sample, START, START + timedelta(seconds=2))
         await queue(redis, "S.US", sample, None, START + timedelta(seconds=2))
 
@@ -197,15 +192,15 @@ def test_freshness_quote_recovery_and_committed_message_survives_redis_ack_failu
         with monkeypatch.context() as patch:
             patch.setattr(redis, "hdel", fail_ack)
             with pytest.raises(RuntimeError):
-                await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=3), pending)
-        assert pending.get_nowait()["action"] == "开始跟踪"
-        await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=5), pending)
-        assert pending.empty()
+                await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=3))
+        assert events.pop(0)["action"] == "开始跟踪"
+        await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=5))
+        assert not events
         next_minute = START + timedelta(minutes=1)
         received = next_minute + timedelta(minutes=5)
         await queue(redis, "S.US", bar(1, [signal("box_retest", minute=1)], low=98), None, received)
-        await opportunity_alert.dispatch_minute(redis, received, pending)
-        exit_event = pending.get_nowait()
+        await opportunity_alert.dispatch_minute(redis, received)
+        exit_event = events.pop(0)
         assert exit_event["exit"]["reason"] == "触及保护位" and exit_event["exit"]["at"] == at(1)
         assert exit_event["signals"] == []
 

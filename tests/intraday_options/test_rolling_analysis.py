@@ -51,7 +51,7 @@ def test_enabled_symbols_with_quotes_but_no_closed_minutes_produce_no_alert(monk
         await MarketStreamService._update_trend_state(owner, symbol, "US", as_of=START)
         now_ms = int(START.timestamp() * 1000)
         assert summarize("BTCUSDT", [{"closed": False}], now_ms, include_alerts=True) is None
-        await opportunity_alert.dispatch_minute(redis, START + timedelta(minutes=1), asyncio.Queue())
+        await opportunity_alert.dispatch_minute(redis, START + timedelta(minutes=1))
         service.assert_not_called()
 
     asyncio.run(check())

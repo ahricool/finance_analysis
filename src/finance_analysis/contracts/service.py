@@ -461,8 +461,10 @@ async def cached_candles(redis, symbol, interval):
     return bars, current_daily
 
 
-async def live_snapshot(redis, symbol=None, interval=None):
+async def live_snapshot(redis, symbol=None, interval=None, *, symbols=None):
     contracts = await asyncio.to_thread(repository.contracts)
+    if symbols is not None:
+        contracts = [row for row in contracts if row["symbol"] in symbols]
     kinds = ("quote", "analysis", "metrics", "mark", "book")
     keys = [key(row["symbol"], kind) for row in contracts for kind in kinds]
     try:
