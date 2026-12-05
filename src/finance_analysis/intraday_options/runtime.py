@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from finance_analysis.intraday_options.opportunities import table_opportunities
 from finance_analysis.intraday_options.config import CONFIG, SYMBOLS, VERSION
 from finance_analysis.intraday_options.simulation import plan as execution_plan, quote_value
-from finance_analysis.intraday_options.scoring import calculate, rolling_bars
+from finance_analysis.intraday_options.scoring import ROLLING_MINUTES, calculate, rolling_bars
 from finance_analysis.intraday_options.rules import SIMULATION_VERSION, plan_order
 from finance_analysis.market_stream.config import market_trading_date
 from finance_analysis.market_stream.session import cache_ttl, display_day, in_session, session_bounds
@@ -119,9 +119,11 @@ def ranked_opportunity(result, simulation, now, quote=None):
     return min(candidates, key=lambda p: (p["structure_id"] != entered, *plan_order(p)), default=None)
 
 
-async def read_snapshot(repository, names, now, symbols=None):
+async def read_snapshot(repository, names, now, symbols=None, *, compute_symbols=()):
     day, market_status = session_context(now)
     target_symbols = tuple(symbols) if symbols is not None else SYMBOLS
+
+    compute_symbols = frozenset(compute_symbols)
 
     async def read_row(symbol):
         raw, quote, subscription, sim_raw = await asyncio.gather(
@@ -130,7 +132,12 @@ async def read_snapshot(repository, names, now, symbols=None):
             repository.get_subscription(symbol),
             repository.redis.get(f"rt:intraday-simulation:{symbol}"),
         )
-        result = json.loads(raw) if raw else None
+        if symbol in compute_symbols:
+            # Opted-in stocks outside the options universe use the same rules on cached native candles.
+            bars = await repository.get_recent_bars(symbol, ROLLING_MINUTES)
+            result = await asyncio.to_thread(calculate, symbol, bars, now)
+        else:
+            result = json.loads(raw) if raw else None
         if result and (result.get("version") != VERSION
                        or now - datetime.fromisoformat(result["as_of"]) > timedelta(days=1)):
             result = None

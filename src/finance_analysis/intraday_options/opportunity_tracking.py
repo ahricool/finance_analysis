@@ -72,7 +72,7 @@ TREND_EXITS = {"neutral": "趋势转震荡", "conflict": "趋势转分歧", "bul
 
 
 def transition(previous, sample):
-    """Return updated state and at most one combined notification per symbol/minute."""
+    """Return updated state and at most one combined tracking event per symbol/minute."""
     previous = previous or {}
     at = sample["at"]
     since = previous.get("as_of", "")

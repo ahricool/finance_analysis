@@ -2,7 +2,7 @@
 import json
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from finance_analysis.core.time import coerce_aware_utc, utc_now
@@ -35,21 +35,16 @@ def tracking_views(session):
 
 def record_observations(rows, now):
     with DatabaseManager.get_instance().session_scope() as session:
-        return record_batch(session, rows, now)
+        record_batch(session, rows, now)
 
 
 def record_batch(session, rows, now):
-    from finance_analysis.database.models.contracts import FuturesContract
-    from finance_analysis.database.models.notification import Notification
-    from finance_analysis.database.repositories.stock import InstrumentRepository
     from finance_analysis.intraday_options.opportunity_tracking import transition
-    from finance_analysis.intraday_options.opportunity_report import render
 
     # Lock enabled rows in a stable order. A retry or second leader sees the committed minute.
     preferences = session.scalars(select(OpportunityAlertPreference).where(
         OpportunityAlertPreference.symbol.in_(rows)
     ).order_by(OpportunityAlertPreference.symbol).with_for_update()).all()
-    events = []
     for pref in preferences:
         sample = json.loads(rows[pref.symbol])
         at = datetime.fromisoformat(sample["at"])
@@ -57,22 +52,54 @@ def record_batch(session, rows, now):
             continue
         if now - at >= timedelta(minutes=1):
             sample["signals"] = []
-        state, event = transition(pref.tracking, sample)
-        pref.tracking = state
-        if event:
-            events.append((pref.symbol, state, event))
-    if not events:
-        return []
-    symbols = [symbol for symbol, _, _ in events]
-    anchors = dict(session.execute(select(FuturesContract.symbol, FuturesContract.underlying_symbol)
-                                   .where(FuturesContract.symbol.in_(symbols))).all())
-    names = InstrumentRepository.names_in_session(session, [*symbols, *anchors.values()])
-    messages = []
-    for symbol, state, event in events:
-        title, content = render(symbol, anchors.get(symbol), names, state, event)
-        row = Notification(uid=None, route_type="alert", severity="warning" if event["exit"] else "info",
-                           title=title, content=content)
-        session.add(row)
-        messages.append(row)
+        pref.tracking, _ = transition(pref.tracking, sample)
+
+
+def _enabled_preferences(boundary):
+    return select(OpportunityAlertPreference).where(or_(
+        OpportunityAlertPreference.enabled_at.is_(None),
+        OpportunityAlertPreference.enabled_at <= boundary,
+    )).order_by(OpportunityAlertPreference.symbol)
+
+
+def enabled_symbols(boundary):
+    with DatabaseManager.get_instance().session_scope() as session:
+        query = _enabled_preferences(boundary).with_only_columns(OpportunityAlertPreference.symbol)
+        return list(session.scalars(query))
+
+
+def save_digest(boundary, rows):
+    with DatabaseManager.get_instance().session_scope() as session:
+        return record_digest(session, boundary, rows)
+
+
+def record_digest(session, boundary, rows):
+    """Commit one shared notification per quarter, using the currently enabled switches."""
+    from finance_analysis.database.models.notification import Notification
+    from finance_analysis.database.repositories.stock import InstrumentRepository
+    from finance_analysis.intraday_options.opportunity_report import digest_title, render_digest
+
+    title = digest_title(boundary)
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(hashtext('rolling-opportunity-digest'))"))
+    if session.scalar(select(Notification.id).where(
+        Notification.uid.is_(None), Notification.route_type == "alert",
+        Notification.created_at >= boundary, Notification.title == title,
+    ).limit(1)) is not None:
+        return None
+
+    preferences = session.scalars(_enabled_preferences(boundary).where(
+        OpportunityAlertPreference.symbol.in_(rows)
+    ).with_for_update()).all()
+    if not preferences:
+        return None
+    selected = [rows[pref.symbol] for pref in preferences]
+    names = InstrumentRepository.names_in_session(session, [
+        code for row in selected for code in (row["symbol"], row.get("underlying_symbol")) if code
+    ])
+    tracking = {pref.symbol: pref.tracking or {} for pref in preferences}
+    content = render_digest(boundary, selected, names, tracking)
+    row = Notification(uid=None, route_type="alert", severity="info", title=title, content=content)
+    session.add(row)
     session.flush()
-    return [(m.id, m.title, m.content, m.severity) for m in messages]
+    return row.id, row.title, row.content, row.severity
