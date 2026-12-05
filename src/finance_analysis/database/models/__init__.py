@@ -149,17 +149,13 @@ from .intraday_simulation import IntradaySimulationState, IntradaySimulationTrad
 
 __all__.extend(['IntradaySimulationState', 'IntradaySimulationTrade', 'IntradaySimulationEvent'])
 
-from .paper_trade import PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot
+from .paper_trade import PaperExchangeRecord, PaperAccountSnapshot, PaperTradeControl
 
-__all__.extend(["PaperStrategy", "PaperIntent", "PaperExchangeRecord", "PaperAccountSnapshot"])
+__all__.extend(["PaperExchangeRecord", "PaperAccountSnapshot", "PaperTradeControl"])
 
 from .live_trade import LiveTradeControl, LiveTradeControlEvent, LiveExchangeRecord, LiveAccountSnapshot
 
 __all__.extend(["LiveTradeControl", "LiveTradeControlEvent", "LiveExchangeRecord", "LiveAccountSnapshot"])
-
-from .paper_trade import PaperTradeControl
-
-__all__.append("PaperTradeControl")
 
 from .minute_forecast import MinuteForecastPreference
 
@@ -167,9 +163,9 @@ from .opportunity_alert import OpportunityAlertPreference
 
 __all__.extend(["MinuteForecastPreference", "OpportunityAlertPreference"])
 
-from .crypto_strategy import CryptoStrategyPeriod
+from .crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 
-__all__.append("CryptoStrategyPeriod")
+__all__.extend(["ContractExecution", "ContractRiskState", "CryptoStrategyPeriod"])
 
 from .crypto_simulation import SimulationAccount, SimulationTrade
 

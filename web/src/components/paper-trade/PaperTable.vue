@@ -13,7 +13,7 @@ import AppPagination from '@/components/app/AppPagination.vue';
 import type { ContractQuote } from '@/api/contracts';
 
 export interface Column { key: string; label: string; numeric?: boolean; time?: boolean }
-const props = defineProps<{ rows: Row[]; columns: Column[]; actions?: boolean; contracts?: Map<string, ContractQuote> }>();
+const props = defineProps<{ rows: Row[]; columns: Column[]; contracts?: Map<string, ContractQuote> }>();
 const contractTable = computed(() => props.columns.some(col => col.key === 'symbol'));
 function contractSymbol(row: Row) { return contractTable.value && typeof row.symbol === 'string' ? row.symbol : ''; }
 function recordKey(row: Row) {
@@ -35,15 +35,15 @@ const visible = computed(() => sort.sorted.slice((page.value - 1) * 10, page.val
 watch(() => sort.sortKey + sort.direction, () => { page.value = 1; });
 watch(pages, value => { page.value = Math.min(page.value, value); });
 const labels: Record<string, string> = {
-  STRATEGY: 'FA 策略', FA_MANUAL: 'FA 手动', EXTERNAL: 'App / 外部', CONFLICT: '外部冲突',
-  OBSERVED: '观察', QUEUED: '待提交', SUBMITTING: '提交中', UNKNOWN: '待核对',
-  SUBMITTED: '已委托', PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCELED: '已取消',
-  FAILED: '失败', BLOCKED: '条件未通过', FINISHED: 'Algo 已结束', PAUSED: '已暂停',
-  WAITING: '等待信号', NEW: '挂单', TRIGGERED: '已触发', EXPIRED: '已失效', REJECTED: '已拒绝',
+  STRATEGY: 'FA 策略', EXTERNAL: 'App / 外部',
+  QUEUED: '待提交', UNKNOWN: '待核对',
+  PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCELED: '已取消',
+  FAILED: '失败', BLOCKED: '条件未通过', FINISHED: 'Algo 已结束',
+  NEW: '挂单', TRIGGERED: '已触发', EXPIRED: '已失效', REJECTED: '已拒绝',
   LONG: '多头', SHORT: '空头', BOTH: '双向 / 净头寸', BUY: '买', SELL: '卖',
-  SIGNAL: '开仓信号', CLOSE: '平仓', PROTECT: '保护单', CANCEL: '撤单', MANUAL: '手动委托',
-  CHECK: '执行条件', STOP: '组合保护单', WORKING: '保护单生效', CANCELING: '撤销中', LEVERAGE: '调整杠杆', MARKET: '组合市价单', SENDING: '发送中', ACCEPTED: '交易所已受理',
-  CONFIRMED: '已确认', UNCONFIRMED: '未确认', RECONCILE: '仅核对交易所状态',
+  CHECK: '执行条件', STOP: '组合保护单', WORKING: '保护单生效', CANCELING: '撤销中',
+  LEVERAGE: '调整杠杆', MARKET: '组合市价单', LIQUIDATE: '强制清仓', SENDING: '发送中', ACCEPTED: '交易所已受理',
+  CONFIRMED: '已确认', UNCONFIRMED: '未确认',
 };
 function display(row: Row, column: Column) {
   const value = sortField(row, column.key);
@@ -74,12 +74,6 @@ function display(row: Row, column: Column) {
               :align="column.numeric ? 'right' : 'left'"
               :class="{ 'instrument-column': column.key === 'symbol' }"
             />
-            <th
-              v-if="actions"
-              class="px-4"
-            >
-              操作
-            </th>
           </tr>
         </thead>
         <tbody>
@@ -105,15 +99,6 @@ function display(row: Row, column: Column) {
                 {{ display(row, column) }}
               </template>
             </td>
-            <td
-              v-if="actions"
-              class="whitespace-nowrap px-4 py-2"
-            >
-              <slot
-                name="actions"
-                :row="row"
-              />
-            </td>
             <template #chart="{ period }">
               <ContractRowChart
                 :row="contract(row)"
@@ -123,7 +108,7 @@ function display(row: Row, column: Column) {
           </InstrumentRow>
           <tr v-if="!rows.length">
             <td
-              :colspan="columns.length + Number(!!actions)"
+              :colspan="columns.length"
               class="py-8 text-center text-muted-foreground"
             >
               暂无记录

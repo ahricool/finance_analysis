@@ -4,6 +4,7 @@
 import atexit
 from contextlib import contextmanager
 import logging
+import threading
 from typing import Callable, Optional, TypeVar
 
 from sqlalchemy import create_engine, event
@@ -29,12 +30,15 @@ class DatabaseManager(LLMUsageMixin):
 
     _instance: Optional["DatabaseManager"] = None
     _initialized: bool = False
+    _lock = threading.RLock()
 
     def __new__(cls, *args, **kwargs):
         """单例模式实现"""
         if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = super().__new__(cls)
+                    cls._instance._initialized = False
         return cls._instance
 
     def __init__(self, db_url: Optional[str] = None):
@@ -47,69 +51,76 @@ class DatabaseManager(LLMUsageMixin):
         if getattr(self, "_initialized", False):
             return
 
-        config = get_database_config()
-        if db_url is None:
-            db_url = config.get_db_url()
+        with self._lock:
+            if getattr(self, "_initialized", False):
+                return
 
-        self._db_url = db_url
+            config = get_database_config()
+            if db_url is None:
+                db_url = config.get_db_url()
 
-        backend = str(db_url).split(":")[0].split("+")[0].lower()
-        is_pg = backend == "postgresql"
-        if not is_pg:
-            raise ValueError(
-                "仅支持 PostgreSQL。请使用 postgresql:// 或 postgresql+psycopg2:// 等 URL；" f"当前为: {db_url!r}"
+            self._db_url = db_url
+
+            backend = str(db_url).split(":")[0].split("+")[0].lower()
+            is_pg = backend == "postgresql"
+            if not is_pg:
+                raise ValueError(
+                    "仅支持 PostgreSQL。请使用 postgresql:// 或 postgresql+psycopg2:// 等 URL；" f"当前为: {db_url!r}"
+                )
+
+            engine_kwargs: dict = {
+                "echo": False,
+                "pool_pre_ping": True,
+                "pool_size": config.db_pool_size,
+                "max_overflow": config.db_max_overflow,
+                "pool_recycle": config.db_pool_recycle,
+            }
+
+            # 创建数据库引擎
+            self._engine = create_engine(
+                db_url,
+                **engine_kwargs,
+            )
+            event.listen(self._engine, "connect", self._set_utc_timezone)
+
+            # 创建 Session 工厂
+            self._SessionLocal = sessionmaker(
+                bind=self._engine,
+                autocommit=False,
+                autoflush=False,
+                expire_on_commit=False,
             )
 
-        engine_kwargs: dict = {
-            "echo": False,
-            "pool_pre_ping": True,
-            "pool_size": config.db_pool_size,
-            "max_overflow": config.db_max_overflow,
-            "pool_recycle": config.db_pool_recycle,
-        }
+            # 数据库结构：Alembic 迁移（替代 create_all）+ 启动初始化
+            bootstrap_database(self)
 
-        # 创建数据库引擎
-        self._engine = create_engine(
-            db_url,
-            **engine_kwargs,
-        )
-        event.listen(self._engine, "connect", self._set_utc_timezone)
+            logger.info(f"数据库初始化完成: {db_url}")
 
-        # 创建 Session 工厂
-        self._SessionLocal = sessionmaker(
-            bind=self._engine,
-            autocommit=False,
-            autoflush=False,
-            expire_on_commit=False,
-        )
-
-        # 数据库结构：Alembic 迁移（替代 create_all）+ 启动初始化
-        bootstrap_database(self)
-
-        logger.info(f"数据库初始化完成: {db_url}")
-
-        # 注册退出钩子，确保程序退出时关闭数据库连接
-        atexit.register(DatabaseManager._cleanup_engine, self._engine)
+            # 注册退出钩子，确保程序退出时关闭数据库连接
+            atexit.register(DatabaseManager._cleanup_engine, self._engine)
 
     @classmethod
     def get_instance(cls) -> "DatabaseManager":
         """获取单例实例"""
-        if cls._instance is None:
-            cls._instance = cls()
-        elif not getattr(cls._instance, "_initialized", False):
-            cls._instance.__init__()
+        if cls._instance is None or not getattr(cls._instance, "_initialized", False):
+            with cls._lock:
+                if cls._instance is None:
+                    cls._instance = cls()
+                elif not getattr(cls._instance, "_initialized", False):
+                    cls._instance.__init__()
         return cls._instance
 
     @classmethod
     def reset_instance(cls) -> None:
         """重置单例（用于测试）"""
-        if cls._instance is not None:
-            if hasattr(cls._instance, "_engine") and cls._instance._engine is not None:
-                dispose = getattr(cls._instance._engine, "dispose", None)
-                if callable(dispose):
-                    dispose()
-            cls._instance._initialized = False
-            cls._instance = None
+        with cls._lock:
+            if cls._instance is not None:
+                if hasattr(cls._instance, "_engine") and cls._instance._engine is not None:
+                    dispose = getattr(cls._instance._engine, "dispose", None)
+                    if callable(dispose):
+                        dispose()
+                cls._instance._initialized = False
+                cls._instance = None
 
     @classmethod
     def _cleanup_engine(cls, engine) -> None:

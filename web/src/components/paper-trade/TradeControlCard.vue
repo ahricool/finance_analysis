@@ -34,6 +34,7 @@ defineEmits<{ change: [enabled: boolean] }>();
       <span :class="['size-2 shrink-0 rounded-full', enabled ? 'bg-brand' : 'bg-muted-foreground/50']" />
       {{ status }}
     </p>
+    <slot name="alert" />
     <StrategySelect :environment="environment" />
     <details class="mt-auto border-t pt-3 text-xs text-muted-foreground">
       <summary class="cursor-pointer font-medium">

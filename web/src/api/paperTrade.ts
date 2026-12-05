@@ -11,14 +11,22 @@ export interface PaperView {
   synced_at: string;
   complete: boolean;
 }
-export interface DemoTradeControl { enabled: boolean; updated_at: string | null }
+export interface DemoTradeControl {
+  enabled: boolean;
+  updated_at: string | null;
+  peak_equity?: string | null;
+  peak_observed_at?: string | null;
+  drawdown_limit_pct?: string;
+  triggered_at?: string | null;
+  trigger_equity?: string | null;
+  trigger_drawdown?: string | null;
+  liquidating?: boolean;
+}
 export interface PaperSnapshot {
   trade_control: DemoTradeControl;
   connection: { status: string; stream_connected: boolean; reason?: string | null };
   view: PaperView | null;
   equity: { time: string; equity: string | null }[];
-  strategies: Row[];
-  intents: Row[];
   orders: Row[];
   algos: Row[];
   trades: Row[];
@@ -30,5 +38,4 @@ export const paperTradeApi = {
   async snapshot(): Promise<PaperSnapshot> { return (await apiClient.get(path)).data; },
   async tradeControl(): Promise<DemoTradeControl> { return (await apiClient.get(path + '/control')).data; },
   async setTradeControl(enabled: boolean): Promise<DemoTradeControl> { return (await apiClient.put(path + '/control', { enabled })).data; },
-  async action(type: 'close' | 'cancel', payload: Row) { return (await apiClient.post(path + '/' + type, payload)).data; },
 };

@@ -142,7 +142,14 @@ class LiveExecutionClient(LiveReader):
         return await self._send("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": leverage}, signed=True)
 
     async def submit(self, order):
-        if order.get("type") != "MARKET" or order.get("positionSide") != "BOTH":
+        pos_side = order.get("positionSide")
+        side = order.get("side")
+        valid_side = (
+            pos_side == "BOTH"
+            or (pos_side == "LONG" and side == "SELL")
+            or (pos_side == "SHORT" and side == "BUY")
+        )
+        if order.get("type") != "MARKET" or not valid_side:
             raise ValueError("INVALID_PORTFOLIO_ORDER")
         return await self._send("POST", "/fapi/v1/order", order, signed=True)
 
@@ -159,6 +166,10 @@ class LiveExecutionClient(LiveReader):
 
     async def cancel_stop(self, algo_id):
         return await self._send("DELETE", "/fapi/v1/algoOrder", {"algoId": algo_id}, signed=True)
+
+    async def cancel(self, symbol, exchange_id, algo=False):
+        params = {"algoId": exchange_id} if algo else {"symbol": symbol, "orderId": exchange_id}
+        return await self._send("DELETE", "/fapi/v1/algoOrder" if algo else "/fapi/v1/order", params, signed=True)
 
     async def order_by_id(self, symbol, order_id):
         return await self._request("GET", "/fapi/v1/order", {"symbol": symbol, "orderId": order_id})

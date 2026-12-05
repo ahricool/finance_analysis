@@ -5,13 +5,39 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
-from finance_analysis.crypto_strategy import commands
+from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.integrations.crypto.binance_demo import DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveReadError
 from finance_analysis.paper_trade.strategy import D, contract_rule, filters, sized_quantity, validate_order
 
 logger = logging.getLogger(__name__)
 EXCHANGE_ERRORS = (DemoError, LiveReadError)
+STOP_REPLACE_MIN_DIFF = D("0.002")
+STOP_REPLACE_MARK_BUFFER = D("0.0015")
+MISSING_ORDER_GRACE_MS = 60_000
+_BG_ALERT_TASKS: set[asyncio.Task] = set()
+
+
+def _dispatch_drawdown_alerts(alerts: list[tuple[int, str, str, str]]) -> None:
+    """Send Telegram alert without blocking emergency liquidation on external I/O."""
+    if not alerts:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        risk.push_drawdown_alerts(alerts)
+        return
+    task = loop.create_task(asyncio.to_thread(risk.push_drawdown_alerts, alerts))
+    _BG_ALERT_TASKS.add(task)
+
+    def _done(done_task: asyncio.Task) -> None:
+        _BG_ALERT_TASKS.discard(done_task)
+        if not done_task.cancelled():
+            exc = done_task.exception()
+            if exc is not None:
+                logger.warning("Drawdown alert background task failed: %s", exc)
+
+    task.add_done_callback(_done)
 
 
 def millis():
@@ -65,6 +91,18 @@ async def reconcile(env, client, row, view):
     except EXCHANGE_ERRORS as exc:
         if exc.code not in {-2013, -2011}:
             raise
+        in_open = any(
+            r.get("clientOrderId") == row["id"] and r.get("symbol") == row["symbol"]
+            for r in (view.get("open_orders") or [])
+        )
+        if (
+            not in_open
+            and row["status"] in ("SENDING", "UNKNOWN")
+            and millis() - datetime.fromisoformat(row["updated_at"]).timestamp() * 1000 > MISSING_ORDER_GRACE_MS
+        ):
+            await asyncio.to_thread(
+                commands.transition, env, row["id"], "FAILED", "订单未到达交易所（核对超时）"
+            )
 
 
 async def manual_leverage(env, client, leader, row, symbols, current):
@@ -88,16 +126,166 @@ async def manual_leverage(env, client, leader, row, symbols, current):
         await asyncio.to_thread(commands.transition, env, row["id"], "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
 
 
-async def run_cycle(env, client, leader, view, rules):
-    if millis() - view.get("sync_started", millis()) > 90_000:
+def _liquidation_quantity(rules, symbol, abs_amt):
+    """Chunk liquidation quantity by MARKET_LOT_SIZE/LOT_SIZE maxQty so large positions don't fail with -4005."""
+    rule = next((r for r in (rules or []) if isinstance(r, dict) and r.get("symbol") == symbol), None)
+    if not rule:
+        return abs_amt
+    try:
+        fmap = filters(rule)
+        lot = fmap.get("MARKET_LOT_SIZE") or fmap.get("LOT_SIZE")
+        if not lot:
+            return abs_amt
+        max_qty = D(lot.get("maxQty", "0"))
+        step = D(lot.get("stepSize", "0"))
+        if max_qty > 0 and abs_amt > max_qty:
+            chunk = (max_qty / step).to_integral_value(rounding=ROUND_FLOOR) * step if step > 0 else max_qty
+            if chunk > 0:
+                return chunk
+    except (ValueError, ArithmeticError, KeyError):
+        pass
+    return abs_amt
+
+
+async def liquidate_account(env, client, leader, view, rules, pending, risk_state):
+    """Cancel all open orders/algos and close every non-zero position while liquidation mode is active."""
+    locked = {r["symbol"] for r in pending if r["action"] != "LEVERAGE" and r["status"] != "WORKING"}
+    working_stops = {r["id"]: r for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
+
+    # 1. Cancel open algo orders (protective stops & conditional orders)
+    for algo in view.get("open_algos") or []:
+        symbol = algo.get("symbol")
+        algo_id = algo.get("algoId")
+        if not symbol or not algo_id or symbol in locked:
+            continue
+        if not await leader.renew():
+            return False
+        client_algo_id = algo.get("clientAlgoId")
+        claimed_stop = False
+        if client_algo_id in working_stops:
+            if not await asyncio.to_thread(commands.claim_stop_cancel, env, client_algo_id):
+                continue
+            claimed_stop = True
+        try:
+            await client.cancel_stop(str(algo_id))
+            return True
+        except EXCHANGE_ERRORS as exc:
+            if exc.code in {418, 429, -1003}:
+                raise
+            if exc.code in {-2011, -2013}:
+                if claimed_stop:
+                    await asyncio.to_thread(commands.transition, env, client_algo_id, "CANCELED", str(exc))
+                continue
+            logger.warning("Drawdown liquidation cancel_stop failed: %s %s %s", env, symbol, exc)
+
+    # 2. Cancel open normal orders so nothing reopens positions or blocks reduce-only closes
+    for order in view.get("open_orders") or []:
+        symbol = order.get("symbol")
+        order_id = order.get("orderId")
+        if not symbol or not order_id or symbol in locked:
+            continue
+        if not await leader.renew():
+            return False
+        cancel_fn = getattr(client, "cancel", None)
+        if not callable(cancel_fn):
+            break
+        try:
+            await cancel_fn(symbol, str(order_id), False)
+            return True
+        except EXCHANGE_ERRORS as exc:
+            if exc.code in {418, 429, -1003}:
+                raise
+            if exc.code in {-2011, -2013}:
+                continue
+            logger.warning("Drawdown liquidation cancel failed: %s %s %s", env, symbol, exc)
+
+    # 3. Close every non-zero position (supports one-way BOTH and hedge-mode LONG/SHORT)
+    held = risk.non_zero_positions(view.get("positions"))
+    pending_trade = [
+        r for r in pending if r["action"] in ("MARKET", "LIQUIDATE", "STOP") and r["status"] in commands.PENDING
+    ]
+    if not held:
+        if not pending_trade and not (view.get("open_orders") or []) and not (view.get("open_algos") or []):
+            await asyncio.to_thread(risk.complete_liquidation, env, risk.parse_equity(view))
         return False
+
+    trigger_iso = risk_state.get("triggered_at") or risk_state.get("risk_updated_at")
+    trigger_tag = int(datetime.fromisoformat(trigger_iso).timestamp() * 1000) if trigger_iso else millis()
+    for pos in sorted(held, key=lambda p: (p["symbol"], p.get("positionSide", "BOTH"))):
+        symbol = pos["symbol"]
+        if symbol in locked:
+            continue
+        amt = D(pos["positionAmt"])
+        close_qty = _liquidation_quantity(rules, symbol, abs(amt))
+        pos_side = pos.get("positionSide", "BOTH")
+        if pos_side == "LONG":
+            side = "SELL"
+        elif pos_side == "SHORT":
+            side = "BUY"
+        else:
+            side = "SELL" if amt > 0 else "BUY"
+        order = {
+            "symbol": symbol,
+            "type": "MARKET",
+            "side": side,
+            "positionSide": pos_side,
+            "quantity": format(close_qty, "f"),
+            "newOrderRespType": "RESULT",
+        }
+        if pos_side == "BOTH":
+            order["reduceOnly"] = "true"
+        if not await leader.renew():
+            return False
+        leg = f"{pos_side}:{close_qty.normalize()}"
+        payload = {"weight": "0", "reduce_only": True, "order": order}
+        key = await asyncio.to_thread(commands.claim_liquidation_order, env, trigger_tag, symbol, leg, payload)
+        if not key:
+            continue
+        try:
+            result = await client.submit({**order, "newClientOrderId": key})
+            await record_order(env, {"id": key, "symbol": symbol}, result)
+        except EXCHANGE_ERRORS as exc:
+            await asyncio.to_thread(
+                commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc)
+            )
+        except ValueError as exc:
+            await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
+        return True
+    return False
+
+
+async def run_risk_guard(env, client, leader, view, rules):
+    """Reconcile active commands, evaluate the 15% drawdown breaker, and execute emergency liquidation if active."""
+    if millis() - view.get("sync_started", millis()) > 90_000:
+        return {"liquidating": False, "acted": False, "pending": None}
     pending = await asyncio.to_thread(commands.active_commands, env)
-    locked = {r["symbol"] for r in pending if r["status"] != "WORKING"}
-    ours = {r["id"] for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
-    other_algos = [a for a in view["open_algos"] if a.get("clientAlgoId") not in ours]
     for row in pending:
         if row["status"] != "QUEUED":
             await reconcile(env, client, row, view)
+    # Refresh active commands after reconciliation so finished orders/cancels don't stall liquidation or trading.
+    pending = await asyncio.to_thread(commands.active_commands, env)
+    risk_state, alerts = await asyncio.to_thread(risk.evaluate_drawdown, env, view)
+    if alerts:
+        _dispatch_drawdown_alerts(alerts)
+    if risk_state.get("liquidating"):
+        acted = await liquidate_account(env, client, leader, view, rules, pending, risk_state)
+        still_liquidating = bool((await asyncio.to_thread(risk.risk_summary, env)).get("liquidating"))
+        return {"liquidating": still_liquidating, "acted": acted, "pending": pending}
+    return {"liquidating": False, "acted": False, "pending": pending}
+
+
+async def run_cycle(env, client, leader, view, rules, *, guard=None):
+    if guard is None:
+        guard = await run_risk_guard(env, client, leader, view, rules)
+    pending = guard["pending"]
+    if pending is None:
+        return False
+    if guard["liquidating"] or guard["acted"]:
+        return guard["acted"]
+    locked = {r["symbol"] for r in pending if r["status"] != "WORKING"}
+    ours = {r["id"] for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
+    other_algos = [a for a in view["open_algos"] if a.get("clientAlgoId") not in ours]
+
     queued = [r for r in pending if r["action"] == "LEVERAGE" and r["status"] == "QUEUED"]
     if queued:
         tradable = {r["symbol"] for r in rules if r.get("status") == "TRADING"}
@@ -118,6 +306,8 @@ async def run_cycle(env, client, leader, view, rules):
     if config.get("dualSidePosition") is not False or config.get("canTrade") is not True:
         return False
     owned, done, frozen_equity = await asyncio.to_thread(commands.execution_state, env, model["period"], model["revision"])
+    if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
+        return False
     for symbol in sorted(set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}):
         try:
             if await maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):
@@ -195,6 +385,8 @@ async def run_cycle(env, client, leader, view, rules):
                 await record_order(env, {"id": key, "symbol": symbol}, result)
             except EXCHANGE_ERRORS as exc:
                 await asyncio.to_thread(commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
+            except ValueError as exc:
+                await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
             return True
         except EXCHANGE_ERRORS as exc:
             if exc.code not in {-1121, -1122, -4140}:
@@ -215,6 +407,15 @@ async def reconcile_stop(env, client, row, view):
     except EXCHANGE_ERRORS as exc:
         if exc.code not in {-2013, -2011}:
             raise
+        if (
+            not opened
+            and row["status"] in ("SENDING", "UNKNOWN", "CANCELING")
+            and millis() - datetime.fromisoformat(row["updated_at"]).timestamp() * 1000 > MISSING_ORDER_GRACE_MS
+        ):
+            next_state = "CANCELED" if row["status"] == "CANCELING" else "FAILED"
+            await asyncio.to_thread(
+                commands.transition, env, row["id"], next_state, "条件单未找到（核对超时）"
+            )
         return
     if order.get("symbol") != row["symbol"] or order.get("clientAlgoId") != row["id"]:
         return
@@ -234,6 +435,23 @@ async def reconcile_stop(env, client, row, view):
     await asyncio.to_thread(commands.transition, env, row["id"], state, None, details)
 
 
+def _rounded_stop_trigger(rule, stop, actual):
+    tick = D(filters(rule)["PRICE_FILTER"]["tickSize"])
+    return (D(stop) / tick).to_integral_value(rounding=ROUND_CEILING if actual > 0 else ROUND_FLOOR) * tick
+
+
+def _mark_price_for(view, symbol):
+    for pos in view.get("positions") or []:
+        if pos.get("symbol") == symbol and pos.get("markPrice"):
+            try:
+                val = D(pos["markPrice"])
+                if val > 0:
+                    return val
+            except (ValueError, ArithmeticError):
+                pass
+    return None
+
+
 async def maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):
     working = {r["symbol"]: r for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
     actual = position_amount(view["positions"], symbol)
@@ -243,17 +461,44 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
     if current:
         order = current["payload"]["order"]
         correct_side = (actual > 0 and order["side"] == "SELL") or (actual < 0 and order["side"] == "BUY")
-        if correct_side and abs(actual) == D(order["quantity"]) and owned.get(symbol) == actual:
+        need_replace = not (correct_side and abs(actual) == D(order["quantity"]) and owned.get(symbol) == actual)
+        if not need_replace and stop and actual:
+            try:
+                rule = contract_rule(rules, symbol)
+                desired_trigger = _rounded_stop_trigger(rule, stop, actual)
+                cur_trigger = D(order["triggerPrice"])
+                tighter = (actual > 0 and desired_trigger > cur_trigger) or (actual < 0 and desired_trigger < cur_trigger)
+                mark = _mark_price_for(view, symbol)
+                safe_side = (
+                    mark is not None
+                    and (
+                        (actual > 0 and desired_trigger < mark * (D(1) - STOP_REPLACE_MARK_BUFFER))
+                        or (actual < 0 and desired_trigger > mark * (D(1) + STOP_REPLACE_MARK_BUFFER))
+                    )
+                )
+                if tighter and safe_side and cur_trigger > 0 and abs(desired_trigger - cur_trigger) / cur_trigger >= STOP_REPLACE_MIN_DIFF:
+                    need_replace = True
+            except (ValueError, ArithmeticError, KeyError):
+                pass
+        if not need_replace:
             return False
         if await leader.renew() and await asyncio.to_thread(commands.claim_stop_cancel, env, current["id"]):
-            await client.cancel_stop(current["payload"]["exchange_id"])
+            try:
+                await client.cancel_stop(current["payload"]["exchange_id"])
+            except EXCHANGE_ERRORS as exc:
+                if exc.code in {-2011, -2013}:
+                    await asyncio.to_thread(commands.transition, env, current["id"], "CANCELED", str(exc))
+                else:
+                    logger.warning("Portfolio stop cancel failed: %s %s %s", env, symbol, exc)
             return True
     elif stop and actual and owned.get(symbol) == actual and D(target["weight"]) * actual > 0:
         if any(r["symbol"] == symbol for r in pending + view["open_algos"] + view["open_orders"]):
             return False
         rule = contract_rule(rules, symbol)
-        tick = D(filters(rule)["PRICE_FILTER"]["tickSize"])
-        trigger = (D(stop) / tick).to_integral_value(rounding=ROUND_CEILING if actual > 0 else ROUND_FLOOR) * tick
+        trigger = _rounded_stop_trigger(rule, stop, actual)
+        mark = _mark_price_for(view, symbol)
+        if mark is not None and ((actual > 0 and trigger >= mark) or (actual < 0 and trigger <= mark)):
+            return False
         order = {"symbol": symbol, "algoType": "CONDITIONAL", "type": "STOP_MARKET", "reduceOnly": "true",
                  "positionSide": "BOTH", "workingType": "MARK_PRICE", "side": "SELL" if actual > 0 else "BUY",
                  "quantity": format(abs(actual), "f"), "triggerPrice": format(trigger, "f")}
@@ -271,5 +516,7 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
                                         {"exchange_id": str(result["algoId"])})
         except EXCHANGE_ERRORS as exc:
             await asyncio.to_thread(commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
+        except ValueError as exc:
+            await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
         return True
     return False

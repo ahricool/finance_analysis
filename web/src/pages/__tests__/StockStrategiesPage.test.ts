@@ -66,6 +66,15 @@ describe('stock strategy page', () => {
     await wrapper.find('[data-testid="strategy-row"] a').trigger('click'); await flushPromises();
     expect(router.currentRoute.value.query).toMatchObject({ search: '测试', status: 'failed', sort: 'return_desc' });
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
+    expect(wrapper.get('[data-testid="strategy-detail-metadata"]').text()).toContain('US_local_f20_s50_long_n1_a0_dd0.3_c7');
+    const rulesTab = wrapper.findAll('[role="tab"]').find(t => t.text() === '策略规则')!;
+    await rulesTab.trigger('mousedown', { button: 0 });
+    await rulesTab.trigger('click');
+    await flushPromises();
+    const rulesText = wrapper.get('[data-testid="strategy-rules-panel"]').text();
+    expect(rulesText).toContain('进场条件');
+    expect(rulesText).toContain('止损条件');
+    expect(rulesText).toContain('止盈条件');
     await wrapper.get('[data-slot="dialog-close"]').trigger('click'); await flushPromises();
     expect(wrapper.findAll('[data-testid="strategy-row"]')).toHaveLength(1); wrapper.unmount();
   });

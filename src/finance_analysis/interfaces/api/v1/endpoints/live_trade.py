@@ -4,11 +4,11 @@ import asyncio
 import json
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from redis.exceptions import RedisError
 
 from finance_analysis.database.repositories import live_trade as repo
-from finance_analysis.crypto_strategy import commands
+from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
 from finance_analysis.interfaces.api.deps import require_admin, private_no_store
 from finance_analysis.interfaces.api.v1.schemas.live_trade import LiveControl, LiveControlUpdate, LiveSnapshot
@@ -16,7 +16,7 @@ from finance_analysis.integrations.market_data.realtime_state.repository import 
 from finance_analysis.market_stream.config import MarketStreamConfig
 from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.live_trade.config import LiveConfig
-from finance_analysis.live_trade.runtime import STATUS_KEY
+from finance_analysis.live_trade.runtime import STATUS_KEY, ms, now_ms
 
 from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
 
@@ -55,7 +55,7 @@ def data():
     )
     return {
         "environment": "LIVE",
-        "control": repo.control(),
+        "control": risk.control_with_risk("live"),
         "view": view,
         "equity": equity,
         "orders": orders,
@@ -75,11 +75,34 @@ async def snapshot():
     return result
 
 
+async def require_connection():
+    view, _ = await asyncio.to_thread(repo.snapshots)
+    synced_at = view.get("synced_at") if isinstance(view, dict) else None
+    if (
+        (await connection())["status"] != "CONNECTED"
+        or not view
+        or not view.get("complete")
+        or not synced_at
+        or now_ms() - ms(synced_at) > 90_000
+    ):
+        raise HTTPException(503, "Live 账户未连接或核对未完成")
+    return view
+
+
+def _mutation(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.get("/control", response_model=LiveControl)
 def control():
-    return repo.control()
+    return risk.control_with_risk("live")
 
 
 @router.put("/control", response_model=LiveControl)
-def update_control(payload: LiveControlUpdate, user=Depends(require_admin)):
-    return repo.set_control(payload.enabled, user.id)
+async def update_control(payload: LiveControlUpdate, user=Depends(require_admin)):
+    if payload.enabled:
+        await require_connection()
+    return await asyncio.to_thread(_mutation, risk.set_trading_control, "live", payload.enabled, user.id)

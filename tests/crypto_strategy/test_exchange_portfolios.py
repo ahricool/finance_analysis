@@ -16,7 +16,7 @@ from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.crypto_strategy.simulation import publish_allocation
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
-from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
+from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import LiveTradeControl
 from finance_analysis.database.models.paper_trade import PaperTradeControl
 from finance_analysis.database.repositories import live_trade, paper_trade
@@ -29,8 +29,8 @@ from finance_analysis.paper_trade.config import DemoConfig
 @pytest.fixture
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for table in (SimulationAccount, SimulationTrade, ContractExecution, CryptoStrategyPeriod, LiveTradeControl,
-                  PaperTradeControl, FuturesContract):
+    for table in (SimulationAccount, SimulationTrade, ContractExecution, ContractRiskState, CryptoStrategyPeriod,
+                  LiveTradeControl, PaperTradeControl, FuturesContract):
         table.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False)
     @contextmanager
@@ -419,10 +419,17 @@ async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(
 
 
 def test_static_backtests_expose_only_code_owned_historical_fields():
+    from finance_analysis.crypto_strategy.catalog import config, strategy_metadata, strategy_rules
     from finance_analysis.interfaces.api.v1.endpoints.crypto_strategy import backtests
 
     result = backtests()["items"]
     assert [row["key"] for row in result] == list(CATALOG)
     for row in result:
-        assert row == {"key": row["key"], **{k: CATALOG[row["key"]][k]
-                                            for k in ("name", "description", "research", "backtest")}}
+        key = row["key"]
+        assert row == {
+            "key": key,
+            **{k: CATALOG[key][k] for k in ("name", "description", "research", "backtest")},
+            "parameters": config(key),
+            "metadata": strategy_metadata(key),
+            "rules": strategy_rules(key),
+        }
