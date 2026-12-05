@@ -426,7 +426,6 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                 {{ statuses[runStatus(detail)] }}
               </Badge>
               <span class="text-muted-foreground">最后成功结算 {{ latest?.tradeDate ?? '尚无' }}</span>
-              <span class="text-muted-foreground">{{ strategyTags(detail.strategy) }}</span>
             </div>
             <StrategyMetadataSummary
               :strategy-key="detail.strategy.key"

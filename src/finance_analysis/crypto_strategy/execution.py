@@ -148,8 +148,8 @@ def _liquidation_quantity(rules, symbol, abs_amt):
 
 
 async def liquidate_account(env, client, leader, view, rules, pending, risk_state):
-    """Cancel all open orders/algos and close every non-zero position while drawdown circuit breaker is active."""
-    locked = {r["symbol"] for r in pending if r["status"] != "WORKING"}
+    """Cancel all open orders/algos and close every non-zero position while liquidation mode is active."""
+    locked = {r["symbol"] for r in pending if r["action"] != "LEVERAGE" and r["status"] != "WORKING"}
     working_stops = {r["id"]: r for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
 
     # 1. Cancel open algo orders (protective stops & conditional orders)
@@ -201,15 +201,15 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
 
     # 3. Close every non-zero position (supports one-way BOTH and hedge-mode LONG/SHORT)
     held = risk.non_zero_positions(view.get("positions"))
-    pending_market = [
-        r for r in pending if r["action"] in ("MARKET", "LIQUIDATE") and r["status"] in commands.PENDING
+    pending_trade = [
+        r for r in pending if r["action"] in ("MARKET", "LIQUIDATE", "STOP") and r["status"] in commands.PENDING
     ]
     if not held:
-        if not pending_market and not (view.get("open_orders") or []) and not (view.get("open_algos") or []):
-            await asyncio.to_thread(risk.complete_liquidation, env)
+        if not pending_trade and not (view.get("open_orders") or []) and not (view.get("open_algos") or []):
+            await asyncio.to_thread(risk.complete_liquidation, env, risk.parse_equity(view))
         return False
 
-    trigger_iso = risk_state.get("triggered_at")
+    trigger_iso = risk_state.get("triggered_at") or risk_state.get("risk_updated_at")
     trigger_tag = int(datetime.fromisoformat(trigger_iso).timestamp() * 1000) if trigger_iso else millis()
     for pos in sorted(held, key=lambda p: (p["symbol"], p.get("positionSide", "BOTH"))):
         symbol = pos["symbol"]
@@ -306,6 +306,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     if config.get("dualSidePosition") is not False or config.get("canTrade") is not True:
         return False
     owned, done, frozen_equity = await asyncio.to_thread(commands.execution_state, env, model["period"], model["revision"])
+    if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
+        return False
     for symbol in sorted(set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}):
         try:
             if await maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):

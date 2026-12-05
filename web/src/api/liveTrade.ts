@@ -15,7 +15,7 @@ export interface LiveControl {
 export interface LiveSnapshot {
   environment: 'LIVE';
   control: LiveControl;
-  connection: { status: string; stream_connected: boolean; reason?: string | null; observation?: { strategy: string; evaluated_at: number; direction: string | null } | null };
+  connection: { status: string; stream_connected: boolean; reason?: string | null };
   view: { account: Row; balances: Row[]; positions: Row[]; open_orders: Row[]; open_algos: Row[];
     complete: boolean; synced_at: string } | null;
   equity: { time: string; equity: string | null }[];

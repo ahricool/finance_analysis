@@ -9,8 +9,23 @@ Market = Literal["CN", "US"]
 
 
 class Rule(BaseModel):
+    key: str | None = None
     label: str
     text: str
+
+
+class StrategyMetadata(BaseModel):
+    strategy_key: str
+    name: str
+    research_id: str
+    research_round: str
+    research_url: str | None = None
+    category: str
+    direction: str
+    cadence: str
+    universe: str
+    exposure: str
+    summary: str
 
 
 class Strategy(BaseModel):
@@ -27,6 +42,7 @@ class Strategy(BaseModel):
     breadth: bool
     breakout: bool
     source_id: str
+    metadata: StrategyMetadata | None = None
     rules: list[Rule]
 
 

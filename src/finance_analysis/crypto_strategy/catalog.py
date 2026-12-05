@@ -256,7 +256,8 @@ _RESEARCH_LINEAGE = {
             "按分钟闭合价贴近 20 日边界试仓、每顺向推进 0.5N 金字塔加仓至多 3 单元，单向收紧 2N/10 日通道止损。"
         ),
         "research_note": (
-            "离线研究 B2（1×、5% POV + 5bp + 2bp）FA19 净年化 +56.20%、最大回撤 21.29%；四币近五年净年化 +44.41%（累计 +506.4%，中位持仓 10.5–11.5 天），"
+            "离线研究 B2（1×、5% POV + 5bp + 2bp）FA19 净年化 +56.20%、最大回撤 21.29%；"
+            "四币近五年净年化 +44.41%、最大回撤 40.09%（累计 +506.4%，中位持仓 10.5–11.5 天），"
             "长趋势爆发力强但回撤显著高于 M02/C4。"
         ),
     },
@@ -320,7 +321,7 @@ def strategy_rules(key: str) -> list[dict]:
                 "label": "进场条件",
                 "text": (
                     "1) 仅限 14 只原生 1× 合约（排除 2×/3× 杠杆 ETF），需具备至少 20 个连续有效 UTC 闭合日线；"
-                    "2) 方向过滤：昨日收盘同时高于 6 日前和 16 日前收盘才允许做多，同时低于两者才允许做空；"
+                    "2) 方向过滤：昨日收盘同时高于其 5 日前和 15 日前收盘（近 5 日、15 日收益同向）才允许做多，同时低于两者才允许做空；"
                     "3) 边界试仓：1 分钟闭合价首次进入 20 日 Donchian 通道前缘（做多 ≥ 20日高点 − 0.5N，做空 ≤ 20日低点 + 0.5N，N 为 20 日 Wilder ATR）时开第 1 单元；"
                     "4) 顺势加仓：持仓后每当 1m 收盘价较上次成交价顺向推进 ≥ 0.5N，可加仓 1 单元，单标的最多 3 单元。"
                 ),
@@ -331,7 +332,8 @@ def strategy_rules(key: str) -> list[dict]:
                 "text": (
                     "无定时轮换或时间止损；完全由动态通道保护止损线驱动退出（CHANNEL_STOP）。"
                     "实时报价触及或穿透保护线立即全仓平仓，并在当前分钟内禁止同标的重复进场。"
-                    "模拟账户已实现亏损触发亏损上限（1000 USDT）时停止策略运行。"
+                    "模拟账户已实现或含浮亏的累计亏损达到亏损上限（1000 USDT）时全部平仓停机；"
+                    "Paper/Live 实盘另受账户级回撤超 15% 强制熔断全仓平仓约束。"
                 ),
             },
             {
@@ -390,7 +392,7 @@ def strategy_rules(key: str) -> list[dict]:
     hold_th = float(cfg.get("hold_th", -0.08))
     inc_bonus = float(cfg.get("incumbent_bonus", 0.06))
     max_ext = float(cfg.get("max_ext_atr", 2.40))
-    max_spread = float(cfg.get("max_spread_bps", 12.0))
+    max_spread = float(cfg.get("max_spread_bps", 10.0))
     cooldown = int(cfg.get("cooldown_minutes", 0))
     req_trig = bool(cfg.get("require_trigger", False))
     top_k = int(cfg.get("top_k", 3))
@@ -411,20 +413,23 @@ def strategy_rules(key: str) -> list[dict]:
     flow_desc = (
         "关闭资金流与资金费率项（w_flow=0, w_carry=0），专注价格趋势与形态触发"
         if (w_flw == 0 and w_cry == 0)
-        else f"含主动买盘权重 {w_flw:.2f} 与趋势门控资金费率权重 {w_cry:.2f}（强趋势下过滤逆势费率陷阱）"
+        else f"含主动买盘权重 {w_flw:.2f} 与双向趋势门控资金费率权重 {w_cry:.2f}（强趋势下过滤逆势费率陷阱）"
     )
-    trigger_desc = (
-        "强制要求受控回踩恢复或压缩/边界突破同向触发（aligned_cont > 0.03 或 aligned_brk > 0.03），纯平滑漂移禁止入场；"
-        if req_trig
-        else f"回踩恢复（权重 {w_cnt:.2f}）与压缩突破（权重 {w_brk:.2f}）作为同向加分项；"
-    )
+    if req_trig:
+        trigger_desc = (
+            "强制要求受控回踩恢复或压缩/边界突破同向触发（aligned_cont > 0.03 或 aligned_brk > 0.03），纯平滑漂移禁止入场；"
+        )
+    elif is_swing:
+        trigger_desc = f"回踩恢复（权重 {w_cnt:.2f}，带符号直接计入入场分）与同向压缩突破（权重 {w_brk:.2f}）作为触发项；"
+    else:
+        trigger_desc = f"回踩恢复（权重 {w_cnt:.2f}）与压缩突破（权重 {w_brk:.2f}）作为同向加分项；"
     cooldown_desc = f"单标的止损平仓后冷却 {cooldown} 分钟内不重开；" if cooldown > 0 else "同一评估窗口内触发保护止损的标的本窗不再重进；"
     wrapper_desc = (
         "仅限 14 只原生 1× 合约，禁用 5 只 2×/3× 杠杆 ETF；"
         if policy == "primary14_1x"
-        else "全 19 合约分层：5 只 2×/3× 杠杆 ETF 入场/持仓额外扣分降权且配对标的互斥；"
+        else "全 19 合约分层：5 只 2×/3× 杠杆 ETF 入场扣分 −0.14、持仓方向性扣分 −0.10（加速劣势退出）、仓位与单槽上限按倍数降权且配对标的互斥；"
     )
-    stop_cap_desc = f"，并配置单笔止损比例参数 {stop_pct}%" if stop_pct else ""
+    stop_cap_desc = f"，并以单笔最大止损比例 {stop_pct}% 作为止损价硬上限（模拟盘与交易所保护单统一收紧至两者更紧者）" if stop_pct else ""
     open_close_desc = (
         "采用仅开平仓模式（持有期内不因权重小幅波动频繁加减仓，大幅降低换手磨损）；"
         if is_swing or cfg.get("open_close_only")
@@ -434,7 +439,10 @@ def strategy_rules(key: str) -> list[dict]:
         "使用 Man AHL 14 日实测有符号小时收益率相关性矩阵动态估算组合波动（φ ∈ [0.35, 0.98] 并与先验融合），"
         "当策略回撤 > 4% 时线性缩减目标波动（最低至 35%），市场强信号占比 < 15% 时额外压降总敞口至 65%。"
         if is_swing
-        else "采用反波动率风险平价（按 24h 风险单位与 0.55×独立+0.45×同向相关性先验）分配权重，市场强信号占比 < 15% 时自动压降总敞口至 65%。"
+        else (
+            "采用反波动率风险平价（按 24h 风险单位与 0.55×独立+0.45×同向相关性先验）分配权重，"
+            "当策略回撤 > 4% 时线性缩减目标波动（最低至 35%），市场强信号占比 < 15% 或强信号合约不足 2 个（全池 ≥ 4 标的）时总敞口压降至 65%。"
+        )
     )
 
     return [
@@ -442,7 +450,7 @@ def strategy_rules(key: str) -> list[dict]:
             "key": "entry",
             "label": "进场条件",
             "text": (
-                f"{eval_text}闭合窗口计算多尺度 √N 修正趋势质量分（宏观权重 {w_mac:.2f}、中观权重 {w_mes:.2f}，{flow_desc}）。"
+                f"{eval_text}闭合窗口计算多尺度 √N 修正趋势质量分（纯日线宏观权重 {w_mac:.2f}、1h 中观权重 {w_mes:.2f}，含横截面相对强弱混合，{flow_desc}）。"
                 f"{trigger_desc}"
                 f"新开仓需满足 |entry_score| ≥ {entry_th:.2f}、|hold_score| ≥ {max(0.14, hold_th + 0.08):.2f} 且两者同向；"
                 f"严禁追高（中观延伸 < {max_ext:.2f} ATR 且微观延伸 < {max_ext + 0.40:.2f} ATR），盘口点差 ≤ {max_spread:.0f} bps；"
@@ -458,15 +466,18 @@ def strategy_rules(key: str) -> list[dict]:
                 f"2) 反向信号平仓（OPPOSITE_SIGNAL）：反向 entry_score ≥ {entry_th + 0.08:.2f} 时先平原仓再反手；"
                 f"3) 排名挤出：若候选更强且超过 Top-{top_k} / 单簇≤{cluster_cap} 席位限制，则平出弱势老仓；"
                 f"4) {open_close_desc}"
-                f"5) 亏损上限（MAX_LOSS）：模拟账户累计亏损达 {max_loss} USDT 时全部平仓停机。"
+                f"5) 合约池移出（UNIVERSE_EXIT）：标的移出共同可交易目录时自动平仓，不留僵尸仓；"
+                f"6) 亏损上限（MAX_LOSS）：模拟账户已实现或含浮亏达到 {max_loss} USDT 时全部平仓停机；"
+                "Paper/Live 实盘另受账户级最高点回撤超 15% 强制熔断全仓平仓并关闭总开关约束。"
             ),
         },
         {
             "key": "stop_loss",
             "label": "止损条件",
             "text": (
-                f"以开仓时 24h 风险单位 R = max(24h-ATR, 1.5% × 现价) 为基准，设置初始硬止损为 {sl_r} × R（INITIAL_STOP）{stop_cap_desc}。"
-                "每 5 秒按实时报价盯市检查，触价立即平仓；Paper/Live 同步在交易所挂单维护独立 reduce-only STOP_MARKET 保护单。"
+                f"以开仓时 24h 混合波动单位 R（1h-ATR×√24 与 14 日日线真实波幅 50/50 混合并截断至 [1.2%, 12%]）为基准，"
+                f"设置初始硬止损为 {sl_r} × R（INITIAL_STOP）{stop_cap_desc}。"
+                "每 5 秒按实时报价盯市检查，触价立即平仓；Paper/Live 同步在交易所挂单维护独立 reduce-only STOP_MARKET 保护单，并在止损收紧 ≥ 0.2% 且距标记价安全缓冲 ≥ 0.15% 时自动撤旧挂新。"
             ),
         },
         {
@@ -476,7 +487,7 @@ def strategy_rules(key: str) -> list[dict]:
                 f"不设固定目标价止盈，采用两档 24h-ATR 棘轮动态锁盈与移动止盈（仅向有利方向单向收紧，每 5 秒检查）："
                 f"1) 1 档锁盈（RATCHET_LOCK）：浮盈达到 +{t1_trig} R 时，保护止损上移锁住 +{t1_lock} R；"
                 f"2) 2 档峰值追踪（RATCHET_TRAIL）：浮盈达到 +{t2_trig} R 时，切换为相对持仓最高/最低峰值回撤 {trail_r} R 移动止盈；"
-                "3) 高潮收紧：当合约中观延伸 ≥ 3.2 ATR 出现加速高潮时，2 档追踪距自动收窄至 max(0.80, 0.65 × trail_r) 以防利润回吐。"
+                "3) 高潮收紧：当合约中观延伸 ≥ 3.2 ATR 出现加速高潮时，2 档追踪距自动收窄至 0.70 × trail_r 以防利润回吐。"
             ),
         },
         {
@@ -486,14 +497,14 @@ def strategy_rules(key: str) -> list[dict]:
                 f"最多同时持有 Top-{top_k} 合约，同一相关性资产簇最多 {cluster_cap} 席，关联配对标的互斥；"
                 f"总名义敞口上限 {max_gross:.2f}×（无杠杆）、单槽上限 {max_slot:.0f}%、目标年化波动 {target_vol:.0f}%。"
                 f"{corr_sizing_desc}"
-                "交易所杠杆滑块（1–10×）仅控制保证金占用，不改变策略目标仓位占比。"
+                "交易所杠杆滑块（1–10×）仅控制保证金占用，不改变策略目标仓位占比；Paper/Live 开启自动交易强制要求空仓且无未成交挂单。"
             ),
         },
         {
             "key": "execution",
             "label": "调仓节奏与执行口径",
             "text": (
-                f"{eval_text}整点后 15 秒窗口内基于闭合 K 线与日线完成组合评估，并将目标权重原子写入 PostgreSQL；每 5 秒轮询报价驱动止损与棘轮。"
+                f"{eval_text}整点后等待 15 秒确保 1m K 线闭合，并在 15–180 秒窗口内完成组合评估，将目标权重原子写入 PostgreSQL；每 5 秒轮询报价驱动止损与棘轮。"
                 "模拟盘初始权益 1,000 USDT、零手续费/滑点/资金费；Paper/Live 按本账户实时权益比例下单，受最小名义、2% 报价偏离保护及交易所规则约束。"
             ),
         },

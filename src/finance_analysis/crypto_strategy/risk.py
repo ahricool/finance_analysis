@@ -12,14 +12,12 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import logging
-import time
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
 from finance_analysis.crypto_strategy import commands
-from finance_analysis.crypto_strategy.catalog import decision_period_ms
 from finance_analysis.database.models.crypto_strategy import (
     ContractExecution,
     ContractRiskState,
@@ -29,12 +27,9 @@ from finance_analysis.database.models.live_trade import LiveAccountSnapshot, Liv
 from finance_analysis.database.models.notification import Notification
 from finance_analysis.database.models.paper_trade import (
     PaperAccountSnapshot,
-    PaperIntent,
-    PaperStrategy,
     PaperTradeControl,
 )
 from finance_analysis.database.models.user import User
-from finance_analysis.database.repositories import paper_trade
 from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.notification.service import NotificationService
 
@@ -101,6 +96,7 @@ def _risk_dict(row: ContractRiskState | None) -> dict:
         "trigger_equity": str(row.trigger_equity) if row and row.trigger_equity is not None else None,
         "trigger_drawdown": str(row.trigger_drawdown) if row and row.trigger_drawdown is not None else None,
         "liquidating": bool(row and row.liquidating),
+        "risk_updated_at": utc_isoformat(row.updated_at) if row and row.updated_at else None,
     }
 
 
@@ -127,41 +123,35 @@ def _latest_snapshot(session, env: str):
     return session.scalar(select(model).order_by(model.id.desc()).limit(1))
 
 
-def _require_fresh_flat_snapshot(session, env: str, now) -> Decimal:
+def require_fresh_flat_snapshot(session, env: str, now, *, action_label: str = "开启自动交易") -> tuple[dict, Decimal]:
     snapshot = _latest_snapshot(session, env)
     if not snapshot or not isinstance(snapshot.payload, dict) or not snapshot.payload.get("complete"):
-        raise ValueError("请等待最新完整账户快照后再开启自动交易")
+        raise ValueError(f"请等待最新完整账户快照后再{action_label}")
     synced_raw = snapshot.payload.get("synced_at")
     if not isinstance(synced_raw, str) or not synced_raw.strip():
-        raise ValueError("账户同步快照时间缺失，请等待重新核对后再开启自动交易")
+        raise ValueError(f"账户同步快照时间缺失，请等待重新核对后再{action_label}")
     try:
         synced = coerce_aware_utc(datetime.fromisoformat(synced_raw))
     except ValueError:
-        raise ValueError("账户同步快照时间无效，请等待重新核对后再开启自动交易") from None
+        raise ValueError(f"账户同步快照时间无效，请等待重新核对后再{action_label}") from None
     age = (now - synced).total_seconds()
     if not (-CLOCK_SKEW_TOLERANCE_SECONDS <= age <= SNAPSHOT_MAX_AGE_SECONDS):
-        raise ValueError("账户快照已过期，请等待重新核对后再开启自动交易")
+        raise ValueError(f"账户快照已过期，请等待重新核对后再{action_label}")
     held = non_zero_positions(snapshot.payload.get("positions"))
     if held:
         syms = sorted({str(p.get("symbol", "")).strip() for p in held if p.get("symbol")})
         detail = f"（{'、'.join(syms)}）" if syms else ""
-        raise ValueError(f"当前账户非空仓{detail}，请先全部平仓后再开启自动交易")
+        raise ValueError(f"当前账户非空仓{detail}，请先全部平仓后再{action_label}")
     open_orders = [r for r in (snapshot.payload.get("open_orders") or []) if isinstance(r, dict)]
     open_algos = [r for r in (snapshot.payload.get("open_algos") or []) if isinstance(r, dict)]
     if open_orders or open_algos:
         syms = sorted({str(r.get("symbol", "")).strip() for r in open_orders + open_algos if r.get("symbol")})
         detail = f"（{'、'.join(syms)}）" if syms else ""
-        raise ValueError(f"当前账户仍有未成交挂单或条件单{detail}，请先全部撤销后再开启自动交易")
+        raise ValueError(f"当前账户仍有未成交挂单或条件单{detail}，请先全部撤销后再{action_label}")
     equity = parse_equity(snapshot.payload)
     if equity is None or equity <= 0:
-        raise ValueError("当前账户权益不可用，无法初始化回撤最高点基线")
-    return equity
-
-
-def _disable_paper_legacy_queues(session, reason: str, now) -> None:
-    for intent in session.scalars(select(PaperIntent).where(PaperIntent.status == "QUEUED").with_for_update()):
-        if paper_trade.opens_position(intent.action, intent.payload):
-            intent.status, intent.reason, intent.updated_at = "BLOCKED", reason, now
+        raise ValueError(f"当前账户权益不可用，无法{action_label}")
+    return snapshot.payload, equity
 
 
 def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) -> dict:
@@ -173,14 +163,14 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
         now = utc_now()
         if enabled:
             if risk_row.liquidating:
-                raise ValueError("账户正在执行回撤熔断清仓，请等待全部平仓核对完成后再开启")
+                raise ValueError("账户正在执行风控清仓，请等待全部平仓核对完成后再开启")
             if control.enabled:
                 return {
                     "enabled": True,
                     "updated_at": utc_isoformat(control.updated_at) if control.updated_at else None,
                     **_risk_dict(risk_row),
                 }
-            equity = _require_fresh_flat_snapshot(session, env, now)
+            _, equity = require_fresh_flat_snapshot(session, env, now, action_label="开启自动交易")
             pending_cmd = session.scalar(
                 select(ContractExecution.id)
                 .where(
@@ -192,18 +182,6 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
             )
             if pending_cmd:
                 raise ValueError("仍有待核对的委托，请等待核对完成后再开启自动交易")
-            if env == "paper":
-                pending_intent = session.scalar(
-                    select(PaperIntent.id)
-                    .where(
-                        PaperIntent.status.in_(
-                            commands.PENDING + ("SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED")
-                        )
-                    )
-                    .limit(1)
-                )
-                if pending_intent:
-                    raise ValueError("仍有待核对的模拟委托，请等待核对完成后再开启自动交易")
             control.enabled = True
             control.updated_at = now
             if env == "live":
@@ -215,17 +193,15 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
                         changed_at=now,
                     )
                 )
-            else:
-                now_ms_val = int(time.time() * 1000)
-                for st in session.scalars(select(PaperStrategy).with_for_update()):
-                    p_ms = decision_period_ms(st.config)
-                    st.cursor = max(st.cursor, now_ms_val // p_ms * p_ms)
-            # Roll over the active strategy period if prior fills exist or we are recovering from a circuit breaker,
+            # Roll over the active strategy period only if it has prior fills (or open owned qty),
             # so `owned_quantities` starts cleanly at `{}` on the verified flat account.
+            # If the active period has zero fills (e.g. just rolled over by `complete_liquidation`),
+            # refresh its start baseline in place so disabled-downtime deposits/withdrawals are never booked as PnL.
             period = commands.selection(session, env)
             if period is not None:
-                prior_owned = commands.owned_quantities(commands.fills(session, env, period.id))
-                if prior_owned or risk_row.triggered_at is not None:
+                period_fills = commands.fills(session, env, period.id)
+                prior_owned = commands.owned_quantities(period_fills)
+                if prior_owned or (period_fills and risk_row.triggered_at is not None):
                     period.end_equity = equity
                     period.ended_at = now
                     session.flush()
@@ -238,6 +214,10 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
                             start_equity=equity,
                         )
                     )
+                elif not period_fills:
+                    period.started_at = now
+                    period.start_equity = equity
+                    period.actor_id = int(actor_id or period.actor_id)
             # Manual enable always starts a fresh high-water mark from current flat equity.
             risk_row.peak_equity = equity
             risk_row.peak_observed_at = now
@@ -261,8 +241,6 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
                             changed_at=now,
                         )
                     )
-                else:
-                    _disable_paper_legacy_queues(session, "GLOBAL_TRADING_DISABLED", now)
         return {
             "enabled": bool(control.enabled),
             "updated_at": utc_isoformat(control.updated_at) if control.updated_at else None,
@@ -376,8 +354,6 @@ def evaluate_drawdown(env: str, view: dict) -> tuple[dict, list[tuple[int, str, 
         control.updated_at = now
         if env == "live":
             session.add(LiveTradeControlEvent(actor_id=0, previous=True, enabled=False, changed_at=now))
-        else:
-            _disable_paper_legacy_queues(session, "DRAWDOWN_CIRCUIT_BREAKER", now)
         period = commands.selection(session, env)
         risk_row.triggered_at = now
         risk_row.trigger_equity = equity
@@ -399,10 +375,27 @@ def evaluate_drawdown(env: str, view: dict) -> tuple[dict, list[tuple[int, str, 
         return _risk_dict(risk_row), messages
 
 
-def complete_liquidation(env: str) -> None:
+def complete_liquidation(env: str, equity: Decimal | None = None) -> None:
     with commands.scope(env) as session:
         commands.control(session, env)
         risk_row = _locked_risk_state(session, env)
         if risk_row.liquidating:
+            now = utc_now()
             risk_row.liquidating = False
-            risk_row.updated_at = utc_now()
+            risk_row.updated_at = now
+            # Roll over any active strategy period immediately on flat completion so
+            # owned_quantities resets cleanly to {} and pre-liquidation equity is isolated.
+            period = commands.selection(session, env)
+            if period is not None and equity is not None and equity > 0:
+                period.end_equity = equity
+                period.ended_at = now
+                session.flush()
+                session.add(
+                    Period(
+                        environment=env,
+                        strategy=period.strategy,
+                        actor_id=period.actor_id,
+                        started_at=now,
+                        start_equity=equity,
+                    )
+                )

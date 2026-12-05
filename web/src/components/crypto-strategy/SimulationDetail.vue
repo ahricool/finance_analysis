@@ -26,7 +26,7 @@ const tabs = [
 const reasons: Record<string, string> = {
   CHANNEL_STOP: '海龟保护止损', INITIAL_STOP: 'ATR 初始止损', RATCHET_LOCK: '1档棘轮锁盈',
   RATCHET_TRAIL: '2档峰值追踪', TREND_EXIT: '趋势转弱退出', STOP_LOSS: '止损',
-  MAX_LOSS: '亏损上限', OPPOSITE_SIGNAL: '反向信号', REBALANCE_TRIM: '调仓减仓',
+  MAX_LOSS: '亏损上限', OPPOSITE_SIGNAL: '反向信号', REBALANCE_TRIM: '调仓减仓', UNIVERSE_EXIT: '合约池移出',
 };
 const stages: Record<number, string> = { 0: '初始保护', 1: '1档锁盈', 2: '2档追踪' };
 const positionStage = (stage: number, units?: number | null) => units ? `金字塔 ${units}/3 单元` : stages[stage] ?? `阶段${stage}`;

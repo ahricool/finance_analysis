@@ -23,7 +23,7 @@ from finance_analysis.database.models.live_trade import (
     LiveExchangeRecord,
     LiveAccountSnapshot,
 )
-from finance_analysis.database.models.paper_trade import PaperIntent, PaperTradeControl, PaperStrategy
+from finance_analysis.database.models.paper_trade import PaperTradeControl
 from finance_analysis.database.repositories import live_trade as repo, contracts
 from finance_analysis.integrations.crypto.binance_live import LiveReader, LiveReadError, LiveExecutionClient
 from finance_analysis.interfaces.api.deps import require_admin
@@ -45,9 +45,7 @@ def live_db(monkeypatch):
         CryptoStrategyPeriod,
         Notification,
         User,
-        PaperIntent,
         PaperTradeControl,
-        PaperStrategy,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
@@ -84,9 +82,20 @@ def test_control_default_persistence_audit_account_isolation(live_db):
     assert repo.set_control(True, 7)["enabled"] is True
     assert repo.control()["enabled"] is True
     from finance_analysis.database.repositories import paper_trade
+    from finance_analysis.database.models.paper_trade import PaperAccountSnapshot
+    from finance_analysis.crypto_strategy import risk
 
     assert paper_trade.trade_control()["enabled"] is False
-    paper_trade.set_trade_control(True)
+    PaperAccountSnapshot.__table__.create(live_db, checkfirst=True)
+    paper_trade.save_snapshot({
+        "complete": True,
+        "synced_at": datetime.now(timezone.utc).isoformat(),
+        "account": {"totalMarginBalance": "1000"},
+        "positions": [],
+        "open_orders": [],
+        "open_algos": [],
+    })
+    risk.set_trading_control("paper", True)
     repo.set_control(True, 7)
     repo.bind("live-account")
     assert repo.control()["enabled"] is True
@@ -100,8 +109,6 @@ def test_control_default_persistence_audit_account_isolation(live_db):
     with pytest.raises(ValueError, match="LIVE_ACCOUNT_CHANGED"):
         repo.bind("other-account")
     assert not repo.records("order")
-    with live_db.connect() as conn:
-        assert conn.execute(PaperIntent.__table__.select()).all() == []
 
 
 @pytest.mark.asyncio

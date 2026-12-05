@@ -7,11 +7,11 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, select
+from sqlalchemy import MetaData, Table, create_engine, select
 
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod
-from finance_analysis.database.models.paper_trade import PaperAccountSnapshot, PaperExchangeRecord, PaperIntent, PaperStrategy
+from finance_analysis.database.models.paper_trade import PaperAccountSnapshot, PaperExchangeRecord
 
 
 def test_retirement_removes_only_strategy_owned_history():
@@ -37,13 +37,21 @@ def test_retirement_on_postgresql():
 
 
 def check_retirement(conn):
-    migration = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0106_retire_contract_presets").module
-    account, trade, period, config, intent, exchange, snapshot = (
-        model.__table__ for model in (SimulationAccount, SimulationTrade, CryptoStrategyPeriod,
-                                      PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot)
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    m0097 = scripts.get_revision("0097_paper_trade").module
+    migration = scripts.get_revision("0106_retire_contract_presets").module
+    account, trade, period = (
+        model.__table__ for model in (SimulationAccount, SimulationTrade, CryptoStrategyPeriod)
     )
-    for table in (account, trade, period, config, intent, exchange, snapshot):
+    for table in (account, trade, period):
         table.create(conn)
+    with Operations.context(MigrationContext.configure(conn)):
+        m0097.upgrade()
+    reflected = MetaData()
+    config = Table("paper_strategy", reflected, autoload_with=conn)
+    intent = Table("paper_intent", reflected, autoload_with=conn)
+    exchange = PaperExchangeRecord.__table__
+    snapshot = PaperAccountSnapshot.__table__
 
     elite = "fa_core_elite_1x"
     start = datetime(2026, 11, 1, tzinfo=timezone.utc)
@@ -60,11 +68,11 @@ def check_retirement(conn):
     survivor = {"strategy_type": elite, "eval_minutes": 240, "stop_pct": "8"}
     for symbol, cfg in (("ETHUSDT", {**survivor, "fast": 9, "drive_move_pct": "1.2"}),
                         ("BTCUSDT", {"strategy_type": "perpetual_drive"}), ("SOLUSDT", {"fast": 9, "slow": 21})):
-        conn.execute(config.insert().values(symbol=symbol, config=cfg, enabled=True))
+        conn.execute(config.insert().values(symbol=symbol, config=cfg, enabled=True, cursor=0, status="WAITING", updated_at=start))
 
     def add(identifier, action, payload, date=start, owner="ETHUSDT", status="QUEUED"):
         conn.execute(intent.insert().values(id=identifier, symbol=owner or "ETHUSDT", strategy=owner,
-                                            created_at=date, action=action, payload=payload, status=status))
+                                            created_at=date, updated_at=date, action=action, payload=payload, status=status))
 
     add("old-entry", "SIGNAL", {"strategy_type": "perpetual_drive"})
     add("implicit-ema", "SIGNAL", {}, owner="SOLUSDT")

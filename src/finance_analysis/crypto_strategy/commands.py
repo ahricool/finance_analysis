@@ -18,7 +18,8 @@ PENDING = ("QUEUED", "SENDING", "UNKNOWN", "ACCEPTED", "CANCELING")
 TRACKED = (*PENDING, "WORKING")
 LIQUIDATION_RETRY_SECONDS = 15
 LIQUIDATION_MARKET_CLOSED_RETRY_SECONDS = 60
-STOP_RETRY_SECONDS = 15
+STOP_RETRY_BACKOFF_SECONDS = (15, 60, 180, 300)
+STOP_MAX_RETRIES = 6
 
 
 def scope(env):
@@ -51,6 +52,9 @@ def queue_leverage(env, symbol, leverage, request_id, actor):
         raise ValueError("杠杆倍数必须是 1 至 10 的整数")
     with scope(env) as session:
         control(session, env)
+        risk_row = session.get(ContractRiskState, env, with_for_update=True)
+        if risk_row and risk_row.liquidating:
+            raise ValueError("账户正在执行风控清仓，请等待全部平仓核对完成后再调整杠杆")
         key = uuid.uuid5(uuid.NAMESPACE_URL, f"{env}:leverage:{request_id}").hex
         row = session.get(Command, key)
         payload = {"leverage": leverage, "actor_id": actor}
@@ -235,10 +239,13 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
                 Command.symbol == symbol,
                 Command.action == "STOP",
             ).order_by(Command.created_at.desc())))
+            if len(prior_stops) >= STOP_MAX_RETRIES:
+                return None
             latest = prior_stops[0] if prior_stops else existing
             if latest.status not in ("FAILED", "REJECTED", "CANCELED", "EXPIRED") or Decimal(latest.payload.get("filled", "0")) != 0:
                 return None
-            if (now - coerce_aware_utc(latest.updated_at)).total_seconds() < STOP_RETRY_SECONDS:
+            cooldown = STOP_RETRY_BACKOFF_SECONDS[min(max(len(prior_stops) - 1, 0), len(STOP_RETRY_BACKOFF_SECONDS) - 1)]
+            if (now - coerce_aware_utc(latest.updated_at)).total_seconds() < cooldown:
                 return None
             key = exchange_key(env, period.id, model["revision"], symbol, f"{leg}:r{len(prior_stops)}")
             if session.get(Command, key) is not None:
@@ -257,7 +264,10 @@ def claim_liquidation_order(env, trigger_tag, symbol, leg, payload):
         if not risk_row or not risk_row.liquidating:
             return None
         if session.scalar(select(Command.id).where(
-            Command.environment == env, Command.symbol == symbol, Command.status.in_(PENDING),
+            Command.environment == env,
+            Command.symbol == symbol,
+            Command.action.in_(("MARKET", "LIQUIDATE", "STOP")),
+            Command.status.in_(PENDING),
         ).limit(1)):
             return None
         now = utc_now()
@@ -293,7 +303,7 @@ def claim_liquidation_order(env, trigger_tag, symbol, leg, payload):
             status="SENDING",
             created_at=now,
             updated_at=now,
-            reason="回撤超 15% 熔断清仓",
+            reason="回撤超 15% 熔断清仓" if risk_row.triggered_at else "系统强制清仓（旧框架退役）",
             payload={**payload, "liquidate": True, "strategy": "RISK_LIQUIDATION"},
         ))
         return key

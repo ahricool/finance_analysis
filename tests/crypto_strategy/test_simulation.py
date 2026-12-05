@@ -85,29 +85,53 @@ def test_migration_matches_registered_metadata(monkeypatch):
                                    " VALUES ('fa_core_elite_1x', 1, 2, 25, 'RUNNING')")
         state_module.upgrade()
         assert connection.exec_driver_sql("SELECT realized, signal_state FROM crypto_simulation_account").one() == (25, None)
-        from finance_analysis.database.models.crypto_strategy import ContractExecution
-        from finance_analysis.database.models.paper_trade import PaperStrategy, PaperIntent
+        from datetime import datetime, timezone
+        from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState
         from finance_analysis.database.models.live_trade import LiveTradeControl
-        for model in (PaperStrategy, PaperIntent, LiveTradeControl):
-            model.__table__.create(connection)
+        from sqlalchemy import MetaData, Table
+        LiveTradeControl.__table__.create(connection)
+        m0097 = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0097_paper_trade").module
+        monkeypatch.setattr(m0097, "op", module.op)
+        m0097.upgrade()
+        reflected = MetaData()
+        legacy_strategy = Table("paper_strategy", reflected, autoload_with=connection)
+        legacy_intent = Table("paper_intent", reflected, autoload_with=connection)
         execution = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0108_contract_execution").module
         monkeypatch.setattr(execution, "op", module.op)
+        now_ts = datetime.now(timezone.utc)
         connection.execute(LiveTradeControl.__table__.insert().values(id=1, enabled=True))
-        connection.execute(PaperStrategy.__table__.insert().values(symbol="ETHUSDT", config={}, enabled=True))
+        connection.execute(legacy_strategy.insert().values(
+            symbol="ETHUSDT", config={}, enabled=True, cursor=0, status="WAITING", updated_at=now_ts,
+        ))
         for action in ("SIGNAL", "CLOSE"):
-            connection.execute(PaperIntent.__table__.insert().values(id=action, symbol="ETHUSDT", action=action,
-                                                                     payload={}, status="QUEUED"))
+            connection.execute(legacy_intent.insert().values(
+                id=action, symbol="ETHUSDT", action=action, payload={}, status="QUEUED",
+                created_at=now_ts, updated_at=now_ts,
+            ))
         execution.upgrade()
         assert not connection.execute(select(LiveTradeControl.enabled)).scalar_one()
-        assert connection.execute(select(PaperStrategy.status)).scalar_one() == "LEGACY_EXIT_ONLY"
-        assert dict(connection.execute(select(PaperIntent.action, PaperIntent.status)).all()) == {
+        assert connection.execute(select(legacy_strategy.c.status)).scalar_one() == "LEGACY_EXIT_ONLY"
+        assert dict(connection.execute(select(legacy_intent.c.action, legacy_intent.c.status)).all()) == {
             "SIGNAL": "BLOCKED", "CLOSE": "QUEUED",
         }
         for table in (SimulationAccount.__table__, SimulationTrade.__table__, ContractExecution.__table__):
             assert set(table.columns.keys()) == {c["name"] for c in inspect(connection).get_columns(table.name)}
+        # 0113 drops legacy paper_strategy/paper_intent and creates contract_risk_state
+        m0113 = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0113_contract_risk_state").module
+        monkeypatch.setattr(m0113, "op", module.op)
+        m0113.upgrade()
+        assert not inspect(connection).has_table("paper_strategy")
+        assert not inspect(connection).has_table("paper_intent")
+        assert set(ContractRiskState.__table__.columns.keys()) == {
+            c["name"] for c in inspect(connection).get_columns("contract_risk_state")
+        }
+        with pytest.raises(RuntimeError, match="irreversible"):
+            m0113.downgrade()
+        connection.exec_driver_sql("DROP TABLE IF EXISTS contract_risk_state")
         execution.downgrade()
-        for model in (PaperStrategy, PaperIntent, LiveTradeControl):
-            model.__table__.drop(connection)
+        connection.exec_driver_sql("DROP TABLE IF EXISTS paper_exchange_record")
+        connection.exec_driver_sql("DROP TABLE IF EXISTS paper_account_snapshot")
+        LiveTradeControl.__table__.drop(connection)
         state_module.downgrade()
         module.downgrade()
         assert inspect(connection).get_table_names() == []
@@ -641,17 +665,16 @@ def test_sim_prefill_peak_ignored_climax_monotonic_long_short_and_regressed_quot
 
 
 def test_delete_contract_blocks_open_simulation_position_409_and_prevents_race():
-    """Review #12: deleting a contract with open simulation trade returns 409; unrelated PaperIntent does not block."""
+    """Deleting a contract with open simulation trade returns 409; once closed, deletion succeeds."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
     from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
-    from finance_analysis.database.models.paper_trade import PaperIntent
     from finance_analysis.interfaces.api.deps import get_db, require_admin
     from finance_analysis.interfaces.api.v1.endpoints import crypto
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (FuturesContract, SimulationAccount, SimulationTrade, MinuteForecastPreference, OpportunityAlertPreference, PaperIntent):
+    for model in (FuturesContract, SimulationAccount, SimulationTrade, MinuteForecastPreference, OpportunityAlertPreference):
         model.__table__.create(engine)
     ProdSession = _prod_session_factory(engine)
 
@@ -663,10 +686,6 @@ def test_delete_contract_blocks_open_simulation_position_409_and_prevents_race()
         ))
         session.add(SimulationTrade(
             strategy="fa_core_elite_1x", symbol="NVDAUSDT", opened=1, quantity=D("2"), entry=D("120"), stage=0,
-        ))
-        # Unrelated Demo manual order must NOT block contract deletion once simulation trade closes
-        session.add(PaperIntent(
-            id="demo-manual-1", symbol="NVDAUSDT", action="MANUAL", payload={"reduce_only": False}, status="QUEUED",
         ))
 
     app = FastAPI()

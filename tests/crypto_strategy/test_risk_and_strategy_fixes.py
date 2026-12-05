@@ -34,8 +34,6 @@ from finance_analysis.database.models.live_trade import (
 from finance_analysis.database.models.notification import Notification
 from finance_analysis.database.models.paper_trade import (
     PaperAccountSnapshot,
-    PaperIntent,
-    PaperStrategy,
     PaperTradeControl,
 )
 from finance_analysis.database.models.user import User
@@ -77,8 +75,6 @@ def risk_db(monkeypatch):
         ContractRiskState,
         PaperTradeControl,
         PaperAccountSnapshot,
-        PaperIntent,
-        PaperStrategy,
         LiveTradeControl,
         LiveTradeControlEvent,
         LiveAccountSnapshot,
@@ -272,7 +268,7 @@ async def test_15pct_drawdown_breaker_liquidates_all_disables_notifies_and_reset
 
     # Manual re-enable MUST be rejected while liquidating / holding positions
     snap_repo.save_snapshot(_flat_snapshot("1019.00", positions=[]))
-    with pytest.raises(ValueError, match="回撤熔断清仓"):
+    with pytest.raises(ValueError, match="清仓"):
         risk.set_trading_control(env, True, actor_id=1)
 
     # Continue execution cycles until all orders canceled and all positions liquidated (even with switch OFF!)
@@ -484,8 +480,8 @@ def test_migration_0113_contract_risk_state_matches_model():
         migration.upgrade()
         cols = {c["name"] for c in inspect(conn).get_columns(ContractRiskState.__tablename__)}
         assert cols == set(ContractRiskState.__table__.columns.keys())
-        migration.downgrade()
-        assert ContractRiskState.__tablename__ not in inspect(conn).get_table_names()
+        with pytest.raises(RuntimeError, match="irreversible"):
+            migration.downgrade()
     engine.dispose()
 
 
@@ -793,7 +789,7 @@ def test_round2_guards_working_stop_switch_block_and_hedge_cooldown_isolation(ri
     # R2-M3: service.switch() is blocked while ContractRiskState.liquidating is True
     with risk_db() as s:
         s.add(ContractRiskState(environment="live", liquidating=True, updated_at=now))
-    with pytest.raises(ValueError, match="回撤熔断清仓"):
+    with pytest.raises(ValueError, match="清仓"):
         service.switch("live", "fa_core_elite_1x", 1)
 
     # R2-M4: failed LONG liquidation cooldown does NOT block SHORT liquidation on the same symbol
@@ -816,3 +812,350 @@ def test_round2_guards_working_stop_switch_block_and_hedge_cooldown_isolation(ri
         {"order": {"symbol": "BTCUSDT", "side": "BUY", "positionSide": "SHORT"}},
     )
     assert short_key is not None
+
+
+@pytest.mark.asyncio
+async def test_migration_0113_retires_legacy_paper_tables_and_liquidates_existing_positions(monkeypatch):
+    """0113 drops legacy paper_strategy/paper_intent, disables Paper switch, and forces liquidation if legacy rows existed."""
+    from sqlalchemy import text
+
+    path_0097 = Path(__file__).parents[2] / "alembic" / "versions" / "0097_paper_trade.py"
+    path_0099 = Path(__file__).parents[2] / "alembic" / "versions" / "0099_paper_control.py"
+    path_0113 = Path(__file__).parents[2] / "alembic" / "versions" / "0113_contract_risk_state.py"
+
+    def _load(name, p):
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    m0097, m0099, m0113 = _load("m0097", path_0097), _load("m0099", path_0099), _load("m0113", path_0113)
+
+    # Case A: empty legacy tables -> drops tables cleanly WITHOUT setting liquidating=True
+    engine_empty = create_engine("sqlite://")
+    with engine_empty.begin() as conn:
+        op_ctx = Operations(MigrationContext.configure(conn))
+        m0097.op = m0099.op = m0113.op = op_ctx
+        m0097.upgrade()
+        m0099.upgrade()
+        conn.execute(text("INSERT INTO paper_trade_control (id, enabled, updated_at) VALUES (1, 1, '2026-11-30T00:00:00+00:00')"))
+        m0113.upgrade()
+        assert not inspect(conn).has_table("paper_strategy")
+        assert not inspect(conn).has_table("paper_intent")
+        assert conn.execute(text("SELECT enabled FROM paper_trade_control WHERE id = 1")).scalar_one() == 1
+        assert conn.execute(text("SELECT COUNT(*) FROM contract_risk_state")).scalar_one() == 0
+    engine_empty.dispose()
+
+    # Case B: legacy paper_strategy row exists -> disables Paper switch, drops tables, sets liquidating=True,
+    # and Trader cancels open algos/orders & market-closes every existing position using deterministic trigger_tag!
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for model in (ContractExecution, CryptoStrategyPeriod, Notification, User):
+        model.__table__.create(engine)
+    with engine.begin() as conn:
+        op_ctx = Operations(MigrationContext.configure(conn))
+        m0097.op = m0099.op = m0113.op = op_ctx
+        m0097.upgrade()
+        m0099.upgrade()
+        conn.execute(text("INSERT INTO paper_trade_control (id, enabled, updated_at) VALUES (1, 1, '2026-11-30T00:00:00+00:00')"))
+        conn.execute(
+            text(
+                "INSERT INTO paper_strategy (symbol, enabled, config, cursor, status, updated_at) "
+                "VALUES ('ETHUSDT', 0, '{}', 0, 'LEGACY_EXIT_ONLY', '2026-11-30T00:00:00+00:00')"
+            )
+        )
+        m0113.upgrade()
+        assert not inspect(conn).has_table("paper_strategy")
+        assert not inspect(conn).has_table("paper_intent")
+        assert conn.execute(text("SELECT enabled FROM paper_trade_control WHERE id = 1")).scalar_one() == 0
+        row = conn.execute(
+            text("SELECT environment, liquidating, triggered_at FROM contract_risk_state WHERE environment = 'paper'")
+        ).one()
+        assert row[0] == "paper" and bool(row[1]) is True and row[2] is None
+
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    @contextmanager
+    def scope():
+        with factory.begin() as session:
+            yield session
+
+    monkeypatch.setattr(paper_repo, "session_scope", scope)
+    now = utc_now()
+    submitted: list[dict] = []
+    canceled_stops: list[str] = []
+    canceled_orders: list[tuple] = []
+
+    async def fake_submit(order):
+        submitted.append(order)
+        return {
+            "orderId": 900 + len(submitted),
+            "clientOrderId": order["newClientOrderId"],
+            "symbol": order["symbol"],
+            "status": "FILLED",
+            "executedQty": order["quantity"],
+        }
+
+    client = SimpleNamespace(
+        cancel_stop=AsyncMock(side_effect=lambda aid: canceled_stops.append(aid)),
+        cancel=AsyncMock(side_effect=lambda sym, oid, algo=False: canceled_orders.append((sym, oid, algo))),
+        submit=AsyncMock(side_effect=fake_submit),
+        query=AsyncMock(),
+    )
+    leader = SimpleNamespace(renew=AsyncMock(return_value=True))
+    base_view = {
+        "complete": True,
+        "synced_at": now.isoformat(),
+        "sync_started": int(now.timestamp() * 1000),
+        "account": {"totalMarginBalance": "5000"},
+    }
+
+    # Step 1: cancel legacy algo stop
+    view1 = {
+        **base_view,
+        "positions": [{"symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmt": "0.5", "entryPrice": "2000"}],
+        "open_algos": [{"symbol": "ETHUSDT", "algoId": "701", "clientAlgoId": "legacy-stop"}],
+        "open_orders": [{"symbol": "ETHUSDT", "orderId": "801"}],
+    }
+    assert await execution.run_cycle("paper", client, leader, view1, [_rule("ETHUSDT")]) is True
+    assert canceled_stops == ["701"]
+
+    # Step 2: cancel resting normal order
+    view2 = {**view1, "open_algos": []}
+    assert await execution.run_cycle("paper", client, leader, view2, [_rule("ETHUSDT")]) is True
+    assert canceled_orders == [("ETHUSDT", "801", False)]
+
+    # Step 3: market-close legacy position with reduceOnly=true
+    view3 = {**view2, "open_orders": []}
+    assert await execution.run_cycle("paper", client, leader, view3, [_rule("ETHUSDT")]) is True
+    assert len(submitted) == 1
+    assert submitted[0]["symbol"] == "ETHUSDT"
+    assert submitted[0]["side"] == "SELL"
+    assert submitted[0]["quantity"] == "0.5"
+    assert submitted[0]["reduceOnly"] == "true"
+
+    # Step 4: account now flat -> complete_liquidation clears liquidating=False
+    view4 = {**view3, "positions": []}
+    assert await execution.run_cycle("paper", client, leader, view4, [_rule("ETHUSDT")]) is False
+    assert risk.risk_summary("paper")["liquidating"] is False
+    engine.dispose()
+
+
+def test_no_manual_close_or_cancel_endpoints_on_paper_or_live(risk_db):
+    """Admins only toggle auto-trading and adjust leverage; manual close/cancel endpoints must not exist."""
+    for env, ep in (("paper", paper_ep), ("live", live_ep)):
+        app = FastAPI()
+        prefix = f"/api/v1/crypto/{env}-trade"
+        app.include_router(ep.router, prefix=prefix)
+        app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1)
+        with TestClient(app) as client:
+            assert client.post(f"{prefix}/close", json={}).status_code == 404
+            assert client.post(f"{prefix}/cancel", json={}).status_code == 404
+            assert client.post(f"{prefix}/orders", json={}).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_round1_fixes_leverage_no_deadlock_stop_pending_guard_switch_flat_and_0113_snapshot_exposure(risk_db, monkeypatch):
+    """Regression coverage for Round 1 C1, H1, H2, M2, M3."""
+    from uuid import uuid4
+    from sqlalchemy import text
+    from finance_analysis.crypto_strategy import leverage, service
+
+    now = utc_now()
+    # C1 + M2 + H1: QUEUED LEVERAGE must NEVER deadlock liquidation; pending STOP blocks complete_liquidation;
+    # completing liquidation immediately rolls over active CryptoStrategyPeriod so disabled Paper stays clean.
+    paper_repo.save_snapshot(_flat_snapshot("1000"))
+    risk.set_trading_control("paper", True, actor_id=1)
+    with risk_db() as s:
+        s.add(CryptoStrategyPeriod(
+            environment="paper", strategy="fa_core_elite_1x", actor_id=1, started_at=now, start_equity=D("1000"),
+        ))
+        s.flush()
+        old_period_id = commands.selection(s, "paper").id
+        s.add(ContractExecution(
+            id="lev-q-1", environment="paper", period_id=None, revision=None, symbol="BTCUSDT",
+            action="LEVERAGE", status="QUEUED", payload={"leverage": 3, "actor_id": 1},
+            created_at=now, updated_at=now,
+        ))
+        s.add(ContractExecution(
+            id="fill-pre-1", environment="paper", period_id=old_period_id, revision=1, symbol="BTCUSDT",
+            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            created_at=now, updated_at=now,
+        ))
+
+    monkeypatch.setattr(risk, "push_drawdown_alerts", lambda msgs: None)
+    submitted = []
+
+    async def fake_submit(order):
+        submitted.append(order)
+        return {
+            "orderId": 500 + len(submitted),
+            "clientOrderId": order["newClientOrderId"],
+            "symbol": order["symbol"],
+            "status": "FILLED",
+            "executedQty": order["quantity"],
+        }
+
+    client = SimpleNamespace(
+        submit=AsyncMock(side_effect=fake_submit),
+        query=AsyncMock(return_value={}),
+        cancel_stop=AsyncMock(),
+        cancel=AsyncMock(),
+        set_leverage=AsyncMock(return_value={"symbol": "BTCUSDT", "leverage": 3}),
+    )
+    leader = SimpleNamespace(renew=AsyncMock(return_value=True))
+    breach_view = {
+        "complete": True,
+        "synced_at": now.isoformat(),
+        "sync_started": int(now.timestamp() * 1000),
+        "account": {"totalMarginBalance": "800"},
+        "positions": [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "1", "entryPrice": "100"}],
+        "open_orders": [],
+        "open_algos": [],
+    }
+    # C1: Even with QUEUED LEVERAGE on BTCUSDT, liquidation immediately claims and submits close!
+    assert await execution.run_cycle("paper", client, leader, breach_view, [_rule("BTCUSDT")]) is True
+    assert len(submitted) == 1 and submitted[0]["symbol"] == "BTCUSDT"
+    # C1: While liquidating=True, new leverage requests are rejected.
+    with pytest.raises(ValueError, match="清仓"):
+        commands.queue_leverage("paper", "ETHUSDT", 2, uuid4(), 1)
+    with pytest.raises(ValueError, match="清仓"):
+        leverage.queue_batch("paper", 2, ["BTCUSDT"], uuid4(), 1)
+
+    # M2: A pending STOP command in CANCELING prevents premature complete_liquidation even when flat
+    with risk_db() as s:
+        s.add(ContractExecution(
+            id="stop-canceling-1", environment="paper", period_id=old_period_id, revision=1, symbol="BTCUSDT",
+            action="STOP", status="CANCELING", payload={"order": {"side": "SELL"}},
+            created_at=now, updated_at=now,
+        ))
+    flat_view = {**breach_view, "positions": []}
+    await execution.run_cycle("paper", client, leader, flat_view, [_rule("BTCUSDT")])
+    assert risk.risk_summary("paper")["liquidating"] is True
+
+    # Once STOP finishes canceling, liquidation completes AND immediately rolls over Period (H1)!
+    commands.transition("paper", "stop-canceling-1", "CANCELED")
+    await execution.run_cycle("paper", client, leader, flat_view, [_rule("BTCUSDT")])
+    assert risk.risk_summary("paper")["liquidating"] is False
+    with risk_db() as s:
+        new_period = commands.selection(s, "paper")
+        assert new_period is not None and new_period.id != old_period_id
+        assert new_period.start_equity == D("800")
+        assert commands.owned_quantities(commands.fills(s, "paper", new_period.id)) == {}
+
+    # H2: service.switch() blocks unowned/external positions & open orders, and accepts stale observed_at with fresh synced_at
+    with risk_db() as s:
+        s.add(PaperAccountSnapshot(
+            observed_at=now - timedelta(seconds=120),
+            payload={
+                "complete": True,
+                "synced_at": now.isoformat(),
+                "account": {"totalMarginBalance": "800"},
+                "configuration": {"dualSidePosition": False, "canTrade": True},
+                "positions": [{"symbol": "ETHUSDT", "positionAmt": "0.5"}],
+                "open_orders": [],
+                "open_algos": [],
+            },
+        ))
+    with pytest.raises(ValueError, match="非空仓"):
+        service.switch("paper", "fa_corr_swing_12h_1x", 1)
+    with risk_db() as s:
+        snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
+        snap.payload = {**snap.payload, "positions": [], "open_orders": [{"symbol": "ETHUSDT", "orderId": 1}]}
+    with pytest.raises(ValueError, match="未成交挂单"):
+        service.switch("paper", "fa_corr_swing_12h_1x", 1)
+    with risk_db() as s:
+        snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
+        snap.payload = {**snap.payload, "open_orders": []}
+    # Succeeds even though observed_at is 120s old because synced_at is fresh!
+    service.switch("paper", "fa_corr_swing_12h_1x", 1)
+
+    # M3: 0113 triggers Paper liquidation if latest paper_account_snapshot has exposure even when legacy tables are empty
+    path_0097 = Path(__file__).parents[2] / "alembic" / "versions" / "0097_paper_trade.py"
+    path_0099 = Path(__file__).parents[2] / "alembic" / "versions" / "0099_paper_control.py"
+    path_0113 = Path(__file__).parents[2] / "alembic" / "versions" / "0113_contract_risk_state.py"
+
+    def _load(name, p):
+        sp = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(mod)
+        return mod
+
+    m0097, m0099, m0113 = _load("m0097_m3", path_0097), _load("m0099_m3", path_0099), _load("m0113_m3", path_0113)
+    eng = create_engine("sqlite://")
+    with eng.begin() as conn:
+        op_ctx = Operations(MigrationContext.configure(conn))
+        m0097.op = m0099.op = m0113.op = op_ctx
+        m0097.upgrade()
+        m0099.upgrade()
+        conn.execute(text("INSERT INTO paper_trade_control (id, enabled, updated_at) VALUES (1, 1, '2026-11-30T00:00:00+00:00')"))
+        conn.execute(text(
+            "INSERT INTO paper_account_snapshot (observed_at, payload) "
+            "VALUES ('2026-11-30T00:00:00+00:00', '{\"positions\": [{\"symbol\": \"BTCUSDT\", \"positionAmt\": \"0.02\"}]}')"
+        ))
+        m0113.upgrade()
+        assert conn.execute(text("SELECT enabled FROM paper_trade_control WHERE id = 1")).scalar_one() == 0
+        assert bool(conn.execute(text("SELECT liquidating FROM contract_risk_state WHERE environment = 'paper'")).scalar_one()) is True
+    eng.dispose()
+
+
+def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap(risk_db):
+    """Regression coverage for Round 2 M1 (no fabricated PnL from post-liquidation deposit) and L1 (STOP retry cap)."""
+    from finance_analysis.crypto_strategy import service
+
+    now = utc_now()
+    # M1: Start at 1000, fill a trade, trip drawdown breaker & liquidate at 800.
+    live_repo.save_snapshot(_flat_snapshot("1000"))
+    risk.set_trading_control("live", True, actor_id=1)
+    with risk_db() as s:
+        s.add(CryptoStrategyPeriod(
+            environment="live", strategy="fa_core_elite_1x", actor_id=1, started_at=now, start_equity=D("1000"),
+        ))
+        s.flush()
+        p1 = commands.selection(s, "live")
+        s.add(ContractExecution(
+            id="m1-fill", environment="live", period_id=p1.id, revision=1, symbol="BTCUSDT",
+            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            created_at=now, updated_at=now,
+        ))
+    # Trip breaker at 800 and complete liquidation at 800 (rolls over Period #1 -> empty Period #2)
+    risk.evaluate_drawdown("live", _flat_snapshot("800"))
+    risk.complete_liquidation("live", D("800"))
+
+    # While disabled, admin deposits 200 USDT (flat equity now 1000) and manually re-enables.
+    live_repo.save_snapshot(_flat_snapshot("1000"))
+    res = risk.set_trading_control("live", True, actor_id=1)
+    assert res["enabled"] is True and D(res["peak_equity"]) == D("1000")
+
+    # Must have exactly 2 periods (not 3), Period #1 PnL remains -200 (not 0), active Period #2 starts at 1000.
+    with risk_db() as s:
+        periods = list(s.scalars(select(CryptoStrategyPeriod).where(CryptoStrategyPeriod.environment == "live").order_by(CryptoStrategyPeriod.id)))
+        assert len(periods) == 2
+        assert periods[0].end_equity - periods[0].start_equity == D("-200")
+        assert periods[1].ended_at is None and periods[1].start_equity == D("1000")
+    ov = service.overview()
+    elite = next(i for i in ov["items"] if i["key"] == "fa_core_elite_1x")
+    assert elite["live"] == D("-200")
+
+    # L1: Protective STOP retries stop once STOP_MAX_RETRIES failed attempts exist for the same revision
+    rev = int(now.timestamp() * 1000)
+    with risk_db() as s:
+        s.add(SimulationAccount(
+            strategy="fa_core_elite_1x", started=rev, evaluated=rev, decision=rev,
+            status="RUNNING", realized=D(0),
+            allocation={"revision": rev, "decision": rev, "quantities": {}, "targets": {}},
+        ))
+        active_p = commands.selection(s, "live")
+        base_key = commands.exchange_key("live", active_p.id, rev, "BTCUSDT", "stop:1:95")
+        old_ts = now - timedelta(hours=1)
+        for idx in range(commands.STOP_MAX_RETRIES):
+            key = base_key if idx == 0 else commands.exchange_key("live", active_p.id, rev, "BTCUSDT", f"stop:1:95:r{idx}")
+            s.add(ContractExecution(
+                id=key, environment="live", period_id=active_p.id, revision=rev, symbol="BTCUSDT",
+                action="STOP", status="FAILED", reason="-2021",
+                payload={"filled": "0", "reduce_only": True, "order": {"side": "SELL"}},
+                created_at=old_ts, updated_at=old_ts,
+            ))
+    model = commands.model_state("live")
+    assert commands.claim_order(
+        "live", model, "BTCUSDT", "stop:1:95", {"reduce_only": True, "order": {"side": "SELL"}}, protection=True,
+    ) is None

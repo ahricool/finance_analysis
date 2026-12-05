@@ -47,21 +47,30 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
 
 
 def test_all_stock_strategies_expose_complete_metadata_and_standardized_rules():
+    from finance_analysis.interfaces.api.v1.schemas.stock_strategies import Strategy as StrategySchema
+    from finance_analysis.stock_strategies.registry import parameters
+
     for spec in STRATEGIES:
         for market in spec.markets:
-            described = spec.describe(market)
+            described = parameters(spec, market).describe(market)
+            parsed = StrategySchema.model_validate(described)
+            assert parsed.metadata is not None
+            assert parsed.metadata.strategy_key == spec.key
+            assert parsed.metadata.research_id == spec.source_id(market)
+            assert {r.key for r in parsed.rules} == REQUIRED_RULE_KEYS
             meta = described["metadata"]
             rules = described["rules"]
             assert REQUIRED_META_KEYS.issubset(meta.keys())
-            assert meta["strategy_key"] == spec.key
-            assert meta["research_id"] == spec.source_id(market)
             assert all(str(meta[k]).strip() for k in REQUIRED_META_KEYS)
-            assert {r["key"] for r in rules} == REQUIRED_RULE_KEYS
             assert all(r["label"].strip() and r["text"].strip() for r in rules)
 
-    # Verify breadth inherits effective ATR on CN and account DD on US inside stop_loss rule
+    # Verify breadth inherits effective ATR on CN and account DD on US AND preserves breadth category
     breadth_spec = next(s for s in STRATEGIES if s.key == "breadth")
-    cn_stop = next(r["text"] for r in breadth_spec.describe("CN")["rules"] if r["key"] == "stop_loss")
-    us_stop = next(r["text"] for r in breadth_spec.describe("US")["rules"] if r["key"] == "stop_loss")
+    cn_desc = parameters(breadth_spec, "CN").describe("CN")
+    us_desc = parameters(breadth_spec, "US").describe("US")
+    assert "广度" in cn_desc["metadata"]["category"]
+    assert "广度" in us_desc["metadata"]["category"]
+    cn_stop = next(r["text"] for r in cn_desc["rules"] if r["key"] == "stop_loss")
+    us_stop = next(r["text"] for r in us_desc["rules"] if r["key"] == "stop_loss")
     assert "倍数 3" in cn_stop
     assert "20%" in us_stop and "20 个交易日" in us_stop

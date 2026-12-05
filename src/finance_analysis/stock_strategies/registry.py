@@ -55,7 +55,8 @@ class StrategyDefinition:
             "trend_quality": "趋势质量精选",
             "breadth": "股票/ETF 混合 + 市场广度" if market == "CN" else "回归趋势 + 市场广度",
         }
-        category = category_map.get(self.family, self.family)
+        category_key = "breadth" if self.breadth else self.family
+        category = category_map.get(category_key, self.family)
 
         if self.family == "trend_quality":
             entry_text = (
@@ -108,13 +109,18 @@ class StrategyDefinition:
                 "2) 月末排名退出：每月最后一个交易日跌出合格排名前 2 也触发退出，月内空仓不提前补入。"
             )
             take_profit_text = "不设固定目标价止盈；通过月末前 2 动量轮动、跌破 MA50 与 ATR3 跟踪线上移动态止盈。"
-            summary = f"{market_label}单仓月度动量轮动策略：月末择最强 60 日动量标的入场，盘中/日频沿 MA50 与 ATR3 跟踪保护利润。"
+            summary = f"{market_label}单仓月度动量轮动策略：月末择最强 60 日动量标的入场，每日盘后沿 MA50 与 ATR3 跟踪保护利润。"
         else:
             entry_text = (
                 "股票与 ETF 共同排名（排除 CTVA.US）：收盘 > MA20 > MA50、收盘 > MA200 且 126 日收益 > 0，按 MA20/MA50 − 1 降序。"
             )
             exit_text = "每日盘后收盘跌破 MA20 触发次开盘退出，无固定持有期限。"
-            take_profit_text = "不设固定目标价止盈；沿 MA20 多头排列持续持有，直至跌破 MA20（及 ATR 跟踪线，若启用）退出。"
+            if eff.atr:
+                take_profit_text = f"不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 或 ATR{eff.atr:g} 移动跟踪线退出。"
+            elif self.family == "ma_market":
+                take_profit_text = "不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 或 10 日市场分数 < 40 清仓退出。"
+            else:
+                take_profit_text = "不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 退出。"
             summary = f"{market_label}单仓均线多头排列策略：在长期上升趋势中选取 MA20/MA50 扩张最强的标的持有至跌破 MA20。"
 
         if self.family == "ma_market":
@@ -142,9 +148,14 @@ class StrategyDefinition:
         if eff.account_dd:
             trigger = "达到" if eff.risk_engine == "20261020" else "严格超过"
             reset = "首笔成功重新入场时" if eff.risk_engine == "20261020" else "暂停结束且空仓时"
+            extra_20261023 = (
+                "若卖出受阻拖过暂停期，完成清仓当日仍不买入，需待下一开盘已空仓后再恢复。"
+                if eff.risk_engine == "20261023"
+                else ""
+            )
             stop_parts.append(
                 f"账户回撤熔断：相对本轮峰值回撤{trigger}{eff.account_dd:.0%}时下一开盘全账户清仓；"
-                f"从清仓计划首个开盘起暂停 {eff.cooldown} 个交易日开盘（未完成卖出持续等待），{reset}重置本轮峰值。"
+                f"从清仓计划首个开盘起暂停 {eff.cooldown} 个交易日开盘（未完成卖出持续等待），{reset}重置本轮峰值。{extra_20261023}"
                 "账户风控峰值与全历史最大回撤峰值分别维护，阈值不保证最大回撤不超限。"
             )
         else:
@@ -154,10 +165,15 @@ class StrategyDefinition:
             f"独立 {INITIAL_CAPITAL:,.0f} {currency} 模拟账户，最多 {self.slots} 仓，不融资不加杠杆、允许碎股；"
             f"单笔买入预算 = min(可用现金, 开盘账户净值 / {self.slots})，已有持仓不每日再平衡，同标的每日最多成交一笔。"
         )
+        liq_scope = (
+            "股票与 ETF 均适用 20 日平均成交额门槛（美股 500 万美元 / A 股 5,000 万元，缺成交额时以价格×成交量代理）。"
+            if self.family in {"ma", "ma_market", "momentum"}
+            else "股票 20 日平均成交额门槛：美股 500 万美元 / A 股 5,000 万元（缺成交额时以价格×成交量代理）。"
+        )
         execution_text = (
             "只读已同步前复权日线。美股股票池为 us_trend（标普500/中盘400/纳指100并集），"
             "A股为 cn_trend（沪深300/中证500/1000/2000并集）；ETF 为当地指数 ETF 池，启动时冻结成分以便连续比较。"
-            "股票 20 日平均成交额门槛：美股 500 万美元 / A 股 5,000 万元（缺成交额时以价格×成交量代理）。"
+            f"{liq_scope}"
             "T 日收盘冻结信号计划，T+1 盘后按原计划模拟 T+1 开盘价成交（先卖后买、绝不倒选），零手续费与滑点；"
             "A 股股票以开盘涨跌幅限制作为不可成交代理，ETF 不猜测涨跌幅类别；前复权尺度变化按持仓估值桥接换算。"
         )
@@ -170,19 +186,32 @@ class StrategyDefinition:
             )
         else:
             adaptation_parts.append("从模块统一启动日期空仓启动，历史日线仅作最多 270 交易日指标预热，不导入历史研究收益。")
-        if self.observation_start and self.family in {"trend_quality", "ma_market"}:
+        if self.family in {"ma", "momentum"}:
             adaptation_parts.append(
-                "只读当日正式 Trend10 市场分数（A 股另读正式 Trend40 的 Trend/RS/Path/趋势条件），不依赖 ETF 市场开关，不请求外部 API；缺依赖则等待。"
+                "仅依赖本地前复权日线指标，不读取 Trend/ETF 市场状态，不请求外部 API；沿用统一流动性过滤与原研究 CTVA.US 排除规则。"
+            )
+        elif self.family in {"trend_quality", "ma_market"}:
+            adaptation_parts.append(
+                "只读当日正式 Trend10 市场分数（A 股 trend_quality35 另读正式 Trend40 的 Trend/RS/Path/趋势条件），不依赖 ETF 市场开关，不请求外部 API；缺依赖则等待。"
+            )
+        elif regression:
+            adaptation_parts.append(
+                "复用同日正式 ETF 市场状态与 Trend40 市场状态（不计算 ETF 个股强度），缺依赖则等待；当前成分与历史冻结池可能有差异，不直接沿用历史 CAGR。"
             )
         else:
             adaptation_parts.append(
-                "复用同日正式 Trend/ETF 市场状态，ETF 强度在本轮横截面共享计算；缺依赖则等待。当前成分与四位小数精度可能与研究冻结池略有差异，不直接沿用历史 CAGR。"
+                "复用同日正式 ETF 市场状态、Trend10 市场状态与 Trend40 股票评分，ETF 20 日横截面强度在本轮共享计算；缺依赖则等待，不直接沿用历史 CAGR。"
             )
         if self.version == "2":
-            adaptation_parts.append(
-                "Trend 周期 v2 调整：原 Trend20 市场开关改用 Trend10，原 Trend60 改用 Trend40，原 ETF Trend40/RS40 改为独立 20 日横截面评分；"
-                "以独立版本空仓观察，不拼接旧版本净值。"
-            )
+            if self.family == "ma_market":
+                v2_detail = "原 Trend20 市场开关改用 Trend10"
+            elif self.family == "trend_quality":
+                v2_detail = "原 Trend20 市场开关改用 Trend10、原 Trend60 股票评分/条件改用 Trend40"
+            elif regression:
+                v2_detail = "原 Trend60 市场状态改用 Trend40"
+            else:
+                v2_detail = "原 Trend20 市场开关改用 Trend10、原 Trend60 股票评分改用 Trend40、原 ETF Trend40/RS40 改为独立 20 日横截面评分"
+            adaptation_parts.append(f"Trend 周期 v2 调整：{v2_detail}；以独立版本空仓观察，不拼接旧版本净值。")
 
         rules = [
             {"key": "entry", "label": "进场条件", "text": entry_text},

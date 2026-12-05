@@ -253,6 +253,9 @@ Cookie 会话，`apiClient` 设了 `withCredentials: true`。
 
 新增 shadcn 组件：按 `components.json` 生成到 `src/components/ui/`，不要改 aliases，不要另开一套 primitive。
 
+- 新增或修改交易页面时遵守最小人工干预原则：Paper/Live 页面仅保留自动交易总开关与统一杠杆调整，不提供任何手动开仓、平仓或撤单按钮；允许迭代破坏性删除已退役页面区块与字段，不保留历史兼容包袱。
+- 新增或修改策略详情页面/弹窗时，顶部必须复用 `StrategyMetadataSummary` 展示后端返回的完整策略 metadata（含 `strategy_key`、`research_id`、`research_round` 等），并保留独立的「策略规则」页签（复用 `StrategyRulesPanel`）与「提醒设置」分离。
+
 ## 测试
 
 | 类型 | 位置 | 怎么跑 |

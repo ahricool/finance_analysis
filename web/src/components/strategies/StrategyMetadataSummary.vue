@@ -31,16 +31,19 @@ const props = defineProps<{
 const keyText = computed(() => props.metadata?.strategy_key ?? props.metadata?.strategyKey ?? props.strategyKey);
 const researchId = computed(() => props.metadata?.research_id ?? props.metadata?.researchId ?? '');
 const researchRound = computed(() => props.metadata?.research_round ?? props.metadata?.researchRound ?? '');
-const researchUrl = computed(() => props.metadata?.research_url ?? props.metadata?.researchUrl ?? '');
+const researchUrl = computed(() => {
+  const raw = (props.metadata?.research_url ?? props.metadata?.researchUrl ?? '').trim();
+  return /^https?:\/\//i.test(raw) ? raw : '';
+});
 const summaryText = computed(() => props.metadata?.summary ?? props.fallbackDescription ?? '');
 </script>
 
 <template>
   <div
-    class="mt-2.5 space-y-2 text-left"
+    class="mt-2 min-w-0 space-y-1.5 text-left"
     data-testid="strategy-detail-metadata"
   >
-    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+    <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
       <Badge
         variant="outline"
         class="font-mono text-[11px]"
@@ -67,20 +70,20 @@ const summaryText = computed(() => props.metadata?.summary ?? props.fallbackDesc
       </Badge>
       <span
         v-if="researchId"
-        class="text-muted-foreground"
+        class="min-w-0 break-all text-muted-foreground"
       >
         研究原型：<span class="font-mono text-foreground">{{ researchId }}</span>
       </span>
     </div>
     <p
       v-if="summaryText"
-      class="text-xs leading-relaxed text-muted-foreground"
+      class="line-clamp-2 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none"
     >
       {{ summaryText }}
     </p>
     <div
       v-if="metadata"
-      class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
+      class="hidden flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground sm:flex"
     >
       <span v-if="metadata.cadence">
         节奏：<span class="text-foreground">{{ metadata.cadence }}</span>
@@ -99,7 +102,10 @@ const summaryText = computed(() => props.metadata?.summary ?? props.fallbackDesc
           rel="noopener noreferrer"
           class="inline-flex items-center gap-0.5 text-foreground underline underline-offset-2 hover:text-primary"
         >
-          {{ researchRound }}<ExternalLink class="size-3" />
+          {{ researchRound }}<ExternalLink
+            class="size-3"
+            aria-hidden="true"
+          />
         </a>
         <span
           v-else

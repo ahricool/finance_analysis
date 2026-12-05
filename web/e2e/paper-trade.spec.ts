@@ -5,7 +5,7 @@ import type { PaperSnapshot } from '../src/api/paperTrade';
 const empty: PaperSnapshot = {
   connection: { status: 'NOT_CONFIGURED', stream_connected: false }, view: null,
   trade_control: { enabled: false, updated_at: null },
-  equity: [], orders: [], algos: [], strategies: [], trades: [], income: [], intents: [], realized_net: null,
+  equity: [], orders: [], algos: [], trades: [], income: [], realized_net: null,
 };
 
 test('admin Demo page has independent status, strategy selection and no exchange traffic', async ({ page }) => {
@@ -61,7 +61,6 @@ test('admin Demo page has independent status, strategy selection and no exchange
     orders: [{ symbol: 'BTCUSDT', orderId: '12345678901234567', status: 'NEW', side: 'BUY', type: 'LIMIT' }],
     algos: [{ symbol: 'BTCUSDT', algoId: '456', algoStatus: 'NEW', side: 'SELL' }],
     trades: [{ symbol: 'BTCUSDT', id: '111', side: 'BUY', source: 'EXTERNAL', qty: '0.001' }],
-    strategies: [{ symbol: 'BTCUSDT', name: 'FA 核心精选 1x', enabled: false, status: 'PAUSED' }],
   };
   await page.getByRole('button', { name: '刷新' }).click();
   await expect(page.getByTestId('demo-connection')).toContainText('连接正常');
@@ -82,15 +81,9 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await page.getByRole('option', { name: 'FA 核心精选 1x' }).click();
   await expect.poll(() => selected).toBe('fa_core_elite_1x');
   expect(writes).toHaveLength(0);
-  await page.getByRole('button', { name: '撤单', exact: true }).first().click();
-  await expect(page.getByRole('alertdialog')).toContainText('12345678901234567');
-  await page.getByRole('alertdialog').getByRole('button', { name: '确认提交' }).click();
-  await expect.poll(() => writes.length).toBe(1);
-  expect(writes[0]!.payload).toMatchObject({ exchange_id: '12345678901234567', confirm_demo: true, algo: false });
-  await page.getByRole('button', { name: '平仓', exact: true }).click();
-  await expect(page.getByRole('alertdialog')).toContainText('仅减仓');
-  await page.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
-  expect(writes).toHaveLength(1);
+  await expect(page.getByRole('button', { name: '撤单', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '平仓', exact: true })).toHaveCount(0);
+  await expect(page.getByText('信号与执行日志', { exact: true })).toHaveCount(0);
   for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

@@ -20,7 +20,10 @@ const props = defineProps<{
 const keyText = computed(() => props.metadata?.strategy_key ?? props.metadata?.strategyKey ?? props.strategyKey);
 const researchId = computed(() => props.metadata?.research_id ?? props.metadata?.researchId ?? '');
 const researchRound = computed(() => props.metadata?.research_round ?? props.metadata?.researchRound ?? '');
-const researchUrl = computed(() => props.metadata?.research_url ?? props.metadata?.researchUrl ?? '');
+const researchUrl = computed(() => {
+  const raw = (props.metadata?.research_url ?? props.metadata?.researchUrl ?? '').trim();
+  return /^https?:\/\//i.test(raw) ? raw : '';
+});
 
 const coreKeys = new Set(['entry', 'exit', 'stop_loss', 'take_profit']);
 const isCore = (rule: StrategyRuleItem) => Boolean(rule.key && coreKeys.has(rule.key))
@@ -79,7 +82,10 @@ const metaEntries = computed(() => {
               rel="noopener noreferrer"
               class="inline-flex items-center gap-1 underline underline-offset-2 hover:text-primary"
             >
-              {{ entry.value }}<ExternalLink class="size-3.5 shrink-0" />
+              {{ entry.value }}<ExternalLink
+                class="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
             </a>
             <template v-else>
               {{ entry.value }}
