@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { expectPinnedInstrumentColumn } from './instrumentColumn';
 import { dashboardResponse } from '../tests/fixtures/dashboard';
 
-test('USD-M market lists contract prices, switches native candles and manages symbols without Binance browser traffic', async ({ page }) => {
+test('USD-M market lists contract prices, switches native candles and manages symbols without Binance browser traffic', async ({ page }, testInfo) => {
   const now = Math.floor(Date.now() / 300000) * 300000 + 60000;
   const timestamp = Math.floor(now / 300000) * 300000;
   await page.clock.setFixedTime(new Date(now));
@@ -88,7 +88,7 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   const contractRows = page.getByTestId('contract-row');
   await expect(contractRows.nth(0)).toContainText('NVDAUSDT');
   await expect(contractRows.nth(0)).toContainText('提醒跟踪 · 偏空');
-  await contractRows.nth(0).locator('summary').filter({ hasText: '最近提醒' }).click();
+  await contractRows.nth(0).locator('summary').filter({ hasText: '最近跟踪事件' }).click();
   await expect(contractRows.nth(0).getByText(/上次偏多结束 · 趋势转空/)).toBeVisible();
   await expect(contractRows.nth(0).getByText('偏空箱体突破（确认）')).toBeVisible();
   await expect(contractRows.nth(0)).toHaveAttribute('aria-expanded', 'false');
@@ -101,6 +101,13 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(contractRows.nth(0)).toContainText('BTCUSDT');
   await expect(favorite).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'BTCUSDT 标的详情' }).click();
+  const contractDialog = page.getByRole('dialog');
+  await expect(contractDialog.getByRole('tab', { name: '行情', exact: true })).toHaveAttribute('data-state', 'active');
+  await contractDialog.getByRole('tab', { name: '多空与资金', exact: true }).click();
+  await expect(contractDialog.getByText('多空结构', { exact: true })).toBeVisible();
+  await contractDialog.getByRole('tab', { name: '盘口', exact: true }).click();
+  await expect(contractDialog.getByText('盘口流动性', { exact: true })).toBeVisible();
+  await contractDialog.getByRole('tab', { name: '预测与提醒', exact: true }).click();
   const forecast = page.getByRole('switch', { name: '1min K 预测' });
   const alert = page.getByRole('switch', { name: '短线机会提醒' });
   await expect(alert).toHaveAttribute('aria-checked', 'false');
@@ -116,6 +123,7 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button', { name: /^NVDAUSDT - NVDA\.US - .+ 永续 标的详情$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('NVDA.US');
+  await page.getByRole('dialog').getByRole('tab', { name: '预测与提醒' }).click();
   await expect(page.getByRole('switch', { name: '1min K 预测' })).toBeEnabled();
   await page.getByRole('button', { name: /锚定标的 NVDA/ }).click();
   await expect(page.getByRole('dialog')).toContainText('456');
@@ -179,6 +187,18 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(page.getByRole('img', { name: /SOXLUSDT 1d K线/ })).toBeVisible();
   await expect(page.getByTestId('contract-indicators')).toContainText('MA5');
   await page.getByRole('button', { name: /^SOXLUSDT - SOXL\.US - .+ 永续 标的详情$/ }).click();
+  const soxlDialog = page.getByRole('dialog');
+  await soxlDialog.getByRole('tab', { name: '多空与资金' }).click();
+  await expect(soxlDialog.getByText('1.50 倍')).toBeVisible();
+  await expect(soxlDialog.getByRole('tab', { name: '多空与资金' })).toHaveAttribute('data-state', 'active');
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(soxlDialog.getByText('多空结构', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('contract-flow-mobile.png') });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.screenshot({ path: testInfo.outputPath('contract-flow-desktop.png') });
+  await soxlDialog.getByRole('tab', { name: '行情', exact: true }).click();
+  await expect(soxlDialog.getByRole('img', { name: /SOXLUSDT 1m K线/ })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('contract-chart-desktop.png') });
   await page.getByRole('button', { name: /锚定标的 SOXL/ }).click();
   await expect(page.getByRole('dialog')).toContainText('SOXL.US');
   await page.keyboard.press('Escape');

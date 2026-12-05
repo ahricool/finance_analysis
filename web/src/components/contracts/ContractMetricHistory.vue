@@ -10,13 +10,13 @@ import { contractsApi, type HistorySample } from '@/api/contracts';
 import FieldSelect from '@/components/forms/FieldSelect.vue';
 
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
-const props = defineProps<{ symbol: string; boundary?: number }>();
+const props = withDefaults(defineProps<{ symbol: string; boundary?: number; initialMetric?: string }>(), { boundary: undefined, initialMetric: '' });
 const options = [
   { value: '', label: '收起历史副图' }, { value: 'accounts', label: '全市场账户多空比（倍）' },
   { value: 'top_accounts', label: '大户账户多空比（倍）' }, { value: 'top_positions', label: '大户持仓多空比（倍）' },
   { value: 'oi', label: 'OI 数量' }, { value: 'taker', label: '5m 主动买入占比（%）' },
 ];
-const selected = ref('');
+const selected = ref(props.initialMetric);
 const visible = computed(() => !!selected.value);
 const rows = ref<HistorySample[]>([]);
 const status = ref('');

@@ -7,10 +7,9 @@ import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { ArrowUpRight } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
+import SimulationDetail from '@/components/crypto-strategy/SimulationDetail.vue';
+import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog';
 import { performanceTone as tone, signedValue, percentage, simulationMetrics } from '@/utils/cryptoSimulation';
-import { formatDateTime } from '@/utils/format';
 
 const { snapshot, error, refresh } = useCryptoSimulation();
 const status: Record<string, string> = {
@@ -21,25 +20,6 @@ const status: Record<string, string> = {
   RUNNING: '运行中',
   MAX_LOSS: '已达亏损上限',
 };
-const reasons: Record<string, string> = {
-  CHANNEL_STOP: '海龟保护止损',
-  INITIAL_STOP: 'ATR 初始止损',
-  RATCHET_LOCK: '1档棘轮锁盈',
-  RATCHET_TRAIL: '2档峰值追踪',
-  TREND_EXIT: '趋势转弱退出',
-  STOP_LOSS: '止损',
-  MAX_LOSS: '亏损上限',
-  OPPOSITE_SIGNAL: '反向信号',
-  REBALANCE_TRIM: '调仓减仓',
-};
-const stageLabels: Record<number, string> = {
-  0: '初始保护',
-  1: '1档锁盈',
-  2: '2档追踪',
-};
-const positionStage = (stage: number, units?: number | null) => units ? `金字塔 ${units}/3 单元` : stageLabels[stage] ?? `阶段${stage}`;
-const stamp = (v: number | null) => v == null ? '—' : formatDateTime(new Date(v).toISOString());
-
 function holdingLabel(item: SimulationAccount): string {
   const openList = item.open_positions ?? item.trades.filter(t => t.closed === null);
   return openList.length ? `持仓 ${openList.length} 笔` : '空仓';
@@ -116,77 +96,12 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
               查看持仓、成交与规则 <ArrowUpRight class="size-4" />
             </Button>
           </DialogTrigger>
-          <DialogContent class="max-h-[90dvh] overflow-y-auto sm:max-w-5xl">
-            <DialogTitle>{{ item.name }}</DialogTitle>
-            <DialogDescription>合约策略模拟 · {{ item.symbol }}</DialogDescription>
-            <p v-if="item.description">
-              {{ item.description }}
-            </p>
-            <TradeAlertSwitch :venue="{ strategy: item.strategy }" />
-            <p>账户权益 {{ usdt(item.equity) }} · 累计收益 {{ signedValue(simulationMetrics(item, snapshot!.initial_equity).pnl) }} USDT · 已实现 {{ signedValue(item.realized) }} · 浮动盈亏 {{ signedValue(item.unrealized) }}</p>
-            <div
-              v-if="item.open_positions?.length"
-              class="space-y-1 rounded-md bg-muted/40 p-3 text-xs"
-            >
-              <p class="font-medium text-foreground">
-                当前持仓 ({{ item.open_positions.length }})
-              </p>
-              <p
-                v-for="pos in item.open_positions"
-                :key="pos.symbol"
-                class="flex flex-wrap justify-between gap-2 text-muted-foreground"
-              >
-                <span>
-                  {{ pos.symbol }} · {{ pos.quantity > 0 ? '做多' : '做空' }} {{ Math.abs(pos.quantity).toPrecision(5) }}
-                  ({{ positionStage(pos.stage, pos.units) }})
-                </span>
-                <span>开仓 {{ usdt(pos.entry) }} → 现价 {{ usdt(pos.mark) }} · 浮盈 {{ usdt(pos.unrealized) }}<template v-if="pos.units && pos.stop_price"> · 保护价 {{ usdt(Number(pos.stop_price)) }}</template></span>
-              </p>
-            </div>
-
-            <p v-else>
-              当前持仓：空仓
-            </p>
-            <div class="text-sm text-muted-foreground">
-              <p>参考报价 {{ usdt(item.price) }} · {{ stamp(item.quote_time) }}</p>
-              <p>启动 {{ stamp(item.started) }} · 最近评估 {{ stamp(item.evaluated) }}</p>
-            </div>
-            <p
-              v-if="item.research"
-              class="text-xs text-muted-foreground"
-            >
-              历史研究回测 · 年化 {{ percentage(item.research.cagr_pct / 100) }} · 最大回撤 {{ item.research.max_dd_pct.toFixed(2) }}% · {{ item.research.eval_minutes }}m 窗口
-            </p>
-            <h3 class="font-medium">
-              最近交易
-            </h3>
-            <p
-              v-if="!item.trades.length"
-              class="mt-2 text-sm"
-            >
-              暂无模拟成交
-            </p>
-            <ol class="divide-y">
-              <li
-                v-for="(trade, idx) in item.trades"
-                :key="`${trade.symbol ?? item.symbol}-${trade.opened}-${idx}`"
-                class="space-y-1 py-2 text-sm"
-              >
-                <p>
-                  <span
-                    v-if="trade.symbol"
-                    class="font-medium"
-                  >{{ trade.symbol }} · </span>{{ trade.quantity > 0 ? '做多' : '做空' }}
-                  {{ Math.abs(trade.quantity).toPrecision(5) }} · 开仓 {{ usdt(trade.entry) }} · {{ stamp(trade.opened) }}
-                </p>
-                <p v-if="trade.closed">
-                  {{ reasons[trade.reason ?? ''] ?? trade.reason }} · 平仓 {{ usdt(trade.exit) }} · {{ stamp(trade.closed) }} · 盈亏 {{ usdt(trade.profit) }}
-                </p>
-                <p v-else>
-                  持仓中 ({{ positionStage(trade.stage ?? 0, trade.units) }})
-                </p>
-              </li>
-            </ol>
+          <DialogContent class="flex h-[min(90dvh,50rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:p-0 sm:max-w-5xl">
+            <SimulationDetail
+              :item="item"
+              :metrics="metrics"
+              :status="status[item.status] ?? item.status"
+            />
           </DialogContent>
         </Dialog>
       </StrategyPerformanceRow>

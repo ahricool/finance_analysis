@@ -41,3 +41,23 @@ it('passes persisted B/S overlays to minute detail, selects evidence, updates ex
   expect(overlays()).toHaveLength(0);
   wrapper.unmount();
 });
+
+it('aggregates the same intraday source for larger periods and hides minute-only overlays', async () => {
+  vi.useFakeTimers();
+  const start = Date.parse('2026-11-17T17:00:00Z');
+  vi.setSystemTime(start + 15 * 60_000);
+  vi.mocked(fetchIntradayMarket).mockResolvedValue({ tradingDate: '2026-11-17', reset: true, items:
+    Array.from({ length: 15 }, (_, i) => ({ timestamp: start + i * 60_000, open: 100, high: 101,
+      low: 99, close: 100, volume: 10, turnover: null, confirmed: true, sampled: false,
+      partial: false, sampleCount: 0 })),
+  } as IntradaySnapshot);
+  const wrapper = mount(TrendPanel, { props: { symbol: 'SPY.US', result: null, stale: false },
+    global: { stubs: { MarketKLineChart: true, OpportunityPanel: true, FieldSelect: true } } });
+  await flushPromises();
+  await wrapper.setProps({ period: '15m' });
+  expect(wrapper.getComponent(MarketKLineChart).props('bars')).toHaveLength(1);
+  expect(wrapper.getComponent(MarketKLineChart).props('period')).toBe('15m');
+  expect(wrapper.find('[data-testid="simulation-chart-markers"]').exists()).toBe(false);
+  expect(fetchIntradayMarket).toHaveBeenCalledTimes(1);
+  wrapper.unmount();
+});

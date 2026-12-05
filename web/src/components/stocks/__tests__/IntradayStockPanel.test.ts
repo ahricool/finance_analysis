@@ -40,6 +40,25 @@ describe('inline intraday ownership and incremental updates', () => {
     expect(chart().props('current').timestamp).toBe(at + 60_000);
     panel.unmount();
   });
+  it('reuses cached minute snapshots when switching aggregation periods', async () => {
+    vi.setSystemTime(at + 15 * 60_000);
+    const initial = snapshot();
+    initial.items = Array.from({ length: 15 }, (_, i) => ({
+      ...initial.items[0]!, timestamp: at + i * 60_000, confirmed: true,
+    }));
+    mocks.fetch.mockResolvedValue(initial);
+    const panel = mountPanel();
+    await flushPromises();
+    const chart = () => panel.getComponent({ name: 'MarketKLineChart' });
+    expect(chart().props('bars')).toHaveLength(15);
+    await panel.setProps({ period: '5m' });
+    expect(chart().props('period')).toBe('5m');
+    expect(chart().props('bars')).toHaveLength(3);
+    await panel.setProps({ period: '15m' });
+    expect(chart().props('bars')).toHaveLength(1);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    panel.unmount();
+  });
   it('renders cached Hong Kong minutes using the selected display timezone', async () => {
     mocks.fetch.mockResolvedValue({ ...snapshot('700.HK'), market: 'HK', fullSnapshot: true });
     const panel = mount(IntradayStockPanel, { props: { symbol: '700.HK', market: 'HK' },

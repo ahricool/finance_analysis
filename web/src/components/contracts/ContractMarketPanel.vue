@@ -5,8 +5,8 @@ import { structureLabels, structurePhases } from '@/components/intraday-options/
 import { detectDailyPatterns, type DailyPatternEvent } from '@/utils/dailyPatterns';
 import { dailyPatternOverlays } from '@/components/market-data/dailyPatternOverlay';
 import { useTheme } from '@/composables/useTheme';
-import ContractMetricHistory from './ContractMetricHistory.vue';
-import { contractsApi, type Depth, type Candle, type ContractQuote } from '@/api/contracts';
+import ContractMarketMetrics from './ContractMarketMetrics.vue';
+import { type Candle, type ContractQuote } from '@/api/contracts';
 import type { ParsedApiError } from '@/api/error';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import TableExpansionPanel from '@/components/market-data/TableExpansionPanel.vue';
@@ -14,46 +14,24 @@ import MarketKLineChart from '@/components/market-data/MarketKLineChart.vue';
 import { useCurrentTime } from '@/composables/useCurrentTime';
 import { signedTextClass } from '@/utils/marketTone';
 
-import { queueTableRequest } from '@/utils/tableRequests';
-
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   row: ContractQuote;
   interval: '1m' | '1d';
   bars: Candle[];
   current: Candle | null;
   loading: boolean;
   error: ParsedApiError | null;
-}>();
+  showMetrics?: boolean;
+}>(), { showMetrics: true });
 const emit = defineEmits<{ retry: [] }>();
 const now = useCurrentTime(5_000);
-const depth = ref<Depth | null>(null);
-watch(() => props.row.symbol, (symbol, _, cleanup) => {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
-  depth.value = null;
-  async function refresh() {
-    try {
-      const snapshot = await queueTableRequest(controller.signal, () => contractsApi.depth(symbol, controller.signal));
-      if (!controller.signal.aborted) depth.value = snapshot;
-    } catch { if (!controller.signal.aborted) depth.value = null; }
-    if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
-  }
-  cleanup(() => { controller.abort(); clearTimeout(timer); });
-  void refresh();
-}, { immediate: true });
-const ratioKinds = [
-  { key: 'accounts', label: '全市场账户' }, { key: 'top_accounts', label: '大户账户' },
-  { key: 'top_positions', label: '大户仓位规模' },
-] as const;
-function share(value?: number | null) { return value == null ? '—' : (value * 100).toFixed(2) + '%'; }
-function ratio(value?: number | null) { return value == null ? '—' : value.toFixed(2) + ' 倍'; }
-const freshDepth = computed(() => depth.value && Math.abs(now.value.getTime() - depth.value.timestamp) < 15000 ? depth.value : null);
 const periodMs = computed(() => props.interval === '1m' ? 60_000 : 86_400_000);
 const newest = computed(() => props.current ?? props.bars.at(-1));
-const closed = computed(() => props.bars.filter(bar => bar.timestamp + periodMs.value <= now.value.getTime()));
+const closed = computed(() => props.bars.filter(bar => bar.closed !== false && bar.timestamp + periodMs.value <= now.value.getTime()));
 const preview = computed(() => {
-  const last = props.bars.at(-1);
-  return props.current ?? (last && last.timestamp + periodMs.value > now.value.getTime() ? last : null);
+  const last = props.current ?? props.bars.at(-1);
+  const stamp = now.value.getTime();
+  return last && last.timestamp <= stamp && last.timestamp + periodMs.value > stamp ? last : null;
 });
 const chartBars = computed(() => closed.value.map(bar => ({ ...bar })));
 const chartCurrent = computed(() => preview.value ? { ...preview.value } : null);
@@ -74,9 +52,6 @@ const quoteDelayed = computed(() => !!props.row.quote && Math.abs(now.value.getT
 const minuteDelayed = computed(() => props.interval === '1m' && !!newest.value && now.value.getTime() - newest.value.timestamp > 120_000);
 function price(value: number | null | undefined) {
   return value == null || !Number.isFinite(value) ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: precision.value });
-}
-function amount(value: number | null | undefined) {
-  return value == null || !Number.isFinite(value) ? '—' : value.toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
 function percent(value: number | null | undefined) {
   return value == null || !Number.isFinite(value) ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`;
@@ -148,7 +123,7 @@ const maPeriods = computed(() => props.interval === '1m' ? [20] : [5, 10, 20]);
         class="space-y-3 text-sm"
         data-testid="contract-indicators"
       >
-        <dl>
+        <dl v-if="showMetrics">
           <dt class="text-xs text-muted-foreground">
             最新价 / 24h 涨跌幅<span v-if="quoteDelayed"> · 延迟</span>
           </dt>
@@ -200,64 +175,10 @@ const maPeriods = computed(() => props.interval === '1m' ? [20] : [5, 10, 20]);
         </div>
       </aside>
     </div>
-    <div class="grid gap-4 border-t pt-3 text-sm sm:grid-cols-2 xl:grid-cols-3">
-      <section>
-        <h3 class="font-semibold">
-          多空结构
-        </h3>
-        <p class="text-xs text-muted-foreground">
-          5 分钟截面 · {{ time(row.metrics?.timestamp) }}
-        </p>
-        <dl
-          v-for="kind in ratioKinds"
-          :key="kind.key"
-          class="mt-2"
-        >
-          <dt>{{ kind.label }}多空比</dt>
-          <dd>{{ ratio(row.metrics?.[kind.key]?.ratio) }} · 多 {{ share(row.metrics?.[kind.key]?.long) }} / 空 {{ share(row.metrics?.[kind.key]?.short) }}</dd>
-          <dd
-            v-if="row.metrics?.status[kind.key] === 'unauthorized'"
-            class="text-xs text-muted-foreground"
-          >
-            缺少行情权限
-          </dd>
-        </dl>
-      </section>
-      <section>
-        <h3 class="font-semibold">
-          持仓量与主动成交
-        </h3>
-        <dl class="mt-2 space-y-1">
-          <dt>OI 数量 / 名义价值</dt>
-          <dd>{{ amount(row.metrics?.oi?.quantity) }} / {{ amount(row.metrics?.oi?.usdt) }} USDT</dd>
-          <dt>5m 主动买量 / 卖量（标的数量）</dt>
-          <dd>{{ amount(row.metrics?.taker?.buy) }} / {{ amount(row.metrics?.taker?.sell) }} · {{ ratio(row.metrics?.taker?.ratio) }}</dd>
-          <dt>标记价 / 指数价 · 偏离率</dt>
-          <dd>{{ price(row.mark?.mark_price) }} / {{ price(row.mark?.index_price) }} · {{ percent(row.mark?.basis == null ? null : row.mark.basis * 100) }}</dd>
-          <dt>标记行情 / 下次资金结算</dt><dd>{{ time(row.mark?.timestamp) }} / {{ time(row.mark?.next_funding) }}</dd>
-        </dl>
-      </section>
-      <section>
-        <h3 class="font-semibold">
-          盘口流动性
-        </h3>
-        <dl class="mt-2 space-y-1">
-          <dt>最优买 / 卖 · 价差</dt>
-          <dd>{{ price(row.book?.bid) }} / {{ price(row.book?.ask) }} · {{ amount(row.book?.spread_bps) }} bps</dd>
-          <dd class="text-xs text-muted-foreground">
-            {{ time(row.book?.timestamp) }}
-          </dd>
-          <dt>前 10 档名义额（USDT）</dt>
-          <dd>买 {{ amount(freshDepth?.bids) }}（{{ freshDepth?.bids_levels ?? '—' }} 档） / 卖 {{ amount(freshDepth?.asks) }}（{{ freshDepth?.asks_levels ?? '—' }} 档）</dd>
-          <dd class="text-xs text-muted-foreground">
-            {{ time(freshDepth?.timestamp) }}
-          </dd>
-        </dl>
-      </section>
-    </div>
-    <ContractMetricHistory
-      :symbol="row.symbol"
-      :boundary="row.metrics?.timestamp"
+    <ContractMarketMetrics
+      v-if="showMetrics"
+      :row="row"
+      :fallback-price="newest?.close"
     />
   </TableExpansionPanel>
 </template>

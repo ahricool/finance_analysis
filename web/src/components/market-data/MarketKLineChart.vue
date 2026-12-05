@@ -34,6 +34,7 @@ const props = defineProps<{
   referencePrice?: number;
   fullMinuteWindow?: boolean;
 }>();
+const intraday = computed(() => ['1m', '5m', '15m', '1h', '4h'].includes(props.period));
 const stockCode = computed(() => /\.(US|SH|SZ|BJ|HK)$/i.test(props.symbol) ? props.symbol : null);
 const stockName = useSecurityName(stockCode, null);
 const chartLabel = computed(() => stockCode.value ? formatSecurityLabel(stockCode.value, stockName.value) : props.symbol);
@@ -367,7 +368,7 @@ function initialize() {
   destroy();
   if (!element.value) return;
   chart = init(element.value, { timezone: props.timezone ?? 'UTC', locale: 'zh-CN',
-    ...(props.period === '1m' && props.timezone ? { formatter: { formatDate: formatMinuteDate },
+    ...(intraday.value && props.timezone ? { formatter: { formatDate: formatMinuteDate },
       layout: { barSpaceLimit: { min: 0.25, max: 50 } } } : {}),
     ...(props.period === '1d' ? { formatter: { formatDate: formatDailyDate } } : {}) });
   if (!chart) return;
@@ -381,14 +382,14 @@ function initialize() {
     chart.subscribeAction('onScroll', handOffViewport);
   }
   chart.createIndicator('VOL');
-  if (['1d', '1w', '1M'].includes(props.period)) {
+  if (['1d', '1w', '1M', '1y'].includes(props.period)) {
     chart.createIndicator({ name: 'MA', calcParams: [5, 10, 20], paneId: 'candle_pane' });
   }
-  if (props.period === '1m' && props.timezone) {
+  if (intraday.value && props.timezone) {
     chart.createIndicator({ name: 'MA', calcParams: [20], paneId: 'candle_pane' });
   }
   // KLineChart synchronizes price-series indicators (including MA) from the symbol precision.
-  chart.setSymbol({ ticker: props.symbol, volumePrecision: props.period === '1m' ? 4 : 0,
+  chart.setSymbol({ ticker: props.symbol, volumePrecision: intraday.value ? 4 : 0,
     ...(props.pricePrecision === undefined ? {} : { pricePrecision: props.pricePrecision }) });
   const periods = {
     '1m': { type: 'minute', span: 1 }, '5m': { type: 'minute', span: 5 },

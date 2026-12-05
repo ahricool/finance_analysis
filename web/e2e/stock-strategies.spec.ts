@@ -26,13 +26,15 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await expect(page.getByRole('dialog')).toBeVisible();
       await expect(page).toHaveURL(/detail=ma_dd30/);
       await expect(page.getByRole('alert')).toContainText('最后成功结算：2026-10-19');
+      await expect(page.getByTestId('strategy-performance-chart').locator('canvas')).toBeVisible();
+      await page.getByRole('tab', { name: '持仓与计划', exact: true }).click();
       await expect(page.getByText('当前模拟持仓', { exact: true })).toBeVisible();
       await expect(page.getByTestId('strategy-position').getByRole('button', { name: /AAPL.US.*苹果/ })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath('strategy-positions.png'), fullPage: true });
-      await page.getByRole('button', { name: '每日账本', exact: true }).click();
+      await page.getByRole('tab', { name: '每日账本', exact: true }).click();
       await page.getByText('买入 1 · 卖出 0 · 未成交 0 · 查看成交、计划与数据').click();
       await expect(page.getByText(/买入 AAPL\.US - 苹果/)).toBeVisible();
-      await expect(page.getByTestId('strategy-performance-chart').locator('canvas')).toBeVisible();
+      await expect(page.getByTestId('strategy-performance-chart')).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath('strategy-detail.png'), fullPage: true });
       expect(errors).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

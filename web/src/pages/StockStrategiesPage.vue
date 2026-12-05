@@ -9,7 +9,9 @@ import { useMarket } from '@/composables/useMarket';
 import { formatPercent } from '@/utils/number';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Separator } from '@/components/ui/separator';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { ArrowUpRight, RefreshCcw } from 'lucide-vue-next';
 import PageHeader from '@/components/layout/PageHeader.vue';
@@ -46,7 +48,12 @@ const metricColumns = [
   { key: 'dailyReturn', zh: '结算日收益', en: 'Daily return' }, { key: 'exposure', zh: '持仓比例', en: 'Exposure' },
   { key: 'cagr', zh: '复合年化', en: 'CAGR' },
 ] as const;
-const tab = ref('positions');
+const tab = ref('overview');
+const detailTabs = [
+  { value: 'overview', label: '概览' }, { value: 'positions', label: '持仓与计划' },
+  { value: 'ledger', label: '每日账本' }, { value: 'rules', label: '策略规则' },
+  { value: 'settings', label: '提醒设置' },
+];
 const search = computed({ get: () => String(route.query.search ?? ''), set: value => updateQuery('search', value) });
 const status = computed({ get: () => String(route.query.status ?? ''), set: value => updateQuery('status', value) });
 const sort = computed({ get: () => String(route.query.sort ?? 'default'), set: value => updateQuery('sort', value) });
@@ -91,7 +98,7 @@ async function load() {
     ++contextGeneration; submitting.value = false;
     if (!objectId.startsWith(market.value + '/')) overview.value = null;
     objectId = id; detail.value = null; taskId.value = ''; taskStatus.value = '';
-    clearTimeout(pollTimer); tab.value = 'positions'; ledgerDate.value = ''; ledgerAction.value = '';
+    clearTimeout(pollTimer); tab.value = 'overview'; ledgerDate.value = ''; ledgerAction.value = '';
   }
   try {
     if (key.value) {
@@ -367,31 +374,38 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
       :open="!!key"
       @update:open="open => { if (!open) closeDetail(); }"
     >
-      <DialogContent class="max-h-[90dvh] min-w-0 overflow-y-auto sm:max-w-5xl">
-        <DialogTitle>{{ detail?.strategy.name ?? '策略详情' }}</DialogTitle>
-        <DialogDescription>{{ market === 'CN' ? 'A股' : '美股' }}策略模拟 · 持仓、计划与规则</DialogDescription>
-        <div class="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            :disabled="loading"
-            @click="load"
-          >
-            刷新
-          </Button>
-          <Button
-            v-if="currentUser?.role === 'admin'"
-            :disabled="loading || submitting || ['排队中', '执行中', '重试中'].includes(taskStatus)"
-            @click="run"
-          >
-            检查此策略
-          </Button>
-          <span
-            v-if="taskId"
-            role="status"
-          >{{ taskStatus }}</span>
-        </div>
+      <DialogContent class="flex h-[min(90dvh,54rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:p-0 sm:max-w-5xl">
+        <DialogHeader class="shrink-0 p-4 pr-14 text-left sm:p-6 sm:pr-16">
+          <DialogTitle class="text-xl">
+            {{ detail?.strategy.name ?? '策略详情' }}
+          </DialogTitle>
+          <DialogDescription>{{ market === 'CN' ? 'A股' : '美股' }}策略模拟 · 持仓、计划与规则</DialogDescription>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              :disabled="loading"
+              @click="load"
+            >
+              刷新
+            </Button>
+            <Button
+              v-if="currentUser?.role === 'admin'"
+              size="sm"
+              :disabled="loading || submitting || ['排队中', '执行中', '重试中'].includes(taskStatus)"
+              @click="run"
+            >
+              检查此策略
+            </Button>
+            <span
+              v-if="taskId"
+              role="status"
+            >{{ taskStatus }}</span>
+          </div>
+        </DialogHeader>
         <AppApiErrorAlert
           v-if="error"
+          class="mx-4 sm:mx-6"
           :error="error"
         />
         <p
@@ -401,281 +415,298 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
           正在读取策略账本…
         </p>
         <template v-if="detail">
-          <TradeAlertSwitch
-            :key="objectId"
-            :venue="{ strategy: key, market }"
-          />
-          <section class="rounded-xl border bg-card p-5">
-            <div class="flex flex-wrap items-center gap-3">
-              <Badge :variant="runStatus(detail) === 'failed' ? 'destructive' : 'secondary'">
-                {{ statuses[runStatus(detail)] }}
-              </Badge><span class="text-sm">最后成功结算 {{ latest?.tradeDate ?? '尚无' }}</span>
+          <div class="mx-4 mb-3 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:mx-6">
+            <Badge :variant="runStatus(detail) === 'failed' ? 'destructive' : 'secondary'">
+              {{ statuses[runStatus(detail)] }}
+            </Badge>
+            <span class="text-muted-foreground">最后成功结算 {{ latest?.tradeDate ?? '尚无' }}</span>
+            <span class="text-muted-foreground">{{ strategyTags(detail.strategy) }}</span>
+          </div>
+          <Tabs
+            v-model="tab"
+            class="flex min-h-0 min-w-0 flex-1 flex-col gap-0"
+          >
+            <div class="shrink-0 overflow-x-auto px-4 pb-3 sm:px-6">
+              <TabsList
+                class="w-max min-w-full justify-start"
+                data-testid="stock-strategy-detail-tabs"
+              >
+                <TabsTrigger
+                  v-for="item in detailTabs"
+                  :key="item.value"
+                  :value="item.value"
+                  class="shrink-0"
+                >
+                  {{ item.label }}
+                </TabsTrigger>
+              </TabsList>
             </div>
-            <p class="mt-3 text-sm leading-relaxed">
-              {{ detail.strategy.rules?.[0]?.text }}
-            </p>
-            <p class="mt-2 text-xs text-muted-foreground">
-              {{ strategyTags(detail.strategy) }}
-            </p>
-            <p
-              v-if="latest"
-              class="mt-2 text-xs text-muted-foreground"
+            <Separator />
+            <TabsContent
+              :key="tab"
+              :value="tab"
+              class="m-0 min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6 [scrollbar-gutter:stable]"
             >
-              实际计算时间 {{ formatDateTime(latest.payload.computedAt) }} · {{ latest.payload.replayed ? '历史补算记录' : '未标记补算（不代表按时执行认证）' }}
-            </p>
-          </section>
-          <div
-            v-if="detail.lastRun && detail.lastRun.status !== 'success'"
-            role="alert"
-            class="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm"
-          >
-            <strong>{{ detail.lastRun.status === 'failed' ? '策略运行失败' : '等待数据就绪' }} · {{ detail.lastRun.tradeDate }}</strong>
-            <p class="mt-1">
-              {{ detail.lastRun.reason }}
-            </p><p class="mt-1 text-muted-foreground">
-              最后成功结算：{{ latest?.tradeDate ?? '暂无' }}；累计尝试 {{ detail.lastRun.attempts }} 次。
-            </p>
-          </div>
-          <p
-            v-if="latest && detail.expectedDate && latest.tradeDate < detail.expectedDate && detail.lastRun?.status === 'success'"
-            role="status"
-            class="rounded-lg border p-4 text-sm text-muted-foreground"
-          >
-            正在等待补算至 {{ detail.expectedDate }}；当前收益截至 {{ latest.tradeDate }}。
-          </p>
-          <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
-            <div
-              v-for="column in metricColumns"
-              :key="column.key"
-              class="rounded-lg border p-4"
-            >
-              <BilingualLabel
-                :zh="column.zh"
-                :en="column.en"
-              /><p
-                class="mt-2 text-2xl font-semibold tabular-nums"
-                :class="metricTone(latest, column.key)"
-              >
-                {{ metricText(latest, column.key) }}
-              </p>
-              <p
-                v-if="column.key === 'cagr'"
-                class="mt-2 text-xs text-muted-foreground"
-              >
-                观察 {{ latest?.payload.sessions ?? 0 }} 个结算日；{{ (latest?.payload.sessions ?? 0) < 20 ? '不足20个结算日，暂不展示年化' : latest?.cagr == null ? '年化计算不可用' : '按实际日历时长年化，短期值可能不稳定' }}
-              </p>
-            </div>
-          </div>
-          <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
-            <span>起始交易日 {{ detail.startDate ?? '尚未启动' }}</span><span>最后结算 {{ latest?.tradeDate ?? '—' }}</span>
-            <span>净值 {{ number(latest?.nav) }} {{ market === 'CN' ? 'CNY' : 'USD' }}</span><span>现金 {{ number(latest?.payload.cash) }}</span>
-            <span>{{ latest?.payload.sessions ?? 0 }} 个结算日 / {{ latest?.payload.closedRounds ?? 0 }} 个完成回合</span>
-          </div>
-          <section class="rounded-lg border p-4">
-            <h2 class="font-semibold">
-              <BilingualLabel
-                zh="收益与回撤"
-                en="Performance & drawdown"
-              />
-            </h2>
-            <PerformanceChart
-              v-if="detail.curve.length"
-              :items="detail.curve"
-              :benchmark="market === 'CN' ? '510300.SH - 沪深300ETF' : 'SPY.US - SPDR 标普500 ETF'"
-            />
-            <p
-              v-else
-              class="p-10 text-center text-muted-foreground"
-            >
-              首次盘后结算后开始记录曲线，历史日线仅用于指标预热。
-            </p>
-          </section>
-          <nav
-            class="flex flex-wrap gap-2"
-            aria-label="策略详情内容"
-          >
-            <Button
-              v-for="item in [{ value: 'positions', label: '持仓与计划' }, { value: 'ledger', label: '每日账本' }, { value: 'rules', label: '策略规则' }]"
-              :key="item.value"
-              :variant="tab === item.value ? 'default' : 'outline'"
-              :aria-pressed="tab === item.value"
-              @click="tab = item.value"
-            >
-              {{ item.label }}
-            </Button>
-          </nav>
-          <PositionsPlan
-            v-if="tab === 'positions'"
-            :key="objectId"
-            :detail="detail"
-          />
-          <section
-            v-if="tab === 'rules'"
-            class="rounded-lg border p-4"
-          >
-            <h2 class="font-semibold">
-              <BilingualLabel
-                zh="策略规则与元数据"
-                en="Rules & metadata"
-              />
-            </h2>
-            <div class="mt-4 grid gap-x-8 gap-y-5 lg:grid-cols-2">
-              <div
-                v-for="rule in detail.strategy.rules"
-                :key="rule.label"
-                class="min-w-0"
-              >
-                <h3 class="text-sm font-medium">
-                  {{ rule.label }}
-                </h3><p class="mt-1 break-words text-sm leading-relaxed text-muted-foreground">
-                  {{ rule.text }}
+              <template v-if="tab === 'overview'">
+                <div
+                  v-if="detail.lastRun && detail.lastRun.status !== 'success'"
+                  role="alert"
+                  class="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm"
+                >
+                  <strong>{{ detail.lastRun.status === 'failed' ? '策略运行失败' : '等待数据就绪' }} · {{ detail.lastRun.tradeDate }}</strong>
+                  <p class="mt-1">
+                    {{ detail.lastRun.reason }}
+                  </p><p class="mt-1 text-muted-foreground">
+                    最后成功结算：{{ latest?.tradeDate ?? '暂无' }}；累计尝试 {{ detail.lastRun.attempts }} 次。
+                  </p>
+                </div>
+                <p
+                  v-if="latest && detail.expectedDate && latest.tradeDate < detail.expectedDate && detail.lastRun?.status === 'success'"
+                  role="status"
+                  class="rounded-lg border p-4 text-sm text-muted-foreground"
+                >
+                  正在等待补算至 {{ detail.expectedDate }}；当前收益截至 {{ latest.tradeDate }}。
                 </p>
-              </div>
-            </div>
-            <details
-              v-if="detail.universe"
-              class="mt-5 break-all text-xs text-muted-foreground"
-            >
-              <summary class="cursor-pointer">
-                技术元数据
-              </summary><p class="mt-2">
-                冻结股票 {{ detail.universe.stocks.length }} / ETF {{ detail.universe.etfs.length }} / 广度分母池 {{ detail.universe.breadth.length }}；版本 v{{ detail.strategy.version }}；范围哈希 {{ detail.universe.hash }}；研究来源 {{ detail.strategy.sourceId }}；风控版本 {{ detail.strategy.riskEngine }}
-              </p>
-            </details>
-            <p class="mt-4 text-sm text-muted-foreground">
-              同一交易日只成功结算一次；调度检查、重试或补算不代表重复成交。T日收盘冻结排名，T+1盘后仅用原计划模拟T+1开盘成交，绝不使用T+1新排名倒选。可成交仅为有效开盘价与部分A股涨跌停的简化判断，不模拟完整流动性、价差或部分成交。
-            </p>
-          </section>
-          <section
-            v-if="tab === 'ledger'"
-            class="min-w-0 rounded-lg border p-4"
-          >
-            <h2 class="font-semibold">
-              <BilingualLabel
-                zh="每日账本"
-                en="Daily ledger"
-              />
-            </h2>
-            <div class="mt-4 grid gap-3 sm:grid-cols-2">
-              <FieldInput
-                v-model="ledgerDate"
-                label="结算日期"
-                type="date"
-              /><FieldSelect
-                v-model="ledgerAction"
-                label="成交情况"
-                :options="[{ value: '', label: '全部' }, { value: 'BUY', label: '有买入' }, { value: 'SELL', label: '有卖出' }, { value: 'blocked', label: '有未成交' }, { value: 'none', label: '无成交' }]"
-              />
-            </div>
-            <p class="mt-2 text-xs text-muted-foreground">
-              仅筛选已加载的 {{ detail.days.length }} 条记录；更早日期请继续加载。未成交数仅为引擎记录的开盘受阻事件，不是全部未买候选数。补算收益不代表当时按时执行。
-            </p>
-            <div class="mt-3 space-y-3">
-              <article
-                v-for="day in ledgerDays"
-                :key="day.tradeDate"
-                class="rounded-lg border p-4"
-              >
-                <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-                  <div class="flex items-center gap-2">
-                    <strong>{{ day.tradeDate }}</strong><Badge
-                      v-if="day.payload.replayed"
-                      variant="outline"
+                <div class="grid grid-cols-2 gap-3 lg:grid-cols-5">
+                  <div
+                    v-for="column in metricColumns"
+                    :key="column.key"
+                    class="rounded-lg border p-4"
+                  >
+                    <BilingualLabel
+                      :zh="column.zh"
+                      :en="column.en"
+                    /><p
+                      class="mt-2 text-2xl font-semibold tabular-nums"
+                      :class="metricTone(latest, column.key)"
                     >
-                      补算
-                    </Badge>
-                  </div>
-                  <div class="flex flex-wrap gap-4">
-                    <span>当日收益 <span :class="tone(day.dailyReturn)">{{ pct(day.dailyReturn) }}</span></span><span>净值 {{ number(day.nav) }}</span>
+                      {{ metricText(latest, column.key) }}
+                    </p>
+                    <p
+                      v-if="column.key === 'cagr'"
+                      class="mt-2 text-xs text-muted-foreground"
+                    >
+                      观察 {{ latest?.payload.sessions ?? 0 }} 个结算日；{{ (latest?.payload.sessions ?? 0) < 20 ? '不足20个结算日，暂不展示年化' : latest?.cagr == null ? '年化计算不可用' : '按实际日历时长年化，短期值可能不稳定' }}
+                    </p>
                   </div>
                 </div>
-                <details class="mt-3">
-                  <summary class="cursor-pointer text-sm">
-                    {{ dayAction(day) }} · 查看成交、计划与数据
-                  </summary>
-                  <div class="mt-3 space-y-2 text-sm">
-                    <p
-                      v-for="(fill, index) in day.payload.fills"
-                      :key="index"
-                    >
-                      {{ fill.action === 'BUY' ? '买入' : '卖出' }} <StockIdentity
-                        :code="fill.code"
-                        :name="fill.name"
-                      /> {{ number(fill.quantity, 4) }} 股 × {{ number(fill.price, 4) }}；信号 {{ fill.signalDate }}；{{ fill.reasons.join('；') }}
-                    </p>
-                    <p
-                      v-for="(block, index) in day.payload.blocked"
-                      :key="`b${index}`"
-                    >
-                      未成交 <StockIdentity :code="block.code" />：{{ block.reason }}
-                    </p>
-                    <p
-                      v-for="(change, index) in day.payload.adjustments"
-                      :key="`a${index}`"
-                    >
-                      复权换算 <StockIdentity :code="change.code" />：{{ change.scale }}；{{ change.reason }}
-                    </p>
-                    <p
-                      v-if="day.payload.nextIsHistorical"
-                      class="text-destructive"
-                    >
-                      历史补算计划：生成时已错过执行开盘，非当前待执行计划。
-                    </p>
-                    <p>
-                      次开盘 {{ day.payload.plan.executionDate }}，{{ day.payload.plan.status === 'PAUSED' ? '暂停新增' : '按候选依序填仓' }}；候选 <template
-                        v-for="(candidate, i) in day.payload.plan.candidates"
-                        :key="candidate.code"
-                      >
-                        {{ i ? '、' : '' }}<StockIdentity
-                          :code="candidate.code"
-                          :name="candidate.name"
-                        />
-                      </template><span v-if="!day.payload.plan.candidates.length">无</span>
-                    </p>
-                    <p
-                      v-for="(reasons, code) in day.payload.plan.exits"
-                      :key="code"
-                    >
-                      <template v-if="reasons.length">
-                        计划卖出 <StockIdentity
-                          :code="code"
-                          :name="day.payload.positions[code]?.name"
-                        />：{{ reasons.join('；') }}
-                      </template>
-                    </p>
-                    <p v-if="day.payload.breadth != null">
-                      MA50广度 {{ pct(day.payload.breadth) }}，合格分母 {{ day.payload.breadthDenominator }}
-                    </p>
-                    <p
-                      v-for="warning in day.payload.warnings"
-                      :key="warning"
-                      class="text-destructive"
-                    >
-                      {{ warning }}
-                    </p>
-                    <p class="text-xs text-muted-foreground">
-                      计算时间 {{ formatDateTime(day.payload.computedAt) }}；数据窗口 {{ day.payload.provenance.windowStart }} — {{ day.payload.provenance.windowEnd }}
+                <div class="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
+                  <span>起始交易日 {{ detail.startDate ?? '尚未启动' }}</span><span>最后结算 {{ latest?.tradeDate ?? '—' }}</span>
+                  <span>净值 {{ number(latest?.nav) }} {{ market === 'CN' ? 'CNY' : 'USD' }}</span><span>现金 {{ number(latest?.payload.cash) }}</span>
+                  <span>{{ latest?.payload.sessions ?? 0 }} 个结算日 / {{ latest?.payload.closedRounds ?? 0 }} 个完成回合</span>
+                </div>
+                <section class="rounded-lg border p-4">
+                  <h2 class="font-semibold">
+                    <BilingualLabel
+                      zh="收益与回撤"
+                      en="Performance & drawdown"
+                    />
+                  </h2>
+                  <PerformanceChart
+                    v-if="detail.curve.length"
+                    :items="detail.curve"
+                    :benchmark="market === 'CN' ? '510300.SH - 沪深300ETF' : 'SPY.US - SPDR 标普500 ETF'"
+                  />
+                  <p
+                    v-else
+                    class="p-10 text-center text-muted-foreground"
+                  >
+                    首次盘后结算后开始记录曲线，历史日线仅用于指标预热。
+                  </p>
+                </section>
+                <p
+                  v-if="latest"
+                  class="text-xs text-muted-foreground"
+                >
+                  实际计算时间 {{ formatDateTime(latest.payload.computedAt) }} · {{ latest.payload.replayed ? '历史补算记录' : '未标记补算（不代表按时执行认证）' }}
+                </p>
+              </template>
+              <PositionsPlan
+                v-else-if="tab === 'positions'"
+                :key="objectId"
+                :detail="detail"
+              />
+              <section
+                v-else-if="tab === 'rules'"
+                class="rounded-lg border p-4"
+              >
+                <h2 class="font-semibold">
+                  <BilingualLabel
+                    zh="策略规则与元数据"
+                    en="Rules & metadata"
+                  />
+                </h2>
+                <div class="mt-4 grid gap-x-8 gap-y-5 lg:grid-cols-2">
+                  <div
+                    v-for="rule in detail.strategy.rules"
+                    :key="rule.label"
+                    class="min-w-0 rounded-lg border bg-muted/20 p-4"
+                  >
+                    <h3 class="text-sm font-medium">
+                      {{ rule.label }}
+                    </h3><p class="mt-1 break-words text-sm leading-relaxed text-muted-foreground">
+                      {{ rule.text }}
                     </p>
                   </div>
+                </div>
+                <details
+                  v-if="detail.universe"
+                  class="mt-5 break-all text-xs text-muted-foreground"
+                >
+                  <summary class="cursor-pointer">
+                    技术元数据
+                  </summary><p class="mt-2">
+                    冻结股票 {{ detail.universe.stocks.length }} / ETF {{ detail.universe.etfs.length }} / 广度分母池 {{ detail.universe.breadth.length }}；版本 v{{ detail.strategy.version }}；范围哈希 {{ detail.universe.hash }}；研究来源 {{ detail.strategy.sourceId }}；风控版本 {{ detail.strategy.riskEngine }}
+                  </p>
                 </details>
-              </article>
-              <p
-                v-if="!ledgerDays.length"
-                class="py-8 text-center text-muted-foreground"
+                <p class="mt-4 text-sm text-muted-foreground">
+                  同一交易日只成功结算一次；调度检查、重试或补算不代表重复成交。T日收盘冻结排名，T+1盘后仅用原计划模拟T+1开盘成交，绝不使用T+1新排名倒选。可成交仅为有效开盘价与部分A股涨跌停的简化判断，不模拟完整流动性、价差或部分成交。
+                </p>
+              </section>
+              <section
+                v-else-if="tab === 'ledger'"
+                class="min-w-0 rounded-lg border p-4"
               >
-                {{ detail.days.length ? '已加载记录中无匹配结果' : '尚无每日结算记录' }}
-              </p>
-            </div>
-            <Button
-              v-if="detail.nextBefore"
-              class="mt-4"
-              variant="outline"
-              :disabled="moreLoading || loading"
-              @click="loadMore"
-            >
-              {{ moreLoading ? '读取中…' : '加载更早记录' }}
-            </Button>
-          </section>
+                <h2 class="font-semibold">
+                  <BilingualLabel
+                    zh="每日账本"
+                    en="Daily ledger"
+                  />
+                </h2>
+                <div class="mt-4 grid gap-3 sm:grid-cols-2">
+                  <FieldInput
+                    v-model="ledgerDate"
+                    label="结算日期"
+                    type="date"
+                  /><FieldSelect
+                    v-model="ledgerAction"
+                    label="成交情况"
+                    :options="[{ value: '', label: '全部' }, { value: 'BUY', label: '有买入' }, { value: 'SELL', label: '有卖出' }, { value: 'blocked', label: '有未成交' }, { value: 'none', label: '无成交' }]"
+                  />
+                </div>
+                <p class="mt-2 text-xs text-muted-foreground">
+                  仅筛选已加载的 {{ detail.days.length }} 条记录；更早日期请继续加载。未成交数仅为引擎记录的开盘受阻事件，不是全部未买候选数。补算收益不代表当时按时执行。
+                </p>
+                <div class="mt-3 space-y-3">
+                  <article
+                    v-for="day in ledgerDays"
+                    :key="day.tradeDate"
+                    class="rounded-lg border p-4"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
+                      <div class="flex items-center gap-2">
+                        <strong>{{ day.tradeDate }}</strong><Badge
+                          v-if="day.payload.replayed"
+                          variant="outline"
+                        >
+                          补算
+                        </Badge>
+                      </div>
+                      <div class="flex flex-wrap gap-4">
+                        <span>当日收益 <span :class="tone(day.dailyReturn)">{{ pct(day.dailyReturn) }}</span></span><span>净值 {{ number(day.nav) }}</span>
+                      </div>
+                    </div>
+                    <details class="mt-3">
+                      <summary class="cursor-pointer text-sm">
+                        {{ dayAction(day) }} · 查看成交、计划与数据
+                      </summary>
+                      <div class="mt-3 space-y-2 text-sm">
+                        <p
+                          v-for="(fill, index) in day.payload.fills"
+                          :key="index"
+                        >
+                          {{ fill.action === 'BUY' ? '买入' : '卖出' }} <StockIdentity
+                            :code="fill.code"
+                            :name="fill.name"
+                          /> {{ number(fill.quantity, 4) }} 股 × {{ number(fill.price, 4) }}；信号 {{ fill.signalDate }}；{{ fill.reasons.join('；') }}
+                        </p>
+                        <p
+                          v-for="(block, index) in day.payload.blocked"
+                          :key="`b${index}`"
+                        >
+                          未成交 <StockIdentity :code="block.code" />：{{ block.reason }}
+                        </p>
+                        <p
+                          v-for="(change, index) in day.payload.adjustments"
+                          :key="`a${index}`"
+                        >
+                          复权换算 <StockIdentity :code="change.code" />：{{ change.scale }}；{{ change.reason }}
+                        </p>
+                        <p
+                          v-if="day.payload.nextIsHistorical"
+                          class="text-destructive"
+                        >
+                          历史补算计划：生成时已错过执行开盘，非当前待执行计划。
+                        </p>
+                        <p>
+                          次开盘 {{ day.payload.plan.executionDate }}，{{ day.payload.plan.status === 'PAUSED' ? '暂停新增' : '按候选依序填仓' }}；候选 <template
+                            v-for="(candidate, i) in day.payload.plan.candidates"
+                            :key="candidate.code"
+                          >
+                            {{ i ? '、' : '' }}<StockIdentity
+                              :code="candidate.code"
+                              :name="candidate.name"
+                            />
+                          </template><span v-if="!day.payload.plan.candidates.length">无</span>
+                        </p>
+                        <p
+                          v-for="(reasons, code) in day.payload.plan.exits"
+                          :key="code"
+                        >
+                          <template v-if="reasons.length">
+                            计划卖出 <StockIdentity
+                              :code="code"
+                              :name="day.payload.positions[code]?.name"
+                            />：{{ reasons.join('；') }}
+                          </template>
+                        </p>
+                        <p v-if="day.payload.breadth != null">
+                          MA50广度 {{ pct(day.payload.breadth) }}，合格分母 {{ day.payload.breadthDenominator }}
+                        </p>
+                        <p
+                          v-for="warning in day.payload.warnings"
+                          :key="warning"
+                          class="text-destructive"
+                        >
+                          {{ warning }}
+                        </p>
+                        <p class="text-xs text-muted-foreground">
+                          计算时间 {{ formatDateTime(day.payload.computedAt) }}；数据窗口 {{ day.payload.provenance.windowStart }} — {{ day.payload.provenance.windowEnd }}
+                        </p>
+                      </div>
+                    </details>
+                  </article>
+                  <p
+                    v-if="!ledgerDays.length"
+                    class="py-8 text-center text-muted-foreground"
+                  >
+                    {{ detail.days.length ? '已加载记录中无匹配结果' : '尚无每日结算记录' }}
+                  </p>
+                </div>
+                <Button
+                  v-if="detail.nextBefore"
+                  class="mt-4"
+                  variant="outline"
+                  :disabled="moreLoading || loading"
+                  @click="loadMore"
+                >
+                  {{ moreLoading ? '读取中…' : '加载更早记录' }}
+                </Button>
+              </section>
+              <section
+                v-else
+                class="space-y-3 rounded-xl border bg-card p-4"
+              >
+                <h3 class="font-semibold">
+                  开平仓消息通知
+                </h3>
+                <TradeAlertSwitch
+                  :key="objectId"
+                  :venue="{ strategy: key, market }"
+                />
+              </section>
+            </TabsContent>
+          </Tabs>
         </template>
       </DialogContent>
     </Dialog>

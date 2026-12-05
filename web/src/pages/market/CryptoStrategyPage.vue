@@ -3,9 +3,18 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { loadBacktests, type HistoricalStrategy } from '@/api/cryptoStrategy';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
+import { ArrowUpRight } from 'lucide-vue-next';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Separator } from '@/components/ui/separator';
+import StrategyResearchPanel from '@/components/crypto-strategy/StrategyResearchPanel.vue';
 import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
 import { signedValue, performanceTone } from '@/utils/cryptoSimulation';
 
+const selected = ref<HistoricalStrategy | null>(null);
+const tab = ref('performance');
+function openDetail(item: HistoricalStrategy) { selected.value = item; tab.value = 'performance'; }
 const presets = ref<HistoricalStrategy[]>([]);
 const error = ref<ParsedApiError | null>(null);
 const loading = ref(true);
@@ -81,10 +90,72 @@ onBeforeUnmount(() => controller.abort());
             暂无回测数据
           </p>
         </template>
-        <p class="border-t px-4 py-2.5 text-xs leading-relaxed text-muted-foreground sm:px-5">
-          {{ item.description }}
-        </p>
+        <div class="flex justify-end border-t px-4 py-2 sm:px-5">
+          <Button
+            variant="ghost"
+            size="sm"
+            @click="openDetail(item)"
+          >
+            查看策略详情 <ArrowUpRight class="size-4" />
+          </Button>
+        </div>
       </StrategyPerformanceRow>
     </div>
+    <Dialog
+      :open="!!selected"
+      @update:open="open => { if (!open) selected = null; }"
+    >
+      <DialogContent class="flex h-[min(90dvh,42rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:p-0 sm:max-w-4xl">
+        <template v-if="selected">
+          <DialogHeader class="shrink-0 p-4 pr-14 text-left sm:p-6 sm:pr-16">
+            <DialogTitle class="text-xl">
+              {{ selected.name }}
+            </DialogTitle>
+            <DialogDescription>合约策略 · 历史回测</DialogDescription>
+          </DialogHeader>
+          <Tabs
+            v-model="tab"
+            class="flex min-h-0 min-w-0 flex-1 flex-col gap-0"
+          >
+            <div class="shrink-0 overflow-x-auto px-4 pb-3 sm:px-6">
+              <TabsList
+                class="w-max min-w-full justify-start"
+                data-testid="historical-strategy-tabs"
+              >
+                <TabsTrigger value="performance">
+                  回测表现
+                </TabsTrigger>
+                <TabsTrigger value="rules">
+                  策略规则
+                </TabsTrigger>
+              </TabsList>
+            </div>
+            <Separator />
+            <TabsContent
+              :key="tab"
+              :value="tab"
+              class="m-0 min-h-0 min-w-0 flex-1 overflow-y-auto p-4 sm:p-6"
+            >
+              <StrategyResearchPanel
+                v-if="tab === 'performance'"
+                :research="selected.research"
+                :backtest="selected.backtest"
+              />
+              <section
+                v-else
+                class="rounded-xl border bg-card p-4"
+              >
+                <h3 class="font-semibold">
+                  策略规则
+                </h3>
+                <p class="mt-3 text-sm leading-relaxed text-muted-foreground">
+                  {{ selected.description || '暂无策略说明' }}
+                </p>
+              </section>
+            </TabsContent>
+          </Tabs>
+        </template>
+      </DialogContent>
+    </Dialog>
   </main>
 </template>

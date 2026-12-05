@@ -55,6 +55,28 @@ describe('DailyKLineCard', () => {
     expect(wrapper.text()).toContain('当日无 K 线');
     wrapper.unmount();
   });
+  it('supports annual K and lazy minute charts without refetching the daily source', async () => {
+    vi.mocked(marketDataApi.dailyBars).mockResolvedValue({ ...result, items: [
+      { ...result.items[0]!, tradeDate: '2025-12-31' }, result.items[0]!,
+    ] });
+    const wrapper = mount(DailyKLineCard, { props: { symbol: 'AAPL.US' }, global: {
+      stubs: { MarketKLineChart: true, IntradayStockPanel: { props: ['symbol', 'market', 'period'], template: '<div data-testid="minute-stub">{{ period }}</div>' } },
+    } });
+    await flushPromises();
+    await wrapper.get('[data-testid="kline-period-1y"]').trigger('click');
+    expect(wrapper.getComponent(MarketKLineChart).props('period')).toBe('1y');
+    expect(wrapper.getComponent(MarketKLineChart).props('bars')).toHaveLength(2);
+    await wrapper.get('[data-testid="kline-period-15m"]').trigger('click');
+    expect(wrapper.get('[data-testid="minute-stub"]').text()).toBe('15m');
+    await wrapper.get('[data-testid="kline-period-1h"]').trigger('click');
+    expect(wrapper.get('[data-testid="minute-stub"]').text()).toBe('1h');
+    await wrapper.get('[data-testid="kline-period-1d"]').trigger('click');
+    expect(wrapper.getComponent(MarketKLineChart).props('period')).toBe('1d');
+    expect(marketDataApi.dailyBars).toHaveBeenCalledTimes(1);
+    await wrapper.setProps({ endDate: '2026-09-18' });
+    expect(wrapper.find('[data-testid="kline-period-1m"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
   it('reuses the same five-year window across periods and maps the research date to its bucket', async () => {
     vi.mocked(marketDataApi.dailyBars).mockResolvedValue({ ...result, items: [
       { ...result.items[0]!, tradeDate: '2026-09-17' }, result.items[0]!,

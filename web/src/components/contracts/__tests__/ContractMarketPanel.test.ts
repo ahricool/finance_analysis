@@ -4,7 +4,8 @@ import { useTimezoneStore } from '@/stores/timezoneStore';
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ContractMarketPanel from '../ContractMarketPanel.vue';
-import type { Candle, ContractQuote } from '@/api/contracts';
+import { contractsApi, type Candle, type ContractQuote } from '@/api/contracts';
+import ContractMarketMetrics from '../ContractMarketMetrics.vue';
 
 vi.mock('@/api/contracts', () => ({ contractsApi: {
   depth: vi.fn(async () => ({ timestamp: Date.now(), bids: 200, asks: 330, bids_levels: 2, asks_levels: 3 })),
@@ -48,6 +49,15 @@ describe('contract inline indicators', () => {
     expect(panel.text()).toContain('最新 K 线（预览）');
     panel.unmount();
   });
+  it('does not promote an unconfirmed source candle to historical data when its window expires', async () => {
+    const panel = render([...history, { ...candle(minute, 200), closed: false }]);
+    const chart = panel.findComponent({ name: 'MarketKLineChart' });
+    expect(chart.props('current')).toMatchObject({ close: 200 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(chart.props('bars')).toHaveLength(20);
+    expect(chart.props('current')).toBeNull();
+    panel.unmount();
+  });
   it('does not fill a missing minute or absent quote with zero', () => {
     const panel = render([candle(minute - 21 * 60_000, 100), ...history.slice(1)]);
     expect(panel.findAll('dt').find(item => item.text() === 'MA20')?.element.nextElementSibling?.textContent).toBe('—');
@@ -63,6 +73,27 @@ describe('contract inline indicators', () => {
     expect(panel.text()).toContain('99.99 / 100.01 · 2 bps');
     expect(panel.text()).toContain('买 200（2 档） / 卖 330（3 档）');
     panel.unmount();
+  });
+  it('only loads depth or history in the corresponding detail panel', async () => {
+    vi.mocked(contractsApi.depth).mockClear();
+    vi.mocked(contractsApi.history).mockClear();
+    const panel = mount(ContractMarketPanel, { props: { row, interval: '1m', bars: history, current: null,
+      loading: false, error: null, showMetrics: false }, global: { stubs: { MarketKLineChart: true } } });
+    await flushPromises();
+    expect(contractsApi.depth).not.toHaveBeenCalled();
+    expect(contractsApi.history).not.toHaveBeenCalled();
+    panel.unmount();
+
+    const metrics = mount(ContractMarketMetrics, { props: { row, section: 'flow' } });
+    await flushPromises();
+    expect(contractsApi.history).toHaveBeenCalledTimes(1);
+    expect(contractsApi.depth).not.toHaveBeenCalled();
+    await metrics.setProps({ section: 'liquidity' });
+    await flushPromises();
+    expect(contractsApi.depth).toHaveBeenCalledTimes(1);
+    metrics.unmount();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(contractsApi.depth).toHaveBeenCalledTimes(1);
   });
   it('exposes loading and empty states and changes periods on demand', async () => {
     const panel = render();
