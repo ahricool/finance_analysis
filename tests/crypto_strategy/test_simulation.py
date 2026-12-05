@@ -453,6 +453,12 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
         ))
 
     # Pre-rebalance equity at current quotes: 1000 + 4*(110-100) + 0.5*(210-200) + 2*(52-50) = 1000 + 40 + 5 + 4 = 1049
+    base_cfg = sim.config("fa_core_elite_1x")
+    monkeypatch.setattr(
+        sim,
+        "config",
+        lambda key: {**base_cfg, "open_close_only": False, "max_slot_weight": 0.45} if key == "fa_core_elite_1x" else base_cfg,
+    )
     monkeypatch.setattr(sim.fa_core, "select_portfolio", lambda *_, **__: {"BTCUSDT": 0.05, "XAUUSDT": 0.35})
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, "fa_core_elite_1x", {

@@ -11,7 +11,7 @@ from finance_analysis.crypto_strategy.catalog import (
     INTERVAL_SECONDS,
     config,
 )
-from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod as Period
+from finance_analysis.database.models.crypto_strategy import ContractRiskState, CryptoStrategyPeriod as Period
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot
 from finance_analysis.database.models.paper_trade import PaperAccountSnapshot, PaperIntent, PaperStrategy
 from finance_analysis.database.repositories import live_trade, paper_trade
@@ -40,6 +40,9 @@ def switch(environment, strategy, actor):
     with paper_trade.session_scope() as session:
         lock = paper_trade.locked_trade_control if environment == "paper" else live_trade.locked_control
         lock(session)
+        risk_row = session.get(ContractRiskState, environment, with_for_update=True)
+        if risk_row and risk_row.liquidating:
+            raise ValueError("账户正在执行回撤熔断清仓，请等待全部平仓核对完成后再切换")
         previous = active(session, environment)
         if previous and previous.strategy == strategy:
             return
@@ -57,7 +60,8 @@ def switch(environment, strategy, actor):
         if snapshot.payload.get("configuration", {}).get("dualSidePosition") is not False:
             raise ValueError("策略要求单向持仓模式")
         unresolved = session.scalar(select(commands.Command.id).where(
-            commands.Command.environment == environment, commands.Command.action.in_(("MARKET", "STOP")),
+            commands.Command.environment == environment,
+            commands.Command.action.in_(("MARKET", "LIQUIDATE", "STOP")),
             commands.Command.status.in_(commands.TRACKED),
         ).limit(1))
         if unresolved:

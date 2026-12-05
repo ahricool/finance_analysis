@@ -28,9 +28,15 @@ const statusLabels: Record<string, string> = {
 };
 const connectionStatus = computed(() => failed.value ? '本站连接暂不可用' :
   snapshot.value ? statusLabels[snapshot.value.connection.status] ?? snapshot.value.connection.status : '加载中');
-const switchStatus = computed(() => control.value == null ? '交易开关状态未知' : control.value.enabled
-  ? '策略自动交易已启用'
+const connected = computed(() => !failed.value && snapshot.value?.connection.status === 'CONNECTED' && Boolean(view.value?.complete));
+const switchStatus = computed(() => control.value == null ? '交易开关状态未知'
+  : control.value.liquidating ? '回撤熔断清仓中'
+  : control.value.enabled ? '策略自动交易已启用'
   : '自动交易已关闭 · ' + connectionStatus.value);
+const auditRows = computed(() => (snapshot.value?.control_events ?? []).map(row => ({
+  ...row,
+  actor_display: row.actor_id === 0 ? '系统熔断' : String(row.actor_id),
+})));
 const accountValues = computed(() => [
   ['账户权益', account.value.totalMarginBalance], ['钱包余额', account.value.totalWalletBalance],
   ['可用余额', account.value.availableBalance], ['保证金占用', account.value.totalInitialMargin],
@@ -72,7 +78,7 @@ const orders = [col('symbol','合约'),col('orderId','订单 ID'),col('side','�
 const algos = [col('symbol','合约'),col('algoId','Algo ID'),col('side','方向'),col('orderType','类型'),col('algoStatus','状态'),col('triggerPrice','触发价',true),col('quantity','数量',true),col('actualOrderId','实际订单 ID'),col('createTime','创建时间',false,true),col('source','来源')];
 const trades = [col('symbol','合约'),col('id','成交 ID'),col('orderId','订单 ID'),col('side','方向'),col('positionSide','持仓模式'),col('price','价格',true),col('qty','数量',true),col('commission','手续费',true),col('commissionAsset','费用币种'),col('realizedPnl','已实现盈亏',true),col('time','时间',false,true),col('source','来源')];
 const income = [col('symbol','合约'),col('incomeType','流水类型'),col('income','金额',true),col('asset','币种'),col('time','时间',false,true)];
-const audit = [col('actor_id','管理员 ID',true),col('previous','变更前'),col('enabled','变更后'),col('changed_at','时间',false,true)];
+const audit = [col('actor_display','操作者'),col('previous','变更前'),col('enabled','变更后'),col('changed_at','时间',false,true)];
 const contracts = ref(new Map<string, ContractQuote>());
 
 onMounted(() => {
@@ -117,11 +123,43 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         environment="live"
         heading="自动交易"
         :enabled="control?.enabled ?? false"
-        :disabled="loading || updating || control == null"
+        :disabled="loading || updating || control == null || (!control.enabled && (!connected || Boolean(control.liquidating)))"
         :status="switchStatus"
         @change="enabled => enabled ? (confirmingEnable = true) : changeControl(false)"
       >
-        <p>开启后，所选策略可按目标仓位向币安真实账户提交订单。关闭后停止自动委托，账户继续同步。</p>
+        <template #alert>
+          <div
+            v-if="control?.liquidating || control?.triggered_at"
+            class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            role="alert"
+            data-testid="live-drawdown-alert"
+          >
+            <p class="font-medium">
+              {{ control.liquidating ? '回撤超 15% 熔断清仓中，清仓完成前禁止重开' : '已触发回撤超 15% 熔断并关闭自动交易' }}
+            </p>
+            <p class="mt-0.5 text-destructive/90">
+              <template v-if="control.peak_equity">
+                最高 {{ Number(control.peak_equity).toFixed(2) }} USDT
+              </template>
+              <template v-if="control.trigger_equity">
+                → 触发 {{ Number(control.trigger_equity).toFixed(2) }} USDT
+              </template>
+              <template v-if="control.trigger_drawdown">
+                （-{{ (Number(control.trigger_drawdown) * 100).toFixed(2) }}%）
+              </template>
+              <template v-if="control.triggered_at">
+                · {{ formatFullDateTimeWithTimezone(control.triggered_at) }}
+              </template>
+            </p>
+          </div>
+          <p
+            v-else-if="control?.enabled && control?.peak_equity"
+            class="text-xs text-muted-foreground"
+          >
+            本轮最高权益：{{ Number(control.peak_equity).toFixed(2) }} USDT（回撤超 {{ control.drawdown_limit_pct ?? '15' }}% 熔断清仓）
+          </p>
+        </template>
+        <p>仅允许空仓且无挂单开启；运行期间权益较最高点回撤超过 15% 将自动全仓平仓、关闭开关并发送通知，手动重开后重新计算最高点。</p>
       </TradeControlCard>
       <EquityChart
         :points="snapshot?.equity ?? []"
@@ -256,7 +294,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
       </h2>
       <PaperTable
         :contracts="contracts"
-        :rows="snapshot?.control_events ?? []"
+        :rows="auditRows"
         :columns="audit"
       />
     </section>

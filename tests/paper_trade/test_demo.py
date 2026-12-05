@@ -13,7 +13,13 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from finance_analysis.database.models.crypto_strategy import ContractExecution
+from finance_analysis.database.models.crypto_strategy import (
+    ContractExecution,
+    ContractRiskState,
+    CryptoStrategyPeriod,
+)
+from finance_analysis.database.models.notification import Notification
+from finance_analysis.database.models.user import User
 from finance_analysis.database.models.paper_trade import (
     PaperStrategy,
     PaperIntent,
@@ -58,7 +64,18 @@ SYMBOL = "BTCUSDT"
 @pytest.fixture
 def db_repo(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot, PaperTradeControl, ContractExecution):
+    for model in (
+        PaperStrategy,
+        PaperIntent,
+        PaperExchangeRecord,
+        PaperAccountSnapshot,
+        PaperTradeControl,
+        ContractExecution,
+        ContractRiskState,
+        CryptoStrategyPeriod,
+        Notification,
+        User,
+    ):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
 
@@ -782,6 +799,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     spec = spec_from_file_location("crypto_strategy_migration", Path(__file__).parents[2] / "alembic/versions/0102_crypto_strategy.py")
     migration = module_from_spec(spec)
     spec.loader.exec_module(migration)
+    CryptoStrategyPeriod.__table__.drop(db_repo, checkfirst=True)
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()

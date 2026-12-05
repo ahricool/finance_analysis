@@ -92,6 +92,7 @@ class PaperRuntime:
         self.changed = asyncio.Event()
         self.stream_connected = False
         self.rules = []
+        self._rules_loaded_at = 0.0
         self.view = None
         self.basic_view = None
         self.event_symbols = {}
@@ -233,6 +234,7 @@ class PaperRuntime:
         except ValueError:
             self.view = None
             self.rules = []
+            self._rules_loaded_at = 0.0
             raise
         previous, _ = await db(repo.snapshots)
         self.basic_view = {
@@ -246,7 +248,9 @@ class PaperRuntime:
         }
         configuration = await self.client.configuration()
         configs = await self.client.symbol_config()
-        self.rules = await self.client.rules()
+        if not self.rules or time.monotonic() - self._rules_loaded_at >= 600.0:
+            self.rules = await self.client.rules()
+            self._rules_loaded_at = time.monotonic()
         supported = usdt_perpetual_symbols(self.rules)
         positions = [p for p in positions if p["symbol"] in supported]
         self.basic_view["positions"] = [p for p in positions if D(p["positionAmt"])]
@@ -312,10 +316,23 @@ class PaperRuntime:
         # Include known previously open App orders even if now canceled.
         previous_orders = reconciliation_orders(previous)
         symbols |= {r["symbol"] for r in previous_orders}
-        for symbol in sorted(symbols & supported):
-            for kind in ("order", "trade", "algo"):
-                for lower, upper in windows:
-                    await self.history(symbol, kind, lower, upper)
+        sem = asyncio.Semaphore(3)
+
+        async def _fetch_symbol_history(sym):
+            async with sem:
+                for kind in ("order", "trade", "algo"):
+                    for lower, upper in windows:
+                        await self.history(sym, kind, lower, upper)
+
+        tasks = [asyncio.create_task(_fetch_symbol_history(symbol)) for symbol in sorted(symbols & supported)]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         for old in previous_orders:
             algo = "algoId" in old
             field = "clientAlgoId" if algo else "clientOrderId"
@@ -755,23 +772,39 @@ class PaperRuntime:
                     if not warm:
                         await db(repo.skip_previous_bars, now_ms())
                         warm = True
-                    await self.evaluate(trades, income)
-                    # One side effect per reconciliation. Prevent two commands
-                    # from using the same stale account/position snapshot.
-                    pending = await db(repo.intents, True)
-                    queued = [i for i in pending if i["status"] == "QUEUED"]
-                    priority = {"CLOSE": 0, "CANCEL": 1, "PROTECT": 2}
-                    queued.sort(key=lambda i: priority.get(i["action"], 3))
-                    if queued and not self.changed.is_set():
-                        await self.submit(queued[0], trades)
-                        self.changed.set()
-                    if not queued and not self.changed.is_set():
-                        if await execution.run_cycle("paper", self.client, self.leader, self.view, self.rules):
+                    # Mandatory 15% drawdown circuit breaker & liquidation run BEFORE legacy evaluation
+                    # and are never starved by WebSocket event bursts (`self.changed`).
+                    guard = await execution.run_risk_guard("paper", self.client, self.leader, self.view, self.rules)
+                    if guard["liquidating"]:
+                        if guard["acted"]:
                             self.changed.set()
-                    await self.evaluate_until_reconcile(trades, income)
+                        else:
+                            self.changed.clear()
+                            try:
+                                await asyncio.wait_for(self.changed.wait(), timeout=INTERVAL_SECONDS)
+                            except TimeoutError:
+                                pass
+                    else:
+                        await self.evaluate(trades, income)
+                        # One side effect per reconciliation. Prevent two commands
+                        # from using the same stale account/position snapshot.
+                        pending = await db(repo.intents, True)
+                        queued = [i for i in pending if i["status"] == "QUEUED"]
+                        priority = {"CLOSE": 0, "CANCEL": 1, "PROTECT": 2}
+                        queued.sort(key=lambda i: priority.get(i["action"], 3))
+                        if queued and not self.changed.is_set():
+                            await self.submit(queued[0], trades)
+                            self.changed.set()
+                        if not queued and not self.changed.is_set():
+                            if await execution.run_cycle(
+                                "paper", self.client, self.leader, self.view, self.rules, guard=guard
+                            ):
+                                self.changed.set()
+                        await self.evaluate_until_reconcile(trades, income)
                 except DemoError as exc:
                     if self.basic_view:
                         await db(repo.save_snapshot, self.basic_view)
+                    self._rules_loaded_at = 0.0
                     warm = False
                     state = (
                         "AUTH_FAILED"

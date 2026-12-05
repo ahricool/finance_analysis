@@ -7,11 +7,18 @@ from sqlalchemy import or_, select
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount
-from finance_analysis.database.models.crypto_strategy import ContractExecution as Command, CryptoStrategyPeriod as Period
+from finance_analysis.database.models.crypto_strategy import (
+    ContractExecution as Command,
+    ContractRiskState,
+    CryptoStrategyPeriod as Period,
+)
 from finance_analysis.database.repositories import live_trade, paper_trade
 
 PENDING = ("QUEUED", "SENDING", "UNKNOWN", "ACCEPTED", "CANCELING")
 TRACKED = (*PENDING, "WORKING")
+LIQUIDATION_RETRY_SECONDS = 15
+LIQUIDATION_MARKET_CLOSED_RETRY_SECONDS = 60
+STOP_RETRY_SECONDS = 15
 
 
 def scope(env):
@@ -142,10 +149,16 @@ def fills(session, env, period=None):
 def label_exchange_records(env, view, orders, trades):
     with scope(env) as session:
         rows = fills(session, env)
+        liq_rows = list(session.scalars(select(Command).where(Command.environment == env, Command.action == "LIQUIDATE")))
         period = selection(session, env) if rows else None
         quantities = owned_quantities(r for r in rows if period and r.period_id == period.id)
-        ids = {(r.symbol, r.id): r for r in rows}
-        filled = {(r.symbol, str(r.payload["exchange_id"])): r for r in rows if r.payload.get("exchange_id") and r.action == "MARKET"}
+        all_rows = rows + liq_rows
+        ids = {(r.symbol, r.id): r for r in all_rows}
+        filled = {
+            (r.symbol, str(r.payload["exchange_id"])): r
+            for r in all_rows
+            if r.payload.get("exchange_id") and r.action in ("MARKET", "LIQUIDATE")
+        }
         filled.update({(r.symbol, str(r.payload["child_id"])): r for r in rows if r.payload.get("child_id")})
         open_orders = (view or {}).get("open_orders", []) + (view or {}).get("open_algos", [])
         for order in orders + open_orders:
@@ -183,9 +196,12 @@ def execution_state(env, period, revision):
 
 
 def claim_order(env, model, symbol, leg, payload, *, protection=False):
-    """Serialize against account switch, strategy selection and concurrent claims."""
+    """Serialize against account switch, risk state, strategy selection and concurrent claims."""
     with scope(env) as session:
         switch = control(session, env)
+        risk_row = session.get(ContractRiskState, env, with_for_update=True)
+        if risk_row and risk_row.liquidating:
+            return None
         period = selection(session, env)
         if not period or period.id != model["period"]:
             return None
@@ -201,25 +217,96 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
                 return None
         if env == "live" and not switch.enabled:
             return None
-        key = exchange_key(env, period.id, model["revision"], symbol, leg)
         blocking = TRACKED if protection else PENDING
-        if session.get(Command, key) or session.scalar(select(Command.id).where(
+        if session.scalar(select(Command.id).where(
             Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking),
         ).limit(1)):
             return None
+        key = exchange_key(env, period.id, model["revision"], symbol, leg)
+        existing = session.get(Command, key)
+        if existing is not None:
+            if not protection:
+                return None
+            # Allow bounded retry of a protective stop that failed with zero fill (e.g. transient -2021).
+            prior_stops = list(session.scalars(select(Command).where(
+                Command.environment == env,
+                Command.period_id == period.id,
+                Command.revision == model["revision"],
+                Command.symbol == symbol,
+                Command.action == "STOP",
+            ).order_by(Command.created_at.desc())))
+            latest = prior_stops[0] if prior_stops else existing
+            if latest.status not in ("FAILED", "REJECTED", "CANCELED", "EXPIRED") or Decimal(latest.payload.get("filled", "0")) != 0:
+                return None
+            if (now - coerce_aware_utc(latest.updated_at)).total_seconds() < STOP_RETRY_SECONDS:
+                return None
+            key = exchange_key(env, period.id, model["revision"], symbol, f"{leg}:r{len(prior_stops)}")
+            if session.get(Command, key) is not None:
+                return None
         session.add(Command(id=key, environment=env, period_id=period.id, revision=model["revision"],
                             symbol=symbol, action="STOP" if protection else "MARKET", status="SENDING", created_at=now, updated_at=now,
                             payload={**payload, "strategy": period.strategy}))
         return key
 
 
+def claim_liquidation_order(env, trigger_tag, symbol, leg, payload):
+    """Durably claim a reduce-only emergency liquidation order while drawdown circuit breaker is active."""
+    with scope(env) as session:
+        control(session, env)
+        risk_row = session.get(ContractRiskState, env, with_for_update=True)
+        if not risk_row or not risk_row.liquidating:
+            return None
+        if session.scalar(select(Command.id).where(
+            Command.environment == env, Command.symbol == symbol, Command.status.in_(PENDING),
+        ).limit(1)):
+            return None
+        now = utc_now()
+        prior = list(session.scalars(select(Command).where(
+            Command.environment == env,
+            Command.revision == trigger_tag,
+            Command.symbol == symbol,
+            Command.action == "LIQUIDATE",
+        ).order_by(Command.created_at.desc())))
+        pos_side = (payload.get("order") or {}).get("positionSide", "BOTH")
+        same_side_prior = [r for r in prior if (r.payload.get("order") or {}).get("positionSide", "BOTH") == pos_side]
+        if same_side_prior:
+            latest = same_side_prior[0]
+            if latest.status in ("FAILED", "CANCELED", "EXPIRED") and Decimal(latest.payload.get("filled", "0")) == 0:
+                cooldown = (
+                    LIQUIDATION_MARKET_CLOSED_RETRY_SECONDS
+                    if "-4140" in (latest.reason or "")
+                    else LIQUIDATION_RETRY_SECONDS
+                )
+                if (now - coerce_aware_utc(latest.updated_at)).total_seconds() < cooldown:
+                    return None
+        attempt = len(prior)
+        key = exchange_key(env, 0, trigger_tag, symbol, f"liq:{leg}:{attempt}")
+        if session.get(Command, key) is not None:
+            return None
+        session.add(Command(
+            id=key,
+            environment=env,
+            period_id=None,
+            revision=trigger_tag,
+            symbol=symbol,
+            action="LIQUIDATE",
+            status="SENDING",
+            created_at=now,
+            updated_at=now,
+            reason="回撤超 15% 熔断清仓",
+            payload={**payload, "liquidate": True, "strategy": "RISK_LIQUIDATION"},
+        ))
+        return key
+
+
 def claim_stop_cancel(env, key):
     with scope(env) as session:
         switch = control(session, env)
+        risk_row = session.get(ContractRiskState, env, with_for_update=True)
         row = session.get(Command, key, with_for_update=True)
         if not row or row.environment != env or row.action != "STOP" or row.status != "WORKING":
             return False
-        if env == "live" and not switch.enabled:
+        if env == "live" and not switch.enabled and not (risk_row and risk_row.liquidating):
             return False
         row.status, row.updated_at = "CANCELING", utc_now()
         return True

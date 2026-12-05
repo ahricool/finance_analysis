@@ -167,9 +167,9 @@ from .opportunity_alert import OpportunityAlertPreference
 
 __all__.extend(["MinuteForecastPreference", "OpportunityAlertPreference"])
 
-from .crypto_strategy import CryptoStrategyPeriod
+from .crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 
-__all__.append("CryptoStrategyPeriod")
+__all__.extend(["ContractExecution", "ContractRiskState", "CryptoStrategyPeriod"])
 
 from .crypto_simulation import SimulationAccount, SimulationTrade
 

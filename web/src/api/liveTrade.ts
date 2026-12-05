@@ -1,7 +1,17 @@
 import apiClient from './index';
 import type { Row } from './paperTrade';
 
-export interface LiveControl { enabled: boolean; updated_at: string | null }
+export interface LiveControl {
+  enabled: boolean;
+  updated_at: string | null;
+  peak_equity?: string | null;
+  peak_observed_at?: string | null;
+  drawdown_limit_pct?: string;
+  triggered_at?: string | null;
+  trigger_equity?: string | null;
+  trigger_drawdown?: string | null;
+  liquidating?: boolean;
+}
 export interface LiveSnapshot {
   environment: 'LIVE';
   control: LiveControl;

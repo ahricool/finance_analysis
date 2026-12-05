@@ -40,6 +40,7 @@ class LiveMonitor:
     def __init__(self, redis, reader, leader=None):
         self.leader = leader
         self.rules = []
+        self._rules_loaded_at = 0.0
         self.redis, self.reader = redis, reader
         self.changed = asyncio.Event()
         self.stream_connected = False
@@ -184,7 +185,9 @@ class LiveMonitor:
             "synced_at": synced_at,
             "last_reconciled_at": (previous or {}).get("last_reconciled_at"),
         }
-        self.rules = await self.reader.rules()
+        if not self.rules or time.monotonic() - self._rules_loaded_at >= 600.0:
+            self.rules = await self.reader.rules()
+            self._rules_loaded_at = time.monotonic()
         self.symbols = usdt_perpetual_symbols(self.rules)
         positions = [dict(p) for p in raw_positions if p["symbol"] in self.symbols and Decimal(p["positionAmt"])]
         self.partial["positions"] = positions
@@ -243,10 +246,23 @@ class LiveMonitor:
         symbols |= event_symbols.keys()
         old_orders = reconciliation_orders(previous)
         symbols |= {r["symbol"] for r in old_orders}
-        for symbol in sorted(symbols & self.symbols):
-            for kind in ("order", "trade", "algo"):
-                for lower, upper in windows:
-                    await self.history(symbol, kind, lower, upper)
+        sem = asyncio.Semaphore(3)
+
+        async def _fetch_symbol_history(sym):
+            async with sem:
+                for kind in ("order", "trade", "algo"):
+                    for lower, upper in windows:
+                        await self.history(sym, kind, lower, upper)
+
+        tasks = [asyncio.create_task(_fetch_symbol_history(symbol)) for symbol in sorted(symbols & self.symbols)]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         # Older open orders might not occur in the recent creation-time window.
         for order in old_orders:
             algo = "algoId" in order
@@ -294,6 +310,7 @@ class LiveMonitor:
                     if self.leader and await execution.run_cycle("live", self.reader, self.leader, view, self.rules):
                         self.changed.set()
                 except LiveReadError as exc:
+                    self._rules_loaded_at = 0.0
                     if self.partial:
                         await db(repo.save_snapshot, self.partial)
                         if stream is None:

@@ -56,6 +56,13 @@ class PaperConnection(BaseModel):
 class PaperTradeControl(BaseModel):
     enabled: bool
     updated_at: str | None
+    peak_equity: str | None = None
+    peak_observed_at: str | None = None
+    drawdown_limit_pct: str = "15"
+    triggered_at: str | None = None
+    trigger_equity: str | None = None
+    trigger_drawdown: str | None = None
+    liquidating: bool = False
 
 
 class PaperSnapshot(BaseModel):

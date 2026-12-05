@@ -454,10 +454,10 @@ def contract_features(
     if len(b15) < 96 or len(b60) < 24 or not b1d:
         return None
 
-    # Meso Q~ (4h, 8h, 16h on complete 15m buckets)
+    # Meso Q~ (12h & 24h on complete 1h buckets, matching research `0.50 * q12h + 0.50 * q24h`)
     meso_parts = []
-    for w_len, wt in ((16, 0.25), (32, 0.40), (64, 0.35)):
-        q_res = scaled_window_q(b15, w_len, ref_n=12.0)
+    for w_len, wt in ((12, 0.50), (24, 0.50)):
+        q_res = scaled_window_q(b60, w_len, ref_n=12.0)
         if q_res is not None:
             meso_parts.append((q_res[0], wt))
     if not meso_parts:
@@ -482,16 +482,16 @@ def contract_features(
         if recent_retrace and resumed and meso_ext < 2.2 and bar_tr <= 2.2 * atr15:
             meso_pb = m_sign * min(100.0, abs(meso_score) * 1.15)
 
-    # Macro Q~ (12h & 24h on complete 1h buckets + 2d, 5d, 10d on non-overlapping 24h/daily series)
+    # Macro Q~ (2d, 5d, 10d on non-overlapping 24h/daily series, falling back to 24h only on newly listed symbols)
     mac_parts = []
-    for w_h, wt in ((12, 0.14), (24, 0.22)):
-        q_h = scaled_window_q(b60, w_h, ref_n=12.0)
-        if q_h is not None:
-            mac_parts.append((q_h[0], wt))
-    for w_d, wt in ((2, 0.24), (5, 0.22), (10, 0.18)):
-        q_d = scaled_window_q(b1d, w_d, ref_n=1.5)
+    for w_d, wt in ((2, 0.25), (5, 0.40), (10, 0.35)):
+        q_d = scaled_window_q(b1d, w_d, ref_n=2.0)
         if q_d is not None:
             mac_parts.append((q_d[0], wt))
+    if not mac_parts:
+        q_24 = scaled_window_q(b60, 24, ref_n=12.0)
+        if q_24 is not None:
+            mac_parts.append((q_24[0], 1.0))
     if not mac_parts:
         return None
     mac_wsum = sum(wt for _, wt in mac_parts)
@@ -567,10 +567,6 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
     """Compute cross-sectional FA hold_score, entry_score and eligibility across available contracts."""
     if not features_list:
         return {}
-    rs1 = [f["ret_24h"] / max(f["r_unit"], 0.01) for f in features_list]
-    rs3 = [f["ret_3d"] / max(f["r_unit"], 0.01) for f in features_list]
-    med1 = _median(rs1) if len(features_list) >= 2 else 0.0
-    med3 = _median(rs3) if len(features_list) >= 2 else 0.0
 
     flow_raw: dict[str, float] = {}
     for f in features_list:
@@ -586,30 +582,46 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
             fr_raw[f["symbol"]] = _clip(fr / 0.0003, -3.0, 3.0)
     fr_med = _median(list(fr_raw.values())) if len(fr_raw) >= 2 else 0.0
 
-    w_mac = float(settings.get("w_macro", 0.46))
-    w_mes = float(settings.get("w_meso", 0.34))
+    w_mac = float(settings.get("w_macro", 0.45))
+    w_mes = float(settings.get("w_meso", 0.35))
     w_cnt = float(settings.get("w_cont", 0.24))
     w_brk = float(settings.get("w_brk", 0.16))
     w_flw = float(settings.get("w_flow", 0.10))
     w_cry = float(settings.get("w_carry", 0.16))
     max_ext = float(settings.get("max_ext_atr", 2.40))
-    max_spread = float(settings.get("max_spread_bps", 15.0))
+    max_spread = float(settings.get("max_spread_bps", 10.0))
     policy = settings.get("universe_policy", "all19_tiered")
     req_trig = bool(settings.get("require_trigger", False))
 
     is_swing = settings.get("strategy_type") == CORR_SWING
-    slow_flow_weight = w_flw if is_swing else 0.5 * w_flw
-    w_slow_den = max(w_mac + w_mes + slow_flow_weight + w_cry, 1e-6)
+    w_slow_den = max(w_mac + w_mes + w_flw + w_cry, 1e-6)
+    n_feat = len(features_list)
+    mac_mean = sum(f["macro_raw"] for f in features_list) / n_feat if n_feat >= 3 else 0.0
+    mes_mean = sum(f["meso_score"] for f in features_list) / n_feat if n_feat >= 3 else 0.0
+    if n_feat == 2:
+        rs1 = [f["ret_24h"] / max(f["r_unit"], 0.01) for f in features_list]
+        rs3 = [f["ret_3d"] / max(f["r_unit"], 0.01) for f in features_list]
+        med1 = _median(rs1)
+        med3 = _median(rs3)
+    else:
+        rs1 = rs3 = []
+        med1 = med3 = 0.0
+
     scored: dict[str, dict] = {}
-    for f, r1, r3 in zip(features_list, rs1, rs3):
+    for idx, f in enumerate(features_list):
         sym = f["symbol"]
-        if len(features_list) >= 2:
-            rs_z = _clip(0.5 * (r1 - med1) + 0.5 * (r3 - med3), -2.5, 2.5)
+        if n_feat >= 3:
+            macro_score = _clip(0.55 * f["macro_raw"] + 0.45 * (f["macro_raw"] - mac_mean), -100.0, 100.0)
+            meso_blended = _clip(0.60 * f["meso_score"] + 0.40 * (f["meso_score"] - mes_mean), -100.0, 100.0)
+        elif n_feat == 2:
+            rs_z = _clip(0.5 * (rs1[idx] - med1) + 0.5 * (rs3[idx] - med3), -2.5, 2.5)
+            macro_score = _clip(0.85 * f["macro_raw"] + 6.0 * rs_z, -100.0, 100.0)
+            meso_blended = f["meso_score"]
         else:
-            rs_z = _clip(0.35 * (0.5 * r1 + 0.5 * r3), -2.5, 2.5)
-        macro_score = _clip(0.75 * f["macro_raw"] + 10.0 * rs_z, -100.0, 100.0)
+            macro_score = _clip(f["macro_raw"], -100.0, 100.0)
+            meso_blended = f["meso_score"]
         mac = macro_score / 100.0
-        mes = f["meso_score"] / 100.0
+        mes = meso_blended / 100.0
 
         flw = 0.0
         if sym in flow_raw:
@@ -620,15 +632,14 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
         if sym in fr_raw:
             cz = 0.65 * fr_raw[sym] + 0.35 * (fr_raw[sym] - fr_med)
             cry = _clip(cz / 2.5, -1.0, 1.0)
-            # Trend-gated carry: block positive-funding retail long trap during strong macro downtrend
-            if is_swing:
-                slow_ref = 0.55 * mac + 0.45 * mes
-                if abs(slow_ref) > 0.18 and slow_ref * cry < 0:
-                    cry = 0.0
+            # Bidirectional trend-gated carry: block counter-trend retail funding traps in both crashes & squeezes
+            slow_ref = 0.55 * mac + 0.45 * mes
+            if abs(slow_ref) > 0.18 and slow_ref * cry < 0.0:
+                cry = 0.0
             elif mac < -0.20 and (f.get("funding_rate") or 0.0) > 0.0:
                 cry = 0.0
 
-        hold_sc = (w_mac * mac + w_mes * mes + slow_flow_weight * flw + w_cry * cry) / w_slow_den
+        hold_sc = (w_mac * mac + w_mes * mes + w_flw * flw + w_cry * cry) / w_slow_den
         h_sign = 1.0 if hold_sc > 0.04 else (-1.0 if hold_sc < -0.04 else 0.0)
 
         cont_trig = _clip(
@@ -642,14 +653,16 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
         aligned_brk = brk_trig if brk_trig * h_sign > 0.0 else 0.0
 
         if is_swing:
-            entry_sc = hold_sc + w_cnt * cont_trig + w_brk * (brk_trig if brk_trig * hold_sc > 0 else 0)
-            if sym in WRAPPER_MULT:
-                hold_sc = math.copysign(max(0, abs(hold_sc) - 0.10), hold_sc)
-                entry_sc = math.copysign(max(0, abs(entry_sc) - 0.14), entry_sc)
+            entry_sc = hold_sc + w_cnt * cont_trig + w_brk * (brk_trig if brk_trig * hold_sc > 0 else 0.0)
         else:
-            entry_sc = hold_sc + w_cnt * aligned_cont + w_brk * aligned_brk + 0.5 * w_flw * flw
+            entry_sc = hold_sc + w_cnt * aligned_cont + w_brk * aligned_brk
 
         is_wrap = sym in WRAPPER_MULT
+        # Penalize 2x/3x leveraged ETF wrappers on entry under `all19_tiered` across ALL presets;
+        # holding penalty (-0.10) is applied directionally in `select_portfolio` so losing wrappers exit faster, never slower.
+        if policy == "all19_tiered" and is_wrap:
+            entry_sc = math.copysign(max(0.0, abs(entry_sc) - 0.14), entry_sc)
+
         allow = True
         if policy == "primary14_1x" and is_wrap:
             allow = False
@@ -666,7 +679,7 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
             "hold_score": round(hold_sc, 6),
             "entry_score": round(entry_sc, 6),
             "macro_score": round(macro_score, 2),
-            "meso_score": round(f["meso_score"], 2),
+            "meso_score": round(meso_blended, 2),
             "meso_ext": round(f["meso_ext"], 3),
             "r_unit": f["r_unit"],
             "allow_entry": allow,
@@ -716,11 +729,13 @@ def select_portfolio(
         cur_side = incumbents.get(sym, 0)
         h_sc = item["hold_score"]
         e_sc = item["entry_score"]
+        wrap_pen = 0.10 if (tiered and float(item.get("wrapper_mult", 1.0)) > 1.0) else 0.0
         if cur_side != 0:
-            if cur_side * h_sc >= hold_th:
+            eff_hold = cur_side * h_sc - wrap_pen
+            if eff_hold >= hold_th:
                 side = float(cur_side)
-                rank = abs(h_sc) + inc_bonus
-                strength = abs(h_sc)
+                rank = max(0.0, eff_hold) + inc_bonus
+                strength = max(0.0, eff_hold)
             elif (-cur_side) * e_sc >= entry_th + 0.08 and item["allow_entry"] and (not long_only or -cur_side > 0):
                 side = float(-cur_side)
                 rank = abs(e_sc)
@@ -732,7 +747,7 @@ def select_portfolio(
                 continue
             if long_only and e_sc <= 0.0:
                 continue
-            if abs(e_sc) < entry_th or abs(h_sc) < max(0.14, hold_th + 0.08) or e_sc * h_sc <= 0.0:
+            if abs(e_sc) < entry_th or (abs(h_sc) - wrap_pen) < max(0.14, hold_th + 0.08) or e_sc * h_sc <= 0.0:
                 continue
             side = 1.0 if e_sc > 0.0 else -1.0
             rank = abs(e_sc)
@@ -780,9 +795,14 @@ def select_portfolio(
                 vk = norm_w[k] * max(chosen[k][3]["r_unit"], 0.012) * math.sqrt(365.0)
                 var_s += 2.0 * 0.45 * vi * vk
         est_vol = math.sqrt(max(var_s, 1e-8))
-        gross = min(max_gross, target_vol / est_vol) if target_vol > 0.0 else max_gross
-        if len(scored) >= 4 and strong_cnt < 2:
-            gross *= 0.55
+        eff_target_vol = target_vol
+        if drawdown > 0.04:
+            dd_mult = max(0.35, 1.0 - (drawdown - 0.04) / 0.18)
+            eff_target_vol *= dd_mult
+        slot_cap_g = max_gross * min(1.0, float(len(chosen)) / max(2.0, float(top_k) * 0.65))
+        if len(scored) >= 4 and (float(strong_cnt) / float(len(scored)) < 0.15 or strong_cnt < 2):
+            slot_cap_g *= 0.65
+        gross = min(max_gross, slot_cap_g, eff_target_vol / est_vol) if eff_target_vol > 0.0 else min(max_gross, slot_cap_g)
 
     targets: dict[str, float] = {}
     for idx, (sym, side, _, item) in enumerate(chosen):

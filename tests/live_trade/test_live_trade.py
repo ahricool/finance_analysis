@@ -10,7 +10,13 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from finance_analysis.database.models.crypto_strategy import ContractExecution
+from finance_analysis.database.models.crypto_strategy import (
+    ContractExecution,
+    ContractRiskState,
+    CryptoStrategyPeriod,
+)
+from finance_analysis.database.models.notification import Notification
+from finance_analysis.database.models.user import User
 from finance_analysis.database.models.live_trade import (
     LiveTradeControl,
     LiveTradeControlEvent,
@@ -32,7 +38,17 @@ MODELS = (LiveTradeControl, LiveTradeControlEvent, LiveExchangeRecord, LiveAccou
 @pytest.fixture
 def live_db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (*MODELS, ContractExecution, PaperIntent, PaperTradeControl, PaperStrategy):
+    for model in (
+        *MODELS,
+        ContractExecution,
+        ContractRiskState,
+        CryptoStrategyPeriod,
+        Notification,
+        User,
+        PaperIntent,
+        PaperTradeControl,
+        PaperStrategy,
+    ):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
 
@@ -293,6 +309,19 @@ def test_live_admin_api_only_local_state_no_order_routes(live_db, monkeypatch):
         assert initial["connection"]["status"] == "NOT_CONFIGURED"
         assert initial["control"]["enabled"] is False and initial["view"] is None
         assert client.put(path + "/control", json={"enabled": "true"}).status_code == 422
+        # Enabling without a live connection / fresh flat snapshot is rejected
+        assert client.put(path + "/control", json={"enabled": True}).status_code == 503
+        # Seed a fresh complete flat snapshot + CONNECTED status to verify enable & disable lifecycle
+        from unittest.mock import AsyncMock
+
+        monkeypatch.setattr(live_trade, "connection", AsyncMock(return_value={"status": "CONNECTED", "stream_connected": True}))
+        flat_view = {
+            "complete": True,
+            "synced_at": datetime.now(timezone.utc).isoformat(),
+            "account": {"totalMarginBalance": "1000.00"},
+            "positions": [],
+        }
+        repo.save_snapshot(flat_view)
         assert client.put(path + "/control", json={"enabled": True}).json()["enabled"] is True
         assert client.get(path + "/control").json()["enabled"] is True
         assert client.get(path).json()["strategy_count"] == 5

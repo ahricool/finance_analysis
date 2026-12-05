@@ -48,6 +48,9 @@ PROTECTIVE_REASONS = frozenset({
 })
 
 _UNIVERSE_CACHE: tuple[float, list[str], set[str]] = (0.0, [], set())
+_UNIVERSE_EXPIRES_AT: float = 0.0
+_LAST_GOOD_ELIGIBLE: tuple[float, set[str]] = (0.0, set())
+_LAST_GOOD_TTL_SECONDS = 900.0
 _DAILY_CACHE: dict[str, tuple[int, list[dict]]] = {}
 _QUOTE_WATERMARKS: dict[tuple[int, str, int], dict[str, int]] = {}
 
@@ -261,13 +264,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         session.flush()
         return
 
-    drawdown = 0.0
-    if strategy == CORR_SWING:
-        peak = D((account.signal_state or {}).get("peak_equity", INITIAL_EQUITY))
-        if equity > peak:
-            peak = equity
-            account.signal_state = {"peak_equity": str(peak)}
-        drawdown = float(1 - equity / peak)
+    state = dict(account.signal_state) if isinstance(account.signal_state, dict) else {}
+    peak = D(state.get("peak_equity", INITIAL_EQUITY))
+    if equity > peak:
+        peak = equity
+        state["peak_equity"] = str(peak)
+        account.signal_state = state
+    drawdown = float(max(D(0), 1 - equity / peak)) if peak > 0 else 0.0
 
     closed_protective_now: set[str] = set()
     for t in open_trades:
@@ -328,10 +331,41 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         )
     ))
 
-    feats = []
+    has_explicit_eligible = "eligible_symbols" in session.info
     eligible = session.info.get("eligible_symbols", snapshots)
+
+    # Close surviving positions whose symbol is confirmed removed from the common tradable universe
+    # BEFORE computing cross-sectional features so removed symbols don't distort means/counts or stay frozen forever.
+    if has_explicit_eligible and eligible:
+        still_surviving: list[SimulationTrade] = []
+        for t in surviving:
+            if t.symbol not in eligible and t.symbol in valid_quotes:
+                q = valid_quotes[t.symbol]
+                m_px = D(q["price"])
+                q_ts = int(q["timestamp"])
+                fl = t.quantity * (m_px - t.entry)
+                t.profile = {
+                    **dict(t.profile or {}),
+                    "mark_price": str(m_px),
+                    "mark_time": q_ts,
+                    "exit_quote_time": q_ts,
+                }
+                t.closed, t.exit, t.reason, t.profit = now, m_px, "UNIVERSE_EXIT", fl
+                account.realized += fl
+            else:
+                still_surviving.append(t)
+        surviving = still_surviving
+
+    if account.realized <= -max_loss:
+        _liquidate_for_max_loss(account, surviving, valid_quotes, now, end)
+        session.flush()
+        return
+
+    feats = []
+    surviving_syms = {t.symbol for t in surviving}
+    score_candidates = set(eligible) | surviving_syms
     for sym, snap in snapshots.items():
-        if sym not in eligible:
+        if sym not in score_candidates:
             continue
         f = fa_core.contract_features(
             sym,
@@ -376,13 +410,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     incumbents = {sym: (1 if t.quantity > 0 else -1) for sym, t in rebalanceable.items()}
     unexecutable_new = {
         sym for sym in scored
-        if sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window
-                                        or sym not in session.info.get("eligible_symbols", scored))
+        if (sym not in eligible)
+        or (sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window))
     }
-    risk_inputs = {}
+    risk_inputs: dict = {"drawdown": drawdown}
     if strategy == CORR_SWING:
         closes = contracts.hourly_closes(session, list(scored), end - 21 * fa_core.DAY, end)
-        risk_inputs = {"hourly_closes": closes, "end": end, "drawdown": drawdown}
+        risk_inputs.update({"hourly_closes": closes, "end": end})
     targets = fa_core.select_portfolio(
         scored,
         incumbents,
@@ -393,6 +427,30 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         blocked_symbols=frozen_syms | unexecutable_new,
         **risk_inputs,
     )
+    if has_explicit_eligible and eligible:
+        targets = {sym: w for sym, w in targets.items() if sym in eligible}
+
+    # Persist lightweight decision audit snapshot for post-hoc diagnostics
+    top_audit = sorted(scored.values(), key=lambda item: -abs(float(item.get("entry_score", 0.0) or 0.0)))[:6]
+    next_state = dict(account.signal_state) if isinstance(account.signal_state, dict) else {}
+    next_state["peak_equity"] = str(peak)
+    next_state["last_decision"] = {
+        "end": end,
+        "targets": {sym: round(w, 6) for sym, w in targets.items()},
+        "top": [
+            {
+                "symbol": item.get("symbol"),
+                "hold": item.get("hold_score"),
+                "entry": item.get("entry_score"),
+                "macro": item.get("macro_score"),
+                "meso": item.get("meso_score"),
+                "r_unit": round(float(item.get("r_unit", 0.0) or 0.0), 4),
+                "allow": item.get("allow_entry"),
+            }
+            for item in top_audit
+        ],
+    }
+    account.signal_state = next_state
 
     # 3a. Close scoreable incumbents that genuinely lost signal (`tgt_w == 0`) or flipped sign
     for sym, t in list(rebalanceable.items()):
@@ -444,8 +502,8 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             desired_notional[sym] = min(D(str(f"{abs(w):.8f}")), s_cap) * equity
 
     reserved = frozen_gross
-    if strategy == CORR_SWING:
-        # M02 keeps the original size and ratchet on a retained leg. Allocate only the remaining cash to new legs.
+    if settings.get("open_close_only", False):
+        # Preserve original size and ratchet on retained legs; allocate only remaining capacity to new legs.
         for sym, trade in rebalanceable.items():
             desired_notional.pop(sym, None)
             reserved += abs(trade.quantity) * _trade_mark_price(trade)
@@ -541,7 +599,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 new_entry,
                 entry_time=int(t.opened),
                 signed_quantity=new_qty,
-                apply_stop_cap=False,
+                apply_stop_cap="stop_pct" in settings,
             )
             new_prof["lock_entry"] = lock_entry
             new_prof["peak_price"] = str(old_peak)
@@ -605,7 +663,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 px,
                 entry_time=now,
                 signed_quantity=signed_qty,
-                apply_stop_cap=False,
+                apply_stop_cap="stop_pct" in settings,
             )
             prof["mark_price"] = str(px)
             prof["mark_time"] = q_ts
@@ -630,8 +688,28 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         account.status = "MAX_LOSS"
 
 
+def _row_stop_tightened(old_targets: dict, row: SimulationTrade) -> bool:
+    if row.symbol not in old_targets:
+        return False
+    new_raw = (row.profile or {}).get("stop_price")
+    old_raw = (old_targets.get(row.symbol) or {}).get("stop_price")
+    if new_raw is None:
+        return False
+    if old_raw is None:
+        return True
+    try:
+        new_stop, old_stop = D(new_raw), D(old_raw)
+    except (ValueError, ArithmeticError):
+        return False
+    return (row.quantity > 0 and new_stop > old_stop) or (row.quantity < 0 and new_stop < old_stop)
+
+
+def _stops_tightened(old_targets: dict, rows: list[SimulationTrade]) -> bool:
+    return any(_row_stop_tightened(old_targets, row) for row in rows)
+
+
 def publish_allocation(session, strategy, now):
-    """Freeze signed NAV weights when the model trades or completes a rebalance window."""
+    """Freeze signed NAV weights when the model trades, completes a rebalance window, or tightens a stop."""
     session.flush()
     account = session.get(SimulationAccount, strategy)
     if account is None or account.evaluated != now:
@@ -642,7 +720,22 @@ def publish_allocation(session, strategy, now):
     old = account.allocation or {}
     quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
     window_changed = strategy != TURTLE and old.get("decision") != account.decision
-    if old and quantities == old["quantities"] and not window_changed:
+    qty_changed = not old or quantities != old.get("quantities")
+    stops_changed = bool(old) and not qty_changed and not window_changed and _stops_tightened(old.get("targets") or {}, rows)
+    if not qty_changed and not window_changed and not stops_changed:
+        return
+    if stops_changed:
+        # Preserve revision and weights so exchange execution only tightens protective stops without re-sending market orders.
+        old_targets = old.get("targets") or {}
+        updated_targets = {sym: dict(val) for sym, val in old_targets.items()}
+        changed = False
+        for row in rows:
+            stop = (row.profile or {}).get("stop_price")
+            if stop is not None and _row_stop_tightened(old_targets, row):
+                updated_targets[row.symbol]["stop_price"] = str(stop)
+                changed = True
+        if changed:
+            account.allocation = {**old, "targets": updated_targets}
         return
     equity = INITIAL_EQUITY + account.realized + sum((r.quantity * (_trade_mark_price(r) - r.entry) for r in rows), D(0))
     targets = {}
@@ -729,15 +822,16 @@ def current_strategy_symbols():
 
 
 async def _shared_symbols() -> tuple[list[str], set[str]]:
-    global _UNIVERSE_CACHE
+    global _UNIVERSE_CACHE, _UNIVERSE_EXPIRES_AT, _LAST_GOOD_ELIGIBLE
     mono = time.monotonic()
-    if 0 < _UNIVERSE_CACHE[0] and mono - _UNIVERSE_CACHE[0] < 60.0:
+    if 0 < _UNIVERSE_CACHE[0] and mono < _UNIVERSE_EXPIRES_AT and mono - _UNIVERSE_CACHE[0] < 60.0:
         return _UNIVERSE_CACHE[1], _UNIVERSE_CACHE[2]
     rows, open_syms = await asyncio.gather(
         asyncio.to_thread(contracts.contracts),
         asyncio.to_thread(_open_simulation_symbols),
     )
-    async with httpx.AsyncClient(timeout=8) as http:
+    shared_set = {r["symbol"] for r in rows}
+    async with httpx.AsyncClient(timeout=12) as http:
         async def directory(base):
             response = await http.get(base + "/fapi/v1/exchangeInfo")
             response.raise_for_status()
@@ -745,12 +839,22 @@ async def _shared_symbols() -> tuple[list[str], set[str]]:
 
         try:
             demo, live = await asyncio.gather(directory(DEMO_REST), directory(LIVE_REST))
-            eligible = {r["symbol"] for r in rows} & demo & live
+            eligible = shared_set & demo & live
+            if eligible:
+                _LAST_GOOD_ELIGIBLE = (mono, set(eligible))
+            ttl = 60.0
         except (httpx.HTTPError, ValueError, KeyError):
-            logger.warning("Contract directory unavailable; continuing protection of existing model positions")
-            eligible = set()
+            if _LAST_GOOD_ELIGIBLE[0] > 0 and mono - _LAST_GOOD_ELIGIBLE[0] < _LAST_GOOD_TTL_SECONDS:
+                eligible = shared_set & _LAST_GOOD_ELIGIBLE[1]
+                logger.warning("Contract directory unavailable; reusing last known directory (%d symbols)", len(eligible))
+            else:
+                logger.warning("Contract directory unavailable; continuing protection of existing model positions")
+                eligible = set()
+            # Retry sooner (30s) on directory outage without distorting `checked_at`.
+            ttl = 30.0
     syms = sorted(eligible | open_syms)
     _UNIVERSE_CACHE = (mono, syms, eligible)
+    _UNIVERSE_EXPIRES_AT = mono + ttl
     return syms, eligible
 
 

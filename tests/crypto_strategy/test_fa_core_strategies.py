@@ -15,7 +15,11 @@ from sqlalchemy.pool import StaticPool
 from finance_analysis.crypto_strategy import observe as observe_mod
 from finance_analysis.crypto_strategy.catalog import CATALOG, config, decision_period_ms
 from finance_analysis.crypto_strategy.service import overview, switch
-from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
+from finance_analysis.database.models.crypto_strategy import (
+    ContractExecution,
+    ContractRiskState,
+    CryptoStrategyPeriod,
+)
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot, LiveTradeControl
 from finance_analysis.database.models.paper_trade import (
     PaperAccountSnapshot,
@@ -135,6 +139,7 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
     for model in (
         PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot,
         PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod, ContractExecution,
+        ContractRiskState,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
@@ -531,6 +536,7 @@ async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recover
     for model in (
         PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot,
         PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod, ContractExecution,
+        ContractRiskState,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(engine, autoflush=False, expire_on_commit=False)

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from redis.exceptions import RedisError
 
 from finance_analysis.database.repositories import paper_trade as repo
-from finance_analysis.crypto_strategy import commands
+from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
 from finance_analysis.interfaces.api.deps import require_admin, private_no_store
 from finance_analysis.interfaces.api.v1.schemas.paper_trade import (
@@ -92,7 +92,7 @@ def data():
         D(0),
     )
     return {
-        "trade_control": repo.trade_control(),
+        "trade_control": risk.control_with_risk("paper"),
         "view": view,
         "equity": equity,
         "strategies": strategies,
@@ -121,11 +121,13 @@ def mutation(fn, *args):
 
 async def require_connection():
     view, _ = await asyncio.to_thread(repo.snapshots)
+    synced_at = view.get("synced_at") if isinstance(view, dict) else None
     if (
         (await connection())["status"] != "CONNECTED"
         or not view
         or not view.get("complete")
-        or now_ms() - ms(view["synced_at"]) > 90_000
+        or not synced_at
+        or now_ms() - ms(synced_at) > 90_000
     ):
         raise HTTPException(503, "Demo 未连接或核对未完成")
     return view
@@ -133,14 +135,14 @@ async def require_connection():
 
 @router.get("/control", response_model=PaperTradeControl)
 def global_control():
-    return repo.trade_control()
+    return risk.control_with_risk("paper")
 
 
 @router.put("/control", response_model=PaperTradeControl)
-async def update_global_control(payload: StrategyControl):
+async def update_global_control(payload: StrategyControl, user=Depends(require_admin)):
     if payload.enabled:
         await require_connection()
-    return await asyncio.to_thread(repo.set_trade_control, payload.enabled)
+    return await asyncio.to_thread(mutation, risk.set_trading_control, "paper", payload.enabled, getattr(user, "id", None))
 
 
 @router.post("/cancel", status_code=202)
