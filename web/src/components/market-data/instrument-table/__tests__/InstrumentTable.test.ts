@@ -31,7 +31,10 @@ it('keeps expansion local to each table while synchronizing chart periods across
   await left!.get('tbody tr').trigger('click');
   expect(left!.findAll('output')).toHaveLength(1);
   await button(right!, '年').trigger('click');
-  expect(wrapper.findAll('[data-testid="instrument-chart-row"]').map(row => row.text())).toEqual(['无数据', '无数据']);
+  expect(wrapper.findAll('output').map(o => o.text())).toEqual(['1y', '1y']);
+  await button(right!, '15min').trigger('click');
+  expect(wrapper.findAll('output').map(o => o.text())).toEqual(['15m', '15m']);
+  expect(wrapper.findAll('[aria-label="K 线周期"]').every(group => !group.text().includes('K 线周期'))).toBe(true);
   await button(left!, '全部收起').trigger('click');
   expect(left!.find('[data-testid="instrument-chart-row"]').exists()).toBe(false);
   expect(right!.get('tbody tr').attributes('aria-expanded')).toBe('true');

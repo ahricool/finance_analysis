@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerOverlay, utils, type CandleStyle, type CandleTooltipLegendsCustomCallback, type DataLoader,
   type FormatDate, type KLineData, type OverlayCreate, type OverlayCreateFiguresCallbackParams } from 'klinecharts';
 import MarketKLineChart from '../MarketKLineChart.vue';
+import { forecastOverlay } from '../kronosForecastOverlay';
 import { useTheme } from '@/composables/useTheme';
 import { fetchMinuteForecast } from '@/api/minuteForecast';
 
@@ -99,8 +100,8 @@ describe('MarketKLineChart v10 lifecycle', () => {
     } as unknown as OverlayCreateFiguresCallbackParams<unknown>);
     expect(figures).toHaveLength(2);
     if (!Array.isArray(figures)) throw new Error('Expected separate wick and body figures');
-    expect(figures[0]).toMatchObject({ type: 'line', styles: { color: '#dc2626' } });
-    expect(figures[1]).toMatchObject({ type: 'line', styles: { color: '#dc2626', style: 'solid' },
+    expect(figures[0]).toMatchObject({ type: 'line', styles: { color: '#bd8589' } });
+    expect(figures[1]).toMatchObject({ type: 'line', styles: { color: '#bd8589', style: 'solid' },
       attrs: { coordinates: [{ x: 17, y: 20 }, { x: 23, y: 20 }, { x: 23, y: 30 },
         { x: 17, y: 30 }, { x: 17, y: 20 }] } });
     const callback = vi.fn();
@@ -133,7 +134,7 @@ describe('MarketKLineChart v10 lifecycle', () => {
     expect(chart.createOverlay).toHaveBeenLastCalledWith([expect.objectContaining({ id: 'daily-forecast',
       points: [...[3, 8, 0.5, 2.5].map(value => ({ timestamp: saturday, value })),
         ...[3, 7, 1, 2.6].map(value => ({ timestamp: sunday, value }))],
-      extendData: { colors: ['#16854e', '#16854e'] },
+      extendData: { colors: ['#709e89', '#709e89'] },
     })]);
     const label = lifecycle.init.mock.lastCall![1].formatter.formatDate as FormatDate;
     const dateTimeFormat = new Intl.DateTimeFormat('en', { timeZone: 'UTC' });
@@ -408,4 +409,13 @@ it('replaces only owned overlays across independent groups and clears removed pr
   await wrapper.setProps({ overlays, sourceKey: 'new' });
   expect(chart.createOverlay).toHaveBeenLastCalledWith(overlays);
   wrapper.unmount();
+});
+
+it('uses separate pastel forecast palettes for light and dark themes', () => {
+  const candles = [{ timestamp: 1000, open: 1, high: 3, low: 1, close: 2 },
+    { timestamp: 2000, open: 2, high: 3, low: 1, close: 1 }];
+  expect(forecastOverlay('minute-forecast', 'Kronos', candles, false).extendData)
+    .toEqual({ colors: ['#bd8589', '#709e89'] });
+  expect(forecastOverlay('daily-forecast', 'Kronos', candles, true).extendData)
+    .toEqual({ colors: ['#f0c4c7', '#b5ddcb'] });
 });

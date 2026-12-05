@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, provide, ref, watch } from 'vue';
+import { isMinutePeriod } from '@/utils/stockKline';
 import { cn } from '@/utils/cn';
 import { expansionKey, rowVisibleKey, tableChartPeriod, virtualChartHeight } from './state';
 import { useNearViewport } from './useNearViewport';
@@ -9,7 +10,7 @@ const StockDailyChart = defineAsyncComponent(() => import('./StockDailyChart.vue
 const IntradayStockPanel = defineAsyncComponent(() => import('@/components/stocks/IntradayStockPanel.vue'));
 defineOptions({ inheritAttrs: false });
 const props = defineProps<{
-  symbol?: string | null; rowId?: string | number; market?: string; virtual?: boolean; allPeriods?: boolean; noCandles?: boolean;
+  symbol?: string | null; rowId?: string | number; market?: string; virtual?: boolean; noCandles?: boolean;
 }>();
 const table = inject(expansionKey)!;
 const row = ref<HTMLTableRowElement | null>(null);
@@ -55,7 +56,7 @@ function toggle(event: MouseEvent | KeyboardEvent) {
     >
       <div :style="virtual ? { height: virtualChartHeight + 'px', overflow: 'auto' } : undefined">
         <LazyChartPanel
-          v-if="!noCandles && (allPeriods || tableChartPeriod === '1d' || tableChartPeriod === '1m')"
+          v-if="!noCandles"
           :row-visible="visible"
         >
           <slot
@@ -63,13 +64,15 @@ function toggle(event: MouseEvent | KeyboardEvent) {
             :period="tableChartPeriod"
           >
             <StockDailyChart
-              v-if="tableChartPeriod === '1d'"
+              v-if="!isMinutePeriod(tableChartPeriod)"
+              :period="tableChartPeriod"
               :symbol="symbol"
             />
             <IntradayStockPanel
               v-else-if="market === 'CN' || market === 'HK' || market === 'US'"
               :symbol="symbol"
               :market="market"
+              :period="isMinutePeriod(tableChartPeriod) ? tableChartPeriod : '1m'"
             />
             <p
               v-else

@@ -12,10 +12,14 @@ import MarketKLineChart from '@/components/market-data/MarketKLineChart.vue';
 import TableExpansionPanel from '@/components/market-data/TableExpansionPanel.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 
-const props = defineProps<{ row: ContractQuote; period: ChartPeriod }>();
+const props = withDefaults(defineProps<{ row: ContractQuote; period: ChartPeriod; chartOnly?: boolean }>(), { chartOnly: false });
 const bars = shallowRef<Candle[]>([]);
 const interval = computed(() => nativeInterval(props.period));
 const aggregated = computed(() => aggregateContracts(bars.value, props.period, Date.now()));
+const precision = computed(() => {
+  const price = props.row.quote?.price ?? bars.value.at(-1)?.close ?? 1;
+  return price >= 100 ? 2 : price > 0 ? Math.max(2, Math.min(10, 3 - Math.floor(Math.log10(price)))) : 2;
+});
 const error = shallowRef<ParsedApiError | null>(null);
 const loading = ref(true);
 const retry = ref(0);
@@ -52,6 +56,7 @@ watch([() => props.row.symbol, interval, retry], ([symbol, period], _, cleanup) 
     :bars="bars"
     :current="null"
     :loading="loading"
+    :show-metrics="!chartOnly"
     :error="error"
     @retry="retry++"
   />
@@ -67,6 +72,7 @@ watch([() => props.row.symbol, interval, retry], ([symbol, period], _, cleanup) 
       :symbol="row.symbol"
       :period="period"
       :bars="aggregated.bars"
+      :price-precision="precision"
       :current="aggregated.current"
       :timezone="interval === '1m' ? getDisplayTimezone() : undefined"
       live-snapshot

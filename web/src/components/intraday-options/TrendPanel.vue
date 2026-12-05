@@ -20,9 +20,13 @@ import FieldSelect from '@/components/forms/FieldSelect.vue';
 import SimulationTable from './SimulationTable.vue';
 import { sortField, sortTime } from '@/composables/useTableSort';
 
+import { aggregateStockMinutes } from '@/utils/stockMinuteKline';
+import type { MinuteKlinePeriod } from '@/utils/stockKline';
 import { queueTableRequest } from '@/utils/tableRequests';
 
-const props = defineProps<{ symbol: string; result: TrendResult | null; stale: boolean; simulation?: SimulationSnapshot | null }>();
+const props = withDefaults(defineProps<{ symbol: string; result: TrendResult | null; stale: boolean; simulation?: SimulationSnapshot | null; period?: MinuteKlinePeriod }>(), { period: '1m', simulation: null });
+const isNative = computed(() => props.period === '1m');
+const periodLabel = computed(() => ({ '1m': '1分钟', '5m': '5分钟', '15m': '15分钟', '1h': '1小时' })[props.period]);
 const selected = ref(30);
 const showTrades = ref(true);
 const selectedTradeMinute = ref('');
@@ -34,9 +38,10 @@ const loading = ref(true);
 const chartDate = ref('');
 const { resolvedTheme } = useTheme();
 const closed = computed(() => rows.value.filter(b => b.confirmed));
-const bars = computed(() => closed.value.map(b => ({ ...b, turnover: b.turnover ?? undefined })));
+const aggregated = computed(() => aggregateStockMinutes(rows.value, props.period, 'US', Date.now()));
+const bars = computed(() => aggregated.value.bars.map(b => ({ ...b, turnover: b.turnover ?? undefined })));
 const current = computed(() => {
-  const b = rows.value.find(row => !row.confirmed);
+  const b = aggregated.value.current;
   return b ? { ...b, turnover: b.turnover ?? undefined } : null;
 });
 const window = computed(() => props.result?.windows.find(w => w.minutes === selected.value));
@@ -45,14 +50,16 @@ const tradeMarkers = computed(() => simulationMarkers(tradeOperations.value, row
 const selectedTrade = computed(() => tradeMarkers.value.find(m => String(m.timestamp) === selectedTradeMinute.value));
 const unplottedTrades = computed(() => tradeOperations.value.length - tradeMarkers.value.reduce((n, m) => n + m.operations.length, 0));
 function selectTrade(timestamp: number) { selectedTradeMinute.value = String(timestamp); focusRequest.value++; }
-watch([() => props.symbol, chartDate], () => { selectedTradeMinute.value = ''; });
+watch([() => props.symbol, chartDate, () => props.period], () => { selectedTradeMinute.value = ''; });
 const tradeColumns = [
   { key: 'label', label: '模拟动作' }, { key: 'price', label: '模拟价格', numeric: true },
   { key: 'at', label: '进退场 / 计划时间' }, { key: 'priceAt', label: '价格时间' },
   { key: 'processedAt', label: '实际处理时间' }, { key: 'reason', label: '原因' },
 ];
 const timestampLabel = (at: string | undefined) => at ? new Date(at).toLocaleString('zh-CN', { timeZone: getDisplayTimezone(), hour12: false }) : '未知';
-const overlays = computed(() => [...tradingSessionOverlays(rows.value), ...trendOverlays(closed.value, window.value, mode.value, resolvedTheme.value === 'dark'),
+const overlays = computed(() => !isNative.value ? tradingSessionOverlays([
+  ...aggregated.value.bars, ...(aggregated.value.current ? [aggregated.value.current] : []),
+]) : [...tradingSessionOverlays(rows.value), ...trendOverlays(closed.value, window.value, mode.value, resolvedTheme.value === 'dark'),
   ...structureOverlays(props.result?.structure),
   ...(showTrades.value ? simulationTradeOverlays(tradeMarkers.value, resolvedTheme.value === 'dark', selectTrade) : [])]);
 const referenceLabel = computed(() => mode.value === 'off' ? '参考线已隐藏' : referenceSeries(closed.value, mode.value).label);
@@ -90,14 +97,17 @@ onBeforeUnmount(() => { stopped = true; generation++; controller?.abort(); clear
 <template>
   <TableExpansionPanel data-testid="options-trend-panel">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <strong class="text-sm"><StockIdentity :code="symbol" /> · {{ chartDate || '当日' }} · 最近24小时1分钟K线</strong>
+      <strong class="text-sm"><StockIdentity :code="symbol" /> · {{ chartDate || '当日' }} · 最近24小时 · {{ periodLabel }} K线</strong>
       <span class="text-xs text-muted-foreground">{{ displayTimezoneLabel() }} · 全天闭合分钟线参与评分</span>
     </div>
     <AppApiErrorAlert
       v-if="error"
       :error="error"
     />
-    <div class="flex flex-wrap items-center gap-2">
+    <div
+      v-if="isNative"
+      class="flex flex-wrap items-center gap-2"
+    >
       <span class="text-xs text-muted-foreground">观察范围</span>
       <Button
         v-for="n in [5, 15, 30, 60]"
@@ -123,10 +133,10 @@ onBeforeUnmount(() => { stopped = true; generation++; controller?.abort(); clear
     </div>
     <TradingSessionLegend v-if="rows.length" />
     <MarketKLineChart
-      v-if="rows.length"
+      v-if="bars.length || current"
       :key="symbol"
       :symbol="symbol"
-      period="1m"
+      :period="period"
       live-snapshot
       full-minute-window
       :bars="bars"
@@ -140,12 +150,22 @@ onBeforeUnmount(() => { stopped = true; generation++; controller?.abort(); clear
       v-else
       class="py-10 text-center text-sm text-muted-foreground"
     >
-      {{ loading ? '加载分钟行情…' : '暂无当日分钟线；不会补造缺失K线。' }}
+      {{ loading ? '加载分钟行情…' : '当前周期内分钟线不足；不会补造缺失K线。' }}
     </p>
-    <p class="text-xs text-muted-foreground">
+    <p
+      v-if="isNative"
+      class="text-xs text-muted-foreground"
+    >
       {{ referenceLabel }}。紫色区域仅标记所选窗口；窗口尚未完整时不标记。
     </p>
+    <p
+      v-else
+      class="text-xs text-muted-foreground"
+    >
+      由原生1分钟 K 线聚合；分钟参考线、结构及模拟成交标记请切回1min查看。评分口径不变。
+    </p>
     <div
+      v-if="isNative"
       class="flex flex-wrap items-center gap-3"
       data-testid="simulation-chart-markers"
     >
@@ -168,7 +188,10 @@ onBeforeUnmount(() => { stopped = true; generation++; controller?.abort(); clear
       />
       <span class="text-xs text-muted-foreground">{{ tradeOperations.length }} 条模拟进退场</span>
     </div>
-    <p class="text-xs leading-relaxed text-muted-foreground">
+    <p
+      v-if="isNative"
+      class="text-xs leading-relaxed text-muted-foreground"
+    >
       模拟 B：做多进场 / 做空退场；S：做空进场 / 做多退场；B/S：同分钟多个动作。点击标记查看记录，非真实成交。
       * 为估算退出，按计划退出时间定位，价格来自历史有效报价，不能视为该时刻成交。
       <span v-if="unplottedTrades">{{ unplottedTrades }} 条记录对应分钟 K 缺失，未移到相邻 K 线。</span>

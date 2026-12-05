@@ -11,6 +11,7 @@ describe('stock K-line aggregation', () => {
     expect(stockPeriodKey('2026-01-04', '1w')).toBe('2025-12-29');
     expect(stockPeriodKey('2026-01-05', '1w')).toBe('2026-01-05');
     expect(stockPeriodKey('2026-01-01', '1M')).toBe('2026-01');
+    expect(stockPeriodKey('2026-01-01', '1y')).toBe('2026');
   });
   it('aggregates sorted OHLCV, preserves unknown amount and does not mutate daily bars', () => {
     const rows = [row('2026-10-09', { high: 15, close: 14, amount: null }),
@@ -20,6 +21,10 @@ describe('stock K-line aggregation', () => {
       row('2026-10-12'),
     ]);
     expect(rows[1]).toEqual(row('2026-10-05'));
+  });
+  it('aggregates calendar years without crossing year boundaries', () => {
+    expect(aggregateStockBars([row('2025-12-31'), row('2026-01-02'), row('2026-12-31', { close: 20 })], '1y'))
+      .toEqual([row('2025-12-31'), row('2026-01-02', { volume: 200, amount: 2000, close: 20 })]);
   });
   it('keeps month boundaries, partial periods and missing months without fabricated bars', () => {
     expect(aggregateStockBars([row('2026-01-30'), row('2026-03-02'), row('2026-03-03')], '1M'))

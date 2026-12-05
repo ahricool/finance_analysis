@@ -8,6 +8,12 @@ let registered = false;
 const OVERLAY_NAME = 'kronos-forecast-candles';
 export const MINUTE_FORECAST_OVERLAY_ID = 'minute-forecast';
 export const DAILY_FORECAST_OVERLAY_ID = 'daily-forecast';
+// Forecasts are intentionally paler than the real candles; use theme-specific
+// concrete canvas colors so the thin hollow outlines remain visible.
+const FORECAST_COLORS = {
+  light: { up: '#bd8589', down: '#709e89' },
+  dark: { up: '#f0c4c7', down: '#b5ddcb' },
+} as const;
 
 export function forecastOverlay(
   id: string, label: string, future: ForecastCandle[], dark: boolean,
@@ -38,7 +44,7 @@ export function forecastOverlay(
               { coordinates: [{ x, y: Math.min(high.y, top) }, { x, y: top }] },
               { coordinates: [{ x, y: bottom }, { x, y: Math.max(bottom, low.y) }] },
             ],
-            styles: { color, size: 1 },
+            styles: { color, size: 1.25 },
             ignoreEvent: hoverOnly,
           }, {
             type: 'line',
@@ -46,7 +52,7 @@ export function forecastOverlay(
               { x: left, y: top }, { x: right, y: top }, { x: right, y: bottom },
               { x: left, y: bottom }, { x: left, y: top },
             ] },
-            styles: { color, style: 'solid', size: 1 },
+            styles: { color, style: 'solid', size: 1.25 },
             ignoreEvent: hoverOnly,
           });
         }
@@ -54,7 +60,8 @@ export function forecastOverlay(
       },
     });
   }
-  const { up, down, muted } = readMarketCanvasColors(dark);
+  const { muted } = readMarketCanvasColors(dark);
+  const { up, down } = FORECAST_COLORS[dark ? 'dark' : 'light'];
   return {
     name: OVERLAY_NAME,
     id,

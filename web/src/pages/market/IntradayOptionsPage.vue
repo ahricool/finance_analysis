@@ -3,6 +3,7 @@ import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrack
 import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { displayTimezoneLabel } from '@/utils/format';
+import { isMinutePeriod } from '@/utils/stockKline';
 import StockDailyChart from '@/components/market-data/instrument-table/StockDailyChart.vue';
 import StockLink from '@/components/stocks/StockLink.vue';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
@@ -323,7 +324,8 @@ watch(stream.intradayOptions, result => {
               </TableCell>
               <template #chart="{ period }">
                 <TrendPanel
-                  v-if="period === '1m'"
+                  v-if="isMinutePeriod(period)"
+                  :period="isMinutePeriod(period) ? period : '1m'"
                   :symbol="row.symbol"
                   :simulation="snapshot?.simulation"
                   :result="row.result"
@@ -331,6 +333,7 @@ watch(stream.intradayOptions, result => {
                 />
                 <StockDailyChart
                   v-else
+                  :period="isMinutePeriod(period) ? '1d' : period"
                   :symbol="row.symbol"
                 />
               </template>

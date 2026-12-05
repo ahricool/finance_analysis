@@ -9,7 +9,6 @@ const period = defineModel<ChartPeriod>({ required: true });
     role="group"
     aria-label="K 线周期"
   >
-    <span class="mr-1 text-xs text-muted-foreground">K 线周期</span>
     <Button
       v-for="[value, label] in periods"
       :key="value"

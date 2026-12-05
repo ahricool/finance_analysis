@@ -260,7 +260,6 @@ onBeforeUnmount(() => { stopped = true; });
           >
             <InstrumentRow
               :symbol="row.symbol"
-              all-periods
               data-testid="contract-row"
               class="cursor-pointer"
             >

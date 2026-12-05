@@ -17,9 +17,12 @@ import IntradayDirectionStatus from './IntradayDirectionStatus.vue';
 import { useCurrentTime } from '@/composables/useCurrentTime';
 import { useTheme } from '@/composables/useTheme';
 
+import { aggregateStockMinutes } from '@/utils/stockMinuteKline';
+import type { MinuteKlinePeriod } from '@/utils/stockKline';
 import { queueTableRequest } from '@/utils/tableRequests';
 
-const props = defineProps<{ symbol: string; market: 'CN' | 'HK' | 'US' }>();
+const props = withDefaults(defineProps<{ symbol: string; market: 'CN' | 'HK' | 'US'; period?: MinuteKlinePeriod }>(), { period: '1m' });
+const isNative = computed(() => props.period === '1m');
 const snapshot = shallowRef<IntradaySnapshot | null>(null);
 const rows = shallowRef<IntradayBar[]>([]);
 const error = shallowRef<ParsedApiError | null>(null);
@@ -31,8 +34,11 @@ function clearSelection() { selected.value = null; selectedEvents.value = []; }
 const now = useCurrentTime(1_000);
 const timezone = computed(getDisplayTimezone);
 const toChartBar = (bar: IntradayBar) => ({ ...bar, turnover: bar.turnover ?? undefined });
-const bars = computed(() => rows.value.filter(bar => bar.confirmed).map(toChartBar));
-const current = computed(() => { const bar = rows.value.find(bar => !bar.confirmed); return bar ? toChartBar(bar) : null; });
+const aggregated = computed(() => aggregateStockMinutes(rows.value, props.period, props.market, Date.now()));
+const bars = computed(() => aggregated.value.bars.map(toChartBar));
+const current = computed(() => aggregated.value.current ? toChartBar(aggregated.value.current) : null);
+const periodLabel = computed(() => ({ '1m': '1分钟', '5m': '5分钟', '15m': '15分钟', '1h': '1小时' })[props.period]);
+watch(() => props.period, clearSelection);
 const quote = computed(() => snapshot.value?.quote);
 const minuteSource = computed(() => rows.value.at(-1)?.source === 'tencent_intraday' ? '腾讯' : '新浪');
 const sourceLabel = computed(() => `${props.market === 'CN' ? minuteSource.value : 'Longbridge'} · 原生分钟线 · ${displayTimezoneLabel()}`);
@@ -89,14 +95,15 @@ watch(() => [props.symbol, props.market], () => {
 onBeforeUnmount(() => { stopped = true; generation++; request?.abort(); clearTimeout(timer); });
 
 const overlays = computed<OverlayCreate[]>(() => {
-  const result = intradayPatternOverlays(snapshot.value?.events ?? [], rows.value, resolvedTheme.value === 'dark', events => {
+  const result = isNative.value ? intradayPatternOverlays(snapshot.value?.events ?? [], rows.value, resolvedTheme.value === 'dark', events => {
     selectedEvents.value = events;
     selected.value = events[0] ?? null;
-  });
-  if (props.market === 'US') result.unshift(...tradingSessionOverlays(rows.value));
+  }) : [];
+  if (props.market === 'US') result.unshift(...tradingSessionOverlays(isNative.value ? rows.value :
+    [...aggregated.value.bars, ...(aggregated.value.current ? [aggregated.value.current] : [])]));
   if (referencePrice.value != null) result.push({
     name: 'intradayBaseline', id: 'intraday-baseline', groupId: 'intraday-baseline', lock: true,
-    points: [{ timestamp: rows.value[0]?.timestamp ?? 0, value: referencePrice.value }],
+    points: [{ timestamp: bars.value[0]?.timestamp ?? current.value?.timestamp ?? 0, value: referencePrice.value }],
     extendData: { dark: resolvedTheme.value === 'dark' },
   });
   const evidence = selected.value;
@@ -111,7 +118,7 @@ const overlays = computed<OverlayCreate[]>(() => {
 <template>
   <TableExpansionPanel data-testid="intraday-panel">
     <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-      <strong>{{ market === 'US' ? '最近24小时 · 1分钟K线' : '最近交易日 1 分钟 K 线 · ' + (snapshot?.tradingDate ?? (loading ? '加载中' : '—')) }}</strong>
+      <strong>{{ market === 'US' ? '最近24小时' : '最近交易日 · ' + (snapshot?.tradingDate ?? (loading ? '加载中' : '—')) }} · {{ periodLabel }} K 线</strong>
       <span class="text-xs text-muted-foreground">{{ sourceLabel }}</span>
     </div>
     <ApiErrorAlert
@@ -134,10 +141,10 @@ const overlays = computed<OverlayCreate[]>(() => {
           class="mb-2"
         />
         <MarketKLineChart
-          v-if="rows.length"
+          v-if="bars.length || current"
           :key="market === 'US' ? symbol : snapshot?.tradingDate"
           :symbol="symbol"
-          period="1m"
+          :period="period"
           live-snapshot
           :full-minute-window="market === 'US'"
           :bars="bars"
@@ -150,7 +157,7 @@ const overlays = computed<OverlayCreate[]>(() => {
           v-else
           class="py-12 text-center text-sm text-muted-foreground"
         >
-          无数据 · {{ market === 'US' ? '暂无最近24小时分钟线' : '暂无最近交易日分钟线' }}，等待采集；缺失区间不会补造。
+          无数据 · {{ rows.length ? '当前周期内连续分钟线不足' : (market === 'US' ? '暂无最近24小时分钟线' : '暂无最近交易日分钟线') }}，等待采集；缺失区间不会补造。
         </p>
         <p
           v-if="market === 'CN'"
@@ -159,10 +166,16 @@ const overlays = computed<OverlayCreate[]>(() => {
           分钟线来自上游 OHLC；缺失分钟不会补造，缺口会中断正式指标的连续窗口。
         </p>
         <p
-          v-if="rows.length"
+          v-if="isNative && rows.length"
           class="mt-2 text-xs text-muted-foreground"
         >
           <span class="text-market-up">▴ 多</span> · <span class="text-market-down">▾ 空</span> · ◇ 中性；同一分钟显示最新事件方向，点击标记查看详情与关键价位。
+        </p>
+        <p
+          v-if="!isNative"
+          class="mt-2 text-xs text-muted-foreground"
+        >
+          由原生1分钟 K 线聚合，按交易时段切分；不完整历史周期不补造。分钟形态及预测请切回1min。
         </p>
         <div
           v-if="selected"

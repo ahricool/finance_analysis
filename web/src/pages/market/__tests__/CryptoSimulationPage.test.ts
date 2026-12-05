@@ -53,16 +53,27 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     expect(wrapper.findAll('article')).toHaveLength(5);
     await wrapper.get('[data-testid="sim-card-turtle_border_pyramid_1x"] button').trigger('click');
     await flushPromises();
+    const tab = async (label: string) => {
+      const trigger = wrapper.findAll('[role="tab"]').find(t => t.text() === label)!;
+      await trigger.trigger('mousedown', { button: 0 });
+      await trigger.trigger('click');
+      await flushPromises();
+    };
+    await tab('当前持仓');
     expect(wrapper.text()).toContain('金字塔 2/3 单元');
     expect(wrapper.text()).toContain('保护价 90750.00 USDT');
+    await tab('最近交易');
     expect(wrapper.text()).toContain('海龟保护止损');
     await wrapper.get('[data-slot="dialog-close"]').trigger('click');
     await wrapper.get('[data-testid="sim-card-fa_core_elite_1x"] button').trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain('FA 核心精选 1x');
+    await tab('历史回测');
     expect(wrapper.text()).toContain('+48.35%');
+    await tab('当前持仓');
     expect(wrapper.text()).toContain('BTCUSDT');
     expect(wrapper.text()).toContain('1档锁盈');
+    await tab('最近交易');
     expect(wrapper.text()).toContain('2档峰值追踪');
     expect(wrapper.text()).toContain('调仓减仓');
     expect(wrapper.text()).toContain('等待新报价');
