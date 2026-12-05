@@ -5,6 +5,8 @@ const listScroll = new Map<string, number>();
 <script setup lang="ts">
 import StockIdentity from '@/components/stocks/StockIdentity.vue';
 import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
+import StrategyMetadataSummary from '@/components/strategies/StrategyMetadataSummary.vue';
+import StrategyRulesPanel from '@/components/strategies/StrategyRulesPanel.vue';
 import { useMarket } from '@/composables/useMarket';
 import { formatPercent } from '@/utils/number';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
@@ -70,7 +72,7 @@ const sortOptions = [{ value: 'default', label: '默认顺序' }, { value: 'retu
   { value: 'return_asc', label: '累计收益：低到高' }, { value: 'drawdown_asc', label: '最大回撤：小到大' }, { value: 'drawdown_desc', label: '最大回撤：大到小' }];
 const counts = computed(() => Object.fromEntries(Object.keys(statuses).map(s => [s, overview.value?.items.filter(r => r.status === s).length ?? 0])));
 const filteredItems = computed(() => {
-  const items = (overview.value?.items ?? []).filter(r => r.strategy.name.toLowerCase().includes(search.value.trim().toLowerCase()) && (!status.value || r.status === status.value));
+  const items = (overview.value?.items ?? []).filter(r => `${r.strategy.name} ${r.strategy.key}`.toLowerCase().includes(search.value.trim().toLowerCase()) && (!status.value || r.status === status.value));
   return items.sort((a, b) => {
     if (sort.value === 'default') return 0;
     const drawdown = sort.value.startsWith('drawdown');
@@ -300,14 +302,17 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
           <template #identity>
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
-                <RouterLink
-                  :to="{ path: '/strategies', query: { ...route.query, detail: row.strategy.key } }"
-                  replace
-                  class="text-lg font-semibold hover:underline"
-                  @click="rememberList"
-                >
-                  {{ row.strategy.name }}<ArrowUpRight class="ml-1 inline size-4" />
-                </RouterLink>
+                <div class="flex flex-wrap items-center gap-2">
+                  <RouterLink
+                    :to="{ path: '/strategies', query: { ...route.query, detail: row.strategy.key } }"
+                    replace
+                    class="text-lg font-semibold hover:underline"
+                    @click="rememberList"
+                  >
+                    {{ row.strategy.name }}<ArrowUpRight class="ml-1 inline size-4" />
+                  </RouterLink>
+                  <span class="rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{{ row.strategy.key }}</span>
+                </div>
                 <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
                   {{ strategyTags(row.strategy) }}
                 </p>
@@ -415,12 +420,19 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
           正在读取策略账本…
         </p>
         <template v-if="detail">
-          <div class="mx-4 mb-3 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:mx-6">
-            <Badge :variant="runStatus(detail) === 'failed' ? 'destructive' : 'secondary'">
-              {{ statuses[runStatus(detail)] }}
-            </Badge>
-            <span class="text-muted-foreground">最后成功结算 {{ latest?.tradeDate ?? '尚无' }}</span>
-            <span class="text-muted-foreground">{{ strategyTags(detail.strategy) }}</span>
+          <div class="mx-4 mb-3 shrink-0 space-y-2 sm:mx-6">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <Badge :variant="runStatus(detail) === 'failed' ? 'destructive' : 'secondary'">
+                {{ statuses[runStatus(detail)] }}
+              </Badge>
+              <span class="text-muted-foreground">最后成功结算 {{ latest?.tradeDate ?? '尚无' }}</span>
+              <span class="text-muted-foreground">{{ strategyTags(detail.strategy) }}</span>
+            </div>
+            <StrategyMetadataSummary
+              :strategy-key="detail.strategy.key"
+              :metadata="detail.strategy.metadata"
+              :version="detail.strategy.version"
+            />
           </div>
           <Tabs
             v-model="tab"
@@ -526,43 +538,28 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                 :key="objectId"
                 :detail="detail"
               />
-              <section
+              <StrategyRulesPanel
                 v-else-if="tab === 'rules'"
-                class="rounded-lg border p-4"
+                :strategy-key="detail.strategy.key"
+                :metadata="detail.strategy.metadata"
+                :rules="detail.strategy.rules"
               >
-                <h2 class="font-semibold">
-                  <BilingualLabel
-                    zh="策略规则与元数据"
-                    en="Rules & metadata"
-                  />
-                </h2>
-                <div class="mt-4 grid gap-x-8 gap-y-5 lg:grid-cols-2">
-                  <div
-                    v-for="rule in detail.strategy.rules"
-                    :key="rule.label"
-                    class="min-w-0 rounded-lg border bg-muted/20 p-4"
+                <template #footer>
+                  <details
+                    v-if="detail.universe"
+                    class="mt-5 break-all text-xs text-muted-foreground"
                   >
-                    <h3 class="text-sm font-medium">
-                      {{ rule.label }}
-                    </h3><p class="mt-1 break-words text-sm leading-relaxed text-muted-foreground">
-                      {{ rule.text }}
+                    <summary class="cursor-pointer">
+                      技术元数据
+                    </summary><p class="mt-2">
+                      冻结股票 {{ detail.universe.stocks.length }} / ETF {{ detail.universe.etfs.length }} / 广度分母池 {{ detail.universe.breadth.length }}；版本 v{{ detail.strategy.version }}；范围哈希 {{ detail.universe.hash }}；研究来源 {{ detail.strategy.sourceId }}；风控版本 {{ detail.strategy.riskEngine }}
                     </p>
-                  </div>
-                </div>
-                <details
-                  v-if="detail.universe"
-                  class="mt-5 break-all text-xs text-muted-foreground"
-                >
-                  <summary class="cursor-pointer">
-                    技术元数据
-                  </summary><p class="mt-2">
-                    冻结股票 {{ detail.universe.stocks.length }} / ETF {{ detail.universe.etfs.length }} / 广度分母池 {{ detail.universe.breadth.length }}；版本 v{{ detail.strategy.version }}；范围哈希 {{ detail.universe.hash }}；研究来源 {{ detail.strategy.sourceId }}；风控版本 {{ detail.strategy.riskEngine }}
+                  </details>
+                  <p class="mt-4 text-sm text-muted-foreground">
+                    同一交易日只成功结算一次；调度检查、重试或补算不代表重复成交。T日收盘冻结排名，T+1盘后仅用原计划模拟T+1开盘成交，绝不使用T+1新排名倒选。可成交仅为有效开盘价与部分A股涨跌停的简化判断，不模拟完整流动性、价差或部分成交。
                   </p>
-                </details>
-                <p class="mt-4 text-sm text-muted-foreground">
-                  同一交易日只成功结算一次；调度检查、重试或补算不代表重复成交。T日收盘冻结排名，T+1盘后仅用原计划模拟T+1开盘成交，绝不使用T+1新排名倒选。可成交仅为有效开盘价与部分A股涨跌停的简化判断，不模拟完整流动性、价差或部分成交。
-                </p>
-              </section>
+                </template>
+              </StrategyRulesPanel>
               <section
                 v-else-if="tab === 'ledger'"
                 class="min-w-0 rounded-lg border p-4"

@@ -2,10 +2,25 @@ import apiClient from './index';
 import camelcaseKeys from 'camelcase-keys';
 
 export type Market = 'CN' | 'US';
+export interface StockStrategyMetadata {
+  strategyKey: string;
+  name: string;
+  researchId: string;
+  researchRound: string;
+  researchUrl?: string | null;
+  category: string;
+  direction: string;
+  cadence: string;
+  universe: string;
+  exposure: string;
+  summary: string;
+}
 export interface Strategy {
   key: string; version: string; name: string; markets: Market[]; family: string;
   slots: number; atr: number; accountDd: number; cooldown: number; riskEngine: string;
-  breadth: boolean; breakout: boolean; sourceId: string; rules: { label: string; text: string }[];
+  breadth: boolean; breakout: boolean; sourceId: string;
+  metadata?: StockStrategyMetadata | null;
+  rules: { key?: string; label: string; text: string }[];
 }
 export interface Candidate { code: string; name: string; score: number; atr: number; type: string; signalClose: number }
 export interface Plan {

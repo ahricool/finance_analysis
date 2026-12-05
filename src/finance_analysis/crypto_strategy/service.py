@@ -10,6 +10,8 @@ from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
     INTERVAL_SECONDS,
     config,
+    strategy_metadata,
+    strategy_rules,
 )
 from finance_analysis.database.models.crypto_strategy import ContractRiskState, CryptoStrategyPeriod as Period
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot
@@ -81,7 +83,19 @@ def switch(environment, strategy, actor):
 
 def overview():
     with paper_trade.session_scope() as session:
-        items = {k: dict(v, key=k, parameters=config(k), periods=[], paper=None, live=None) for k, v in CATALOG.items()}
+        items = {
+            k: dict(
+                v,
+                key=k,
+                parameters=config(k),
+                metadata=strategy_metadata(k),
+                rules=strategy_rules(k),
+                periods=[],
+                paper=None,
+                live=None,
+            )
+            for k, v in CATALOG.items()
+        }
         selected = {"paper": None, "live": None}
         for r in session.scalars(select(Period).order_by(Period.id.desc())):
             if r.strategy not in items:

@@ -65,7 +65,9 @@ for (const view of ['simulation', 'strategy']) {
       await expect(dialog.getByRole('table', { name: '当前合约持仓' })).toBeVisible();
       await dialog.getByRole('tab', { name: '最近交易' }).click();
       await expect(dialog.getByText('暂无模拟成交')).toBeVisible();
-      await dialog.getByRole('tab', { name: '规则与设置' }).click();
+      await dialog.getByRole('tab', { name: '策略规则' }).click();
+      await expect(dialog.getByText('在共同可交易的合约中按策略窗口选仓。')).toBeVisible();
+      await dialog.getByRole('tab', { name: '提醒设置' }).click();
       const toggle = dialog.getByRole('switch', { name: '开平仓通知' });
       await expect(toggle).not.toBeChecked();
       await toggle.click();

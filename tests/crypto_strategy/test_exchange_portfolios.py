@@ -419,10 +419,17 @@ async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(
 
 
 def test_static_backtests_expose_only_code_owned_historical_fields():
+    from finance_analysis.crypto_strategy.catalog import config, strategy_metadata, strategy_rules
     from finance_analysis.interfaces.api.v1.endpoints.crypto_strategy import backtests
 
     result = backtests()["items"]
     assert [row["key"] for row in result] == list(CATALOG)
     for row in result:
-        assert row == {"key": row["key"], **{k: CATALOG[row["key"]][k]
-                                            for k in ("name", "description", "research", "backtest")}}
+        key = row["key"]
+        assert row == {
+            "key": key,
+            **{k: CATALOG[key][k] for k in ("name", "description", "research", "backtest")},
+            "parameters": config(key),
+            "metadata": strategy_metadata(key),
+            "rules": strategy_rules(key),
+        }

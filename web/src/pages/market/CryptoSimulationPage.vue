@@ -78,6 +78,7 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
             <h2 class="text-lg font-semibold tracking-tight">
               {{ item.name }}
             </h2>
+            <span class="rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{{ item.strategy }}</span>
             <Badge variant="secondary">
               {{ status[item.status] ?? item.status }}
             </Badge>

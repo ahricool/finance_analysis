@@ -21,6 +21,8 @@ from finance_analysis.crypto_strategy.catalog import (
     TURTLE,
     config,
     decision_period_ms,
+    strategy_metadata,
+    strategy_rules,
 )
 from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.notification import TradeAlertPreference
@@ -986,6 +988,9 @@ def overview():
                 "description": preset["description"],
                 "symbol": cfg["scope_symbol"],
                 "portfolio": cfg["portfolio"],
+                "parameters": cfg,
+                "metadata": strategy_metadata(strategy),
+                "rules": strategy_rules(strategy),
                 "research": preset.get("research"),
                 "status": (
                     "WAITING" if not account

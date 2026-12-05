@@ -257,6 +257,7 @@ uv run ./scripts/ci_gate.sh
 7. 外部服务失败是否有明确 partial/failed/fallback，而非伪造成功数据。
 8. schema 变更是否包含 ORM、Alembic 和迁移测试。
 9. 聚焦测试与离线门禁是否通过。
+10. 新增或修改股票/合约策略时，是否同步维护代码同源的 `metadata`（含 `strategy_key`、研究原型/轮次、节奏、标的池、敞口与简介）及结构化 `rules`（进场/退出/止损/止盈/仓位风控/执行口径/调研适配）。
 
 ## U 本位合约
 

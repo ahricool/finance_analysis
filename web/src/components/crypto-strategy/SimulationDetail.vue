@@ -9,6 +9,8 @@ import { Badge } from '@/components/ui/badge';
 import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import StrategyMetricGrid from './StrategyMetricGrid.vue';
 import StrategyResearchPanel from './StrategyResearchPanel.vue';
+import StrategyMetadataSummary from '@/components/strategies/StrategyMetadataSummary.vue';
+import StrategyRulesPanel from '@/components/strategies/StrategyRulesPanel.vue';
 import SimulationTable from '@/components/intraday-options/SimulationTable.vue';
 import { formatDateTime } from '@/utils/format';
 import { performanceTone, signedValue } from '@/utils/cryptoSimulation';
@@ -19,7 +21,7 @@ const tab = ref('overview');
 const tabs = [
   { value: 'overview', label: '概览' }, { value: 'positions', label: '当前持仓' },
   { value: 'trades', label: '最近交易' }, { value: 'research', label: '历史回测' },
-  { value: 'rules', label: '规则与设置' },
+  { value: 'rules', label: '策略规则' }, { value: 'settings', label: '提醒设置' },
 ];
 const reasons: Record<string, string> = {
   CHANNEL_STOP: '海龟保护止损', INITIAL_STOP: 'ATR 初始止损', RATCHET_LOCK: '1档棘轮锁盈',
@@ -61,6 +63,11 @@ const pnlMetrics = computed(() => [
       </Badge>
     </DialogTitle>
     <DialogDescription>合约策略模拟 · {{ item.symbol }}</DialogDescription>
+    <StrategyMetadataSummary
+      :strategy-key="item.strategy"
+      :metadata="item.metadata"
+      :fallback-description="item.description"
+    />
   </DialogHeader>
   <Tabs
     v-model="tab"
@@ -231,22 +238,22 @@ const pnlMetrics = computed(() => [
         v-else-if="tab === 'research'"
         :research="item.research"
       />
-      <template v-else>
-        <section class="rounded-xl border bg-card p-4">
-          <h3 class="font-semibold">
-            策略规则
-          </h3>
-          <p class="mt-3 text-sm leading-relaxed text-muted-foreground">
-            {{ item.description || '暂无策略说明' }}
-          </p>
-        </section>
-        <section class="space-y-3 rounded-xl border bg-card p-4">
-          <h3 class="font-semibold">
-            消息通知
-          </h3>
-          <TradeAlertSwitch :venue="{ strategy: item.strategy }" />
-        </section>
-      </template>
+      <StrategyRulesPanel
+        v-else-if="tab === 'rules'"
+        :strategy-key="item.strategy"
+        :metadata="item.metadata"
+        :rules="item.rules"
+        :fallback-description="item.description"
+      />
+      <section
+        v-else
+        class="space-y-3 rounded-xl border bg-card p-4"
+      >
+        <h3 class="font-semibold">
+          消息通知
+        </h3>
+        <TradeAlertSwitch :venue="{ strategy: item.strategy }" />
+      </section>
     </TabsContent>
   </Tabs>
 </template>
