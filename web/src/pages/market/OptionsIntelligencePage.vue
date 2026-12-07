@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { optionsIntelligenceApi, type OptionMetrics, type OptionsView } from '@/api/optionsIntelligence';
 import { tasksApi } from '@/api/tasks';
+import { isRunBusy, runStatusLabel } from '@/components/tasks/taskPresentation';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import { useAuthStore } from '@/stores/authStore';
 import OptionsDataControls from '@/components/options-intelligence/OptionsDataControls.vue';
@@ -41,12 +42,13 @@ type SortKey = typeof columns[number]['key'];
 const items = ref<OptionMetrics[]>([]), query = ref(''), eventType = ref('');
 const sortKey = ref<SortKey>('unusualActivity'), sortDirection = ref<'asc' | 'desc'>('desc');
 const loading = ref(false), running = ref(false), error = ref<ParsedApiError | null>(null), selected = ref<StockDetailRecord | null>(null);
-const pending = ref('');
+const pending = ref(''), taskMessage = ref('');
 const mode = ref<OptionsView>('official'), requestedDate = ref(''), selectedDate = ref('');
 const dates = ref<string[]>([]), reason = ref<string | null>(null);
 const failedCount = ref(0), failureSource = ref<string | null>(null);
 const taskSummary = ref<{ failedCount: number; totalCount: number } | null>(null);
 let generation = 0;
+let disposed = false;
 let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
 function eventText(row: OptionMetrics) {
@@ -121,34 +123,42 @@ async function load() {
   }
 }
 
-async function pollTask(id: string, version: number) {
-  if (!tasksApi?.getTaskRunDetail) {
-    running.value = false;
-    return;
-  }
+async function pollTask(id: string) {
   try {
     const task = await tasksApi.getTaskRunDetail(id);
-    if (version !== generation) return;
-    if (['completed', 'partial', 'failed', 'cancelled', 'skipped'].includes(task.status)) {
+    if (disposed || pending.value !== id) return;
+    if (!isRunBusy(task.status)) {
       running.value = false;
+      taskMessage.value = [runStatusLabel(task.status), task.message].filter(Boolean).join('：');
       await load();
       return;
     }
-    pollTimer = setTimeout(() => { void pollTask(id, version); }, 3000);
+    pollTimer = setTimeout(() => { void pollTask(id); }, 3000);
   } catch {
-    if (version === generation) running.value = false;
+    if (disposed || pending.value !== id) return;
+    running.value = false;
+    taskMessage.value = '暂时无法获取任务状态，请在任务中心查看。';
   }
 }
 
 async function run() {
-  const version = generation;
+  if (running.value) return;
+  const view = mode.value;
   running.value = true;
+  pending.value = '';
+  taskMessage.value = '';
   error.value = null;
   try {
-    const res = await optionsIntelligenceApi.run(mode.value);
+    // The scheduled preview route creates the pending record before queueing,
+    // so the task can be tracked even while the worker has not started it.
+    const res = view === 'preview'
+      ? await tasksApi.runScheduledTask('options_intelligence_intraday')
+      : await optionsIntelligenceApi.run(view);
+    if (disposed) return;
     pending.value = res.taskId;
-    void pollTask(res.taskId, version);
+    void pollTask(res.taskId);
   } catch (e) {
+    if (disposed) return;
     running.value = false;
     error.value = getParsedApiError(e);
   }
@@ -175,6 +185,7 @@ watch([mode, requestedDate], () => {
 }, { immediate: true });
 
 onBeforeUnmount(() => {
+  disposed = true;
   generation++;
   clearTimeout(pollTimer);
 });
@@ -191,7 +202,7 @@ const detailInitialTab = ref<'overview' | 'options'>('options');
       variant="section"
       title="期权情报"
       en="Options Intelligence"
-      description="Nasdaq-100 与美股自选的期权异常、保护需求和流动性研究。"
+      description="Nasdaq-100 与美股自选的期权异常、保护需求和流动性研究；盘中每2小时自动扫描，管理员可手动触发。"
     >
       <template #actions>
         <OptionsDataControls
@@ -213,7 +224,7 @@ const detailInitialTab = ref<'overview' | 'options'>('options');
           :loading="running"
           @click="run"
         >
-          运行{{ mode === 'preview' ? '预演' : '正式扫描' }}
+          {{ mode === 'preview' ? '手动扫描预演' : '运行正式扫描' }}
         </LoadingButton>
       </template>
     </PageHeader>
@@ -248,7 +259,7 @@ const detailInitialTab = ref<'overview' | 'options'>('options');
           to="/tasks/runs"
         >
           {{ pending }}
-        </RouterLink>；{{ running ? '正在后台扫描并自动刷新…' : '完成后刷新列表。' }}
+        </RouterLink>；{{ running ? '正在后台扫描并自动刷新…' : taskMessage }}
       </p>
     </div>
 
