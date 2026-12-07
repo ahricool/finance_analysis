@@ -8,10 +8,10 @@ vi.mock('@/api/notifications', () => ({ notificationsApi: { list: vi.fn(), detai
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(notificationsApi.list).mockResolvedValue({ items: [{
-    id: 1, uid: 42, title: '每日分析', contentPreview: '摘要', hasMore: true, messageType: 'research', routeType: 'report', severity: 'info', createdAt: '2026-09-11T00:00:00Z',
+    id: 1, uid: 42, title: '每日分析', contentPreview: '摘要\r\n第一段\n\n第二段\r结尾', hasMore: true, messageType: 'research', routeType: 'report', severity: 'info', createdAt: '2026-09-11T00:00:00Z',
   }], total: 1, page: 1, pageSize: 20 });
   vi.mocked(notificationsApi.detail).mockResolvedValue({
-    id: 1, title: '每日分析', content: '# 完整正文', messageType: 'research', routeType: 'report', severity: 'info', createdAt: '2026-09-11T00:00:00Z',
+    id: 1, title: '每日分析', content: '# 完整正文\n\n第二段', messageType: 'research', routeType: 'report', severity: 'info', createdAt: '2026-09-11T00:00:00Z',
   });
 });
 
@@ -19,6 +19,7 @@ it('loads previews, applies search and reset, and fetches full detail only when 
   const wrapper = mount(NotificationsPage, { attachTo: document.body });
   await flushPromises();
   expect(wrapper.text()).toContain('每日分析');
+  expect(wrapper.get('li p').element.textContent).toBe('摘要 第一段 第二段 结尾…');
   expect(wrapper.text()).not.toContain('uid');
   expect(notificationsApi.detail).not.toHaveBeenCalled();
   await wrapper.get('input[value=research]').setValue(true);
@@ -33,7 +34,8 @@ it('loads previews, applies search and reset, and fetches full detail only when 
   await wrapper.findAll('button').find(button => button.text() === '展开全文')!.trigger('click');
   await flushPromises();
   expect(notificationsApi.detail).toHaveBeenCalledWith(1);
-  expect(document.body.textContent).toContain('完整正文');
+  expect(wrapper.get('li h1').text()).toBe('完整正文');
+  expect(wrapper.get('li .prose p').text()).toBe('第二段');
   wrapper.unmount();
 });
 
