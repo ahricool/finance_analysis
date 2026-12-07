@@ -17,6 +17,33 @@ def test_holidays_early_close_and_dst():
     assert day == date(2026, 10, 6)  # before open
 
 
+@pytest.mark.parametrize(
+    ("instant", "open_session"),
+    [
+        (datetime(2026, 11, 27, 16, 30, tzinfo=timezone.utc), True),  # early-close day, 11:30 EST
+        (datetime(2026, 11, 27, 18, 30, tzinfo=timezone.utc), False),  # 13:30 EST, after early close
+        (datetime(2026, 7, 3, 16, tzinfo=timezone.utc), False),  # holiday
+        (datetime(2026, 7, 6, 14, 17, tzinfo=timezone.utc), True),  # manual trigger between slots
+    ],
+)
+def test_intraday_scan_respects_actual_session_not_cron_slot(monkeypatch, config, instant, open_session):
+    from finance_analysis.tasks.celery.jobs.options_intelligence import tasks
+    from finance_analysis.tasks.lifecycle import TaskSkipped
+
+    engine = Mock()
+    monkeypatch.setattr(tasks, "utc_now", lambda: instant)
+    monkeypatch.setattr(tasks, "get_options_config", lambda: config)
+    monkeypatch.setattr(tasks, "OptionsIntelligenceService", lambda **kwargs: engine)
+
+    if open_session:
+        tasks._scheduled("intraday")
+        engine.scan.assert_called_once_with(view="preview")
+    else:
+        with pytest.raises(TaskSkipped, match="非对应美股交易时段"):
+            tasks._scheduled("intraday")
+        engine.scan.assert_not_called()
+
+
 def test_orchestration_uses_db_history_and_warms_up(repository, observation, now, config):
     market = Mock()
     market.get_option_chain.return_value = OptionChain(symbol="AAPL.US", observed_at=now, observations=[observation])

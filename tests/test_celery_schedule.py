@@ -114,6 +114,24 @@ def test_market_heatmap_beat_runs_every_fifteen_minutes_during_weekday_sessions(
         assert compute_next_run(schedules, zone_name, now=now) == monday_open.astimezone(timezone.utc)
 
 
+def test_options_intraday_beat_runs_every_two_hours_from_market_open():
+    definition = get_scheduled_task_definition("options_intelligence_intraday")
+    assert definition.allow_manual_run is True
+    entry = build_beat_schedule()["options_intelligence_intraday"]
+    assert entry["options"] == {"queue": "ingestion", "expires": 1500}
+    zone = ZoneInfo("America/New_York")
+    # Friday before daylight saving and Monday after it.
+    for day in (datetime(2026, 3, 6, tzinfo=zone), datetime(2026, 3, 9, tzinfo=zone)):
+        now = day
+        for hour in (9, 11, 13, 15):
+            now = compute_next_run([entry["schedule"]], definition.timezone, now=now)
+            assert now == day.replace(hour=hour, minute=30).astimezone(timezone.utc)
+
+    friday_last = datetime(2026, 3, 6, 15, 30, tzinfo=zone)
+    monday_open = datetime(2026, 3, 9, 9, 30, tzinfo=zone)
+    assert definition.next_run_time(now=friday_last) == monday_open.astimezone(timezone.utc)
+
+
 def test_a_share_pre_close_review_runs_once_at_1410():
     definition = get_scheduled_task_definition("analysis_a_share_pre_close_review")
 

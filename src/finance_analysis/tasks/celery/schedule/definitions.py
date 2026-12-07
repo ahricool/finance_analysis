@@ -157,9 +157,9 @@ SCHEDULED_TASK_DEFINITIONS = (
         description="Nasdaq-100+美股自选；Yahoo主链、Alpaca回退，盘中预演写独立Preview表",
         task_type="scheduled_options_intelligence_intraday",
         celery_task_name=celery_task_name("options_intelligence_intraday"),
-        schedules=(CronSchedule(minute="0,30", hour="9-15", day_of_week="mon-fri", timezone=US_TIMEZONE),),
-        schedule_text="美股实际交易时段每30分钟（America/New_York）",
-        timezone=US_TIMEZONE, queue=QUEUE_INGESTION, expires=1500,
+        schedules=(CronSchedule(minute="30", hour="9,11,13,15", day_of_week="mon-fri", timezone=US_TIMEZONE),),
+        schedule_text="美股实际交易时段每2小时：09:30、11:30、13:30、15:30（America/New_York）",
+        timezone=US_TIMEZONE, queue=QUEUE_INGESTION, expires=1500, allow_manual_run=True,
     ),
     ScheduledTaskDefinition(
         job_id="options_intelligence_daily", name="期权异常盘后快照 US",
