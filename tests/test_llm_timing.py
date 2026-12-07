@@ -199,7 +199,7 @@ def test_notification_saved_and_pushed_report_filters_other_users(scope):
     notifier = NotificationService.__new__(NotificationService)
     notifier.persist = Mock(return_value=12)
     notifier._push_message = Mock()
-    notifier.send("Report", uid=1, push_content="Push summary")
+    notifier.send("Report", message_type="research", uid=1, push_content="Push summary")
     saved = notifier.persist.call_args.args[0]
     pushed = notifier._push_message.call_args.args[1]
     for content in (saved, pushed):

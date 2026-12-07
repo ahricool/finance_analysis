@@ -93,7 +93,7 @@ class TestNotificationServiceSendToMethods(unittest.TestCase):
         service = NotificationService()
 
         self.assertFalse(service.is_available())
-        result = service.send("test content")
+        result = service.send("test content", message_type="research")
         self.assertFalse(result.push_sent)
 
     @mock.patch("finance_analysis.notification.service.get_notification_config")
@@ -109,7 +109,7 @@ class TestNotificationServiceSendToMethods(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.DISCORD, service.get_available_channels())
 
-        ok = service.send("discord content")
+        ok = service.send("discord content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -127,7 +127,7 @@ class TestNotificationServiceSendToMethods(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.DISCORD, service.get_available_channels())
 
-        ok = service.send("discord content")
+        ok = service.send("discord content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -147,7 +147,7 @@ class TestNotificationServiceSendToMethods(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.DISCORD, service.get_available_channels())
 
-        ok = service.send("A" * 6000)
+        ok = service.send("A" * 6000, message_type="research")
 
         self.assertTrue(ok.push_sent)
         self.assertAlmostEqual(mock_post.call_count, 4, delta=1)
@@ -168,7 +168,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.FEISHU, service.get_available_channels())
 
-        ok = service.send("hello feishu")
+        ok = service.send("hello feishu", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -184,7 +184,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.FEISHU, service.get_available_channels())
 
-        ok = service.send("A" * 6000)
+        ok = service.send("A" * 6000, message_type="research")
 
         self.assertTrue(ok.push_sent)
         self.assertAlmostEqual(mock_post.call_count, 4, delta=1)
@@ -202,7 +202,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.GOTIFY, service.get_available_channels())
 
-        ok = service.send("gotify content")
+        ok = service.send("gotify content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -266,7 +266,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
 
         service = NotificationService()
         with mock.patch("finance_analysis.reporting.md2img.markdown_to_image", return_value=b"png") as mock_md2img:
-            ok = service.send("gotify content")
+            ok = service.send("gotify content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_md2img.assert_not_called()
@@ -292,7 +292,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.PUSHOVER, service.get_available_channels())
 
-        ok = service.send("pushover content")
+        ok = service.send("pushover content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -310,7 +310,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.PUSHPLUS, service.get_available_channels())
 
-        ok = service.send("pushplus content")
+        ok = service.send("pushplus content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -332,7 +332,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.PUSHPLUS, service.get_available_channels())
 
-        ok = service.send("A" * 25000)
+        ok = service.send("A" * 25000, message_type="research")
 
         self.assertTrue(ok.push_sent)
         self.assertGreaterEqual(mock_post.call_count, 2)
@@ -353,7 +353,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.SLACK, service.get_available_channels())
 
-        ok = service.send("slack content")
+        ok = service.send("slack content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -371,7 +371,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.SLACK, service.get_available_channels())
 
-        ok = service.send("slack bot content")
+        ok = service.send("slack bot content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -389,7 +389,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.SERVERCHAN3, service.get_available_channels())
 
-        ok = service.send("serverchan content")
+        ok = service.send("serverchan content", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()
@@ -406,7 +406,7 @@ class TestNotificationServiceReportGeneration(unittest.TestCase):
         service = NotificationService()
         self.assertIn(NotificationChannel.TELEGRAM, service.get_available_channels())
 
-        ok = service.send("hello telegram")
+        ok = service.send("hello telegram", message_type="research")
 
         self.assertTrue(ok.push_sent)
         mock_post.assert_called_once()

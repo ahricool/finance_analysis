@@ -13,9 +13,10 @@ class NotificationRepository:
     def __init__(self, db=None):
         self.db = db or DatabaseManager.get_instance()
 
-    def create(self, *, uid, title, content, route_type, severity) -> int:
+    def create(self, *, uid, title, content, message_type, route_type, severity) -> int:
         def write(session):
-            row = Notification(uid=uid, title=title, content=content, route_type=route_type, severity=severity)
+            row = Notification(uid=uid, title=title, content=content, message_type=message_type,
+                               route_type=route_type, severity=severity)
             session.add(row)
             session.flush()
             return row.id
@@ -40,6 +41,7 @@ class NotificationRepository:
         page=1,
         page_size=20,
         keyword=None,
+        message_types=None,
         route_type=None,
         severity=None,
         start_time=None,
@@ -51,6 +53,8 @@ class NotificationRepository:
             filters.append(
                 or_(Notification.title.ilike(pattern, escape="\\"), Notification.content.ilike(pattern, escape="\\"))
             )
+        if message_types:
+            filters.append(Notification.message_type.in_(message_types))
         if route_type:
             filters.append(Notification.route_type == route_type)
         if severity:
@@ -68,6 +72,8 @@ class NotificationRepository:
                         Notification.uid,
                         Notification.title,
                         func.substr(Notification.content, 1, 240).label("content_preview"),
+                        (func.length(Notification.content) > 240).label("has_more"),
+                        Notification.message_type,
                         Notification.route_type,
                         Notification.severity,
                         Notification.created_at,
@@ -86,7 +92,9 @@ class NotificationRepository:
             names = self._display_names(session, (item[key] for item in items for key in ("title", "content_preview")))
             for item in items:
                 item["title"] = label_message(item["title"], names)
-                item["content_preview"] = label_message(item["content_preview"], names)[:240]
+                preview = label_message(item["content_preview"], names)
+                item["has_more"] = item["has_more"] or len(preview) > 240
+                item["content_preview"] = preview[:240]
             return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     def get_message(self, notification_id: int, *, uid: int):

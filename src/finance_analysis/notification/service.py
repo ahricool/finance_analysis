@@ -19,6 +19,7 @@ from finance_analysis.notification.noise_control import (  # pragma: allowlist s
     record_notification_noise,
     release_notification_noise,
 )
+from finance_analysis.notification.categories import MessageType
 from finance_analysis.notification.stock_labels import label_delivery
 from finance_analysis.notification.senders import TelegramSender
 from finance_analysis.llm.timing import append_timings, without_timings
@@ -210,7 +211,7 @@ class NotificationService(TelegramSender):
         return True
 
     def persist(
-        self, content: str, *, uid: Optional[int] = None, title: Optional[str] = None,
+        self, content: str, *, message_type: MessageType, uid: Optional[int] = None, title: Optional[str] = None,
         route_type: Optional[str] = None, severity: Optional[str] = None,
     ) -> Optional[int]:
         """Record a business message independently of external delivery; fail open."""
@@ -220,7 +221,7 @@ class NotificationService(TelegramSender):
 
             heading = next((line.strip().strip("#* ") for line in content.splitlines() if line.strip()), "系统消息")
             return NotificationRepository().create(
-                uid=uid, title=(title or heading)[:300], content=content,
+                uid=uid, message_type=message_type, title=(title or heading)[:300], content=content,
                 route_type=route_type or "report",
                 severity=normalize_notification_severity(route_type, severity),
             )
@@ -236,6 +237,7 @@ class NotificationService(TelegramSender):
         dedup_key: Optional[str] = None,
         cooldown_key: Optional[str] = None,
         *,
+        message_type: MessageType,
         uid: Optional[int] = None,
         title: Optional[str] = None,
         topic: TelegramTopic = TelegramTopic.OTHER,
@@ -247,11 +249,13 @@ class NotificationService(TelegramSender):
         Business callers must use notification_id, never push_sent, to mark a
         message handled. Noise control and image rendering use the actual push body.
         """
+        message_type = MessageType(message_type)
         content, title, push_content = label_delivery(content, title, push_content)
         content = append_timings(content, uid)
         if push_content is not None:
             push_content = append_timings(push_content, uid)
-        notification_id = self.persist(content, uid=uid, title=title, route_type=route_type, severity=severity)
+        notification_id = self.persist(content, message_type=message_type, uid=uid, title=title,
+                                       route_type=route_type, severity=severity)
         self.last_notification_id = notification_id
         result = NotificationResult(notification_id=notification_id)
         if push:

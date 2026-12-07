@@ -99,7 +99,8 @@ def record_digest(session, boundary, rows):
     ])
     tracking = {pref.symbol: pref.tracking or {} for pref in preferences}
     content = render_digest(boundary, selected, names, tracking)
-    row = Notification(uid=None, route_type="alert", severity="info", title=title, content=content)
+    row = Notification(uid=None, message_type="opportunity",
+                       route_type="alert", severity="info", title=title, content=content)
     session.add(row)
     session.flush()
     return row.id, row.title, row.content, row.severity

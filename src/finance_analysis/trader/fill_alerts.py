@@ -104,7 +104,8 @@ def prepare(session, scope):
                    f"订单 {t.get('orderId', '—')} · 成交 {row.exchange_id}\n"
                    f"本笔已实现盈亏 {t.get('realizedPnl', '—')} USDT · 手续费 {t.get('commission', '—')} "
                    f"{t.get('commissionAsset') or ''}\n{summary}")
-        message = Notification(uid=user.id, route_type="alert", severity="info", title=title, content=content)
+        message = Notification(uid=user.id, message_type="trade",
+                               route_type="alert", severity="info", title=title, content=content)
         session.add_all([message, TradeAlertReceipt(scope=scope, symbol=row.symbol, fill_id=row.exchange_id)])
         session.flush()
         messages.append((user.id, message.id, content, f"{scope}:{row.symbol}:{row.exchange_id}"))

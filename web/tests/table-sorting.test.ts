@@ -15,7 +15,6 @@ function elements(node: RootNode | ElementNode): ElementNode[] {
   return node.children.flatMap((child: TemplateChildNode) => child.type === NodeTypes.ELEMENT ? [child, ...elements(child)] : []);
 }
 const backendPaged: Record<string, string> = {
-  'pages/NotificationsPage.vue:0': 'Notification history uses backend page/size.',
   'pages/TasksPage.vue:1': 'Task runs use backend page/size.',
   'pages/market/SignalCenterPage.vue:0': 'Signal history uses backend offsets.',
   'components/market-sentiment/PoolTable.vue:0': 'Sentiment pools use backend page/size.',

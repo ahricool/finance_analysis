@@ -37,11 +37,19 @@ def exercise(connection, monkeypatch):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "op", Operations(MigrationContext.configure(connection)))
     module.upgrade()
+    revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0114_notification_types").module
+    monkeypatch.setattr(revision, "op", Operations(MigrationContext.configure(connection)))
+    connection.execute(sa.text("""INSERT INTO notification (id, title, content, route_type, severity, created_at)
+        VALUES (1, '短线机会提醒', '旧正文', 'alert', 'info', CURRENT_TIMESTAMP),
+               (2, '普通市场提醒', '旧正文', 'alert', 'info', CURRENT_TIMESTAMP)"""))
+    revision.upgrade()
     inspector = sa.inspect(connection)
     assert {c["name"] for c in inspector.get_columns("notification")} == set(Notification.__table__.columns.keys())
     assert len(inspector.get_indexes("notification")) == 4
     assert connection.scalar(sa.text("SELECT count(*) FROM timeline_entries")) == 0
-    assert connection.scalar(sa.text("SELECT count(*) FROM notification")) == 0
+    assert connection.execute(sa.text("SELECT message_type FROM notification ORDER BY id")).scalars().all() == [
+        "opportunity", "market",
+    ]
     assert connection.execute(sa.text("SELECT calendar_type, title FROM finance_events ORDER BY id")).all() == [
         ("earnings", "NVDA earnings"),
         ("macro", "CPI"),
@@ -74,7 +82,7 @@ def test_cleanup_postgresql(monkeypatch):
 
 def test_single_head():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["0113_contract_risk_state"]
+    assert script.get_heads() == ["0114_notification_types"]
 
 
 def test_forum_migration_removes_only_delivery_settings(monkeypatch):

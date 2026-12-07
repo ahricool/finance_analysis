@@ -224,7 +224,8 @@ class ConfirmationStore:
             confirmed = [dict(r, name=names.get(r["code"]) or r.get("name")) for r in confirmed]
             failed = [dict(r, name=names.get(r["code"]) or r.get("name")) for r in failed]
         title, content, push_content = render_alert(trading_session, merged["generated_at"], confirmed, failed)
-        message = Notification(uid=None, title=title, content=content, route_type=ALERT_ROUTE, severity=ALERT_SEVERITY)
+        message = Notification(uid=None, title=title, content=content, message_type="market",
+                               route_type=ALERT_ROUTE, severity=ALERT_SEVERITY)
         session.add(message)
         session.flush()
         for event, items in (("confirmed", confirmed), ("failed", failed)):

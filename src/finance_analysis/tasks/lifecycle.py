@@ -528,6 +528,7 @@ def _send_task_failure_notification(
             content,
             uid=metadata.uid,
             topic=TelegramTopic.OPERATIONS,
+            message_type="system",
             route_type="system_error",
             severity="error",
             dedup_key=notification_key,

@@ -243,6 +243,7 @@ class OptionsIntelligenceService:
                     "\n".join(lines),
                     title=f"期权盘后日报（{trade_date.isoformat()}）",
                     topic=TelegramTopic.RESEARCH,
+                    message_type="research",
                     route_type="report",
                     severity="info",
                     dedup_key=key,

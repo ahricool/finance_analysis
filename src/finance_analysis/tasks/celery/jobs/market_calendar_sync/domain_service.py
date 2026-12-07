@@ -410,6 +410,7 @@ class MarketCalendarSyncService:
             notification_result = notifier.send(
                 render_notification(events, start_date, end_date, names),
                 topic=TelegramTopic.RESEARCH,
+                message_type="calendar",
                 route_type="alert",
                 severity="info",
                 dedup_key=f"market_calendar:{digest}",

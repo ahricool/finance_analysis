@@ -13,6 +13,8 @@ class NotificationPreview(BaseModel):
     uid: Optional[int]
     title: str
     content_preview: str
+    has_more: bool
+    message_type: str
     route_type: str
     severity: str
     created_at: datetime
@@ -33,6 +35,7 @@ class NotificationDetail(BaseModel):
     id: int
     title: str
     content: str
+    message_type: str
     route_type: str
     severity: str
     created_at: datetime

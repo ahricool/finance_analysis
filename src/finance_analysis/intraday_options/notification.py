@@ -310,6 +310,7 @@ def notify_trade_events(
             result = notifier.send(
                 f"{content}\n\n{summary}",
                 topic=TelegramTopic.FILLS,
+                message_type="trade",
                 route_type="alert",
                 severity=severity,
                 dedup_key=dedup_key,

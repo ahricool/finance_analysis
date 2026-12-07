@@ -1,9 +1,10 @@
 """Messages produced by the system, independent of external delivery."""
 
-from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Column, DateTime, Enum, ForeignKey, Index, Integer, String, Text
 
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.base import Base
+from finance_analysis.notification.categories import MessageType
 
 
 class Notification(Base):
@@ -13,6 +14,8 @@ class Notification(Base):
     uid = Column(Integer, ForeignKey("users.id"), nullable=True)
     title = Column(String(300), nullable=False)
     content = Column(Text, nullable=False)
+    message_type = Column(Enum(*MessageType, name="notification_message_type", native_enum=False,
+                               create_constraint=True, validate_strings=True), nullable=False)
     route_type = Column(String(32), nullable=False)
     severity = Column(String(16), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
