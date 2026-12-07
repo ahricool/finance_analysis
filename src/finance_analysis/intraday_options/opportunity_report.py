@@ -275,6 +275,11 @@ def _row_lines(row, boundary, names, tracking):
     return lines
 
 
+def _detail_sort_key(row):
+    score = _analysis(row).get("score") if row["source"] == "contract" else None
+    return score is None, -(score or 0), row["symbol"]
+
+
 def render_digest(boundary, rows, names, tracking):
     start = boundary - PERIOD
     lines = [
@@ -286,7 +291,7 @@ def render_digest(boundary, rows, names, tracking):
         *_summary(rows, boundary, names),
     ]
     for source, heading in (("contract", "合约行情"), ("options", "日内期权交易"), ("stock", "其他证券")):
-        group = sorted((row for row in rows if row["source"] == source), key=lambda row: row["symbol"])
+        group = sorted((row for row in rows if row["source"] == source), key=_detail_sort_key)
         if group:
             lines.extend(["", f"**{heading} · {len(group)}**"])
             for row in group:

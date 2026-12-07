@@ -74,6 +74,18 @@ def test_render_summary_matches_tables_and_labels_partial_or_old_windows():
     assert text.count("顺势回撤恢复 · 偏多 86分") == 1
 
 
+def test_contract_details_sort_by_overall_trend_score_then_symbol_with_missing_last():
+    rows = []
+    for symbol, score in [("XRPUSDT", 85), ("ADAUSDT", None), ("DOGEUSDT", 0), ("SOLUSDT", 85)]:
+        row = contract_row()
+        row["symbol"] = symbol
+        row["analysis"]["score"] = score
+        rows.append(row)
+    text = render_digest(BOUNDARY, rows, {}, {})
+    headings = [line for line in text.splitlines() if line.endswith(" · 加密货币")]
+    assert headings == [f"**{symbol}** · 加密货币" for symbol in ("SOLUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT")]
+
+
 def test_one_shared_commit_retry_and_switch_filtering(monkeypatch):
     engine = create_engine("sqlite://")
     for table in (Preference, Notification):

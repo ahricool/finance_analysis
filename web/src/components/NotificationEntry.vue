@@ -40,7 +40,7 @@ async function toggle() {
       v-if="!expanded"
       class="whitespace-pre-wrap break-words text-sm"
     >
-      {{ item.contentPreview }}{{ item.hasMore ? '…' : '' }}
+      {{ item.contentPreview.replace(/[\r\n\u2028\u2029]+/g, ' ') }}{{ item.hasMore ? '…' : '' }}
     </p>
     <p
       v-else-if="loading"
