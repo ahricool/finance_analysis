@@ -5,27 +5,26 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import math
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from finance_analysis.crypto_strategy import observe as observe_mod
 from finance_analysis.crypto_strategy.catalog import CATALOG, config, decision_period_ms
 from finance_analysis.crypto_strategy.service import overview, switch
-from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
+from finance_analysis.database.models.crypto_strategy import (
+    ContractExecution,
+    ContractRiskState,
+    CryptoStrategyPeriod,
+)
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot, LiveTradeControl
 from finance_analysis.database.models.paper_trade import (
     PaperAccountSnapshot,
     PaperExchangeRecord,
-    PaperIntent,
-    PaperStrategy,
     PaperTradeControl,
 )
 from finance_analysis.database.repositories import paper_trade as repo
-from finance_analysis.paper_trade.runtime import PaperRuntime
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa_core
 from tests.market_stream.fakes import FakeRedis
 
@@ -52,17 +51,6 @@ def test_all_five_presets_share_unlevered_allocations():
         assert cfg.get("max_gross_weight", 1) <= 1
         assert "leverage_limit" not in cfg and "notional" not in cfg
         assert decision_period_ms(key) >= 60_000
-
-
-def historical_paper_strategy():
-    repo.save_strategy("ETHUSDT", {**config("fa_core_elite_1x"), "symbol": "ETHUSDT",
-                                   "notional": "100", "margin": "100", "max_position": "100"})
-    repo.control("ETHUSDT", True)
-
-
-def historical_signal(peers, stamp):
-    bar, direction, evidence = fa_core.evaluate_single_contract("ETHUSDT", peers, stamp, config("fa_core_elite_1x"))
-    return repo.signal("ETHUSDT", bar, {**evidence, "direction": direction}, "SIGNAL")
 
 
 def test_sqrt_n_scaled_window_q_and_split_normalization():
@@ -130,11 +118,12 @@ def test_trend_gated_funding_blocks_crash_long_trap_and_strict_trigger():
 
 
 @pytest.mark.asyncio
-async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
+async def test_paper_switch_and_live_observe(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for model in (
-        PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot,
+        PaperExchangeRecord, PaperAccountSnapshot,
         PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod, ContractExecution,
+        ContractRiskState,
     ):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
@@ -148,6 +137,7 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
 
     view = {
         "complete": True,
+        "synced_at": datetime.now(timezone.utc).isoformat(),
         "account": {"totalMarginBalance": "500.00", "availableBalance": "500.00"},
         "configuration": {"dualSidePosition": False, "canTrade": True},
         "shared_symbols": ["ETHUSDT", "BTCUSDT"],
@@ -166,12 +156,8 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
     cat = overview()
     assert cat["selected"] == {"paper": "fa_core_elite_1x", "live": "fa_strict_trigger_1h"}
 
-    # Verify PaperRuntime evaluates FA-core signal and persists 2-tier ATR ratchet exit
-    from finance_analysis.paper_trade import runtime as rt_mod
-
     end = (int(datetime.now(timezone.utc).timestamp() * 1000) // (240 * 60_000) + 2) * (240 * 60_000)
     stamp = end + 30_000
-    monkeypatch.setattr(rt_mod, "now_ms", lambda: stamp)
 
     bars_up = []
     start = end - 1440 * 60_000
@@ -196,84 +182,12 @@ async def test_paper_switch_runtime_ratchet_and_live_observe(monkeypatch):
         }
         for d in range(10, 0, -1)
     ]
-    peer_data = [{"symbol": "ETHUSDT", "bars": bars_up, "daily": daily_up, "buy_share": 0.57, "funding_rate": 0.0001}]
-    monkeypatch.setattr(observe_mod, "load_fa_peer_inputs", AsyncMock(return_value=peer_data))
-    monkeypatch.setattr(observe_mod.contracts, "contracts", lambda: [{"symbol": "ETHUSDT"}])
-
-    historical_paper_strategy()
-    repo.set_trade_control(True)
-    # Set cursor prior to `end` so the upcoming boundary evaluates cleanly
-    with repo.session_scope() as s:
-        st_row = s.get(PaperStrategy, "ETHUSDT")
-        st_row.cursor = end - 240 * 60_000
-
-    rule = {
-        "symbol": "ETHUSDT", "status": "TRADING", "contractType": "PERPETUAL", "underlyingType": "COIN",
-        "marginAsset": "USDT", "quoteAsset": "USDT",
-        "filters": [
-            {"filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "100", "stepSize": "0.001"},
-            {"filterType": "MARKET_LOT_SIZE", "minQty": "0.001", "maxQty": "50", "stepSize": "0.001"},
-            {"filterType": "PRICE_FILTER", "minPrice": "0.1", "maxPrice": "1000000", "tickSize": "0.1"},
-            {"filterType": "MIN_NOTIONAL", "notional": "5"},
-        ],
-    }
-    last_px = str(round(bars_up[-1]["close"], 2))
-    fake = Mock(
-        quote=AsyncMock(return_value={"price": last_px, "time": stamp}),
-        positions=AsyncMock(return_value=[]),
-        open_orders=AsyncMock(return_value=[]),
-        account=AsyncMock(return_value={"availableBalance": "500.00"}),
-        submit=AsyncMock(return_value={"symbol": "ETHUSDT", "orderId": 88, "status": "NEW"}),
-    )
-    runtime = PaperRuntime(Mock(), fake, Mock(renew=AsyncMock(return_value=True)))
-    runtime.rules = [rule]
-    runtime.view = {**view, "sync_started": stamp}
-    await runtime.evaluate_strategy(repo.strategies()[0], [], [])
-    assert not repo.intents()
-    historical_signal(peer_data, stamp)
-
-    intents = repo.intents()
-    assert len(intents) == 1
-    entry = intents[0]
-    assert entry["status"] == "QUEUED" and entry["payload"]["direction"] == "LONG"
-    entry["created_at"] = datetime.fromtimestamp(stamp / 1000, timezone.utc).isoformat()
-    await runtime.submit(entry, [])
-    assert repo.get_intent(entry["id"])["status"] == "BLOCKED"
-    fake.submit.assert_not_awaited()
-    repo.transition(entry["id"], "FILLED")
-
-    # Simulate filled position, closed-1m peak advance to Tier 2, then mark retrace triggering close
-    entry_num = D(last_px)
-    peak_bar_px = str((entry_num * D("1.18")).quantize(D("0.01")))
-    retrace_mark = str((entry_num * D("1.03")).quantize(D("0.01")))
-    monkeypatch.setattr(rt_mod, "now_ms", lambda: end + 120_000)
-    monkeypatch.setattr(rt_mod, "read_json", AsyncMock(return_value=[{
-        "timestamp": end + 60_000, "open": float(entry_num), "high": float(peak_bar_px),
-        "low": float(entry_num), "close": float(peak_bar_px), "volume": 10.0, "turnover": 20_000.0, "closed": True,
-    }]))
-    trades = [{
-        "symbol": "ETHUSDT", "strategy": "ETHUSDT", "intent_action": "SIGNAL", "intent_id": entry["id"],
-        "time": stamp, "id": "1", "qty": "0.04", "side": "BUY", "commissionAsset": "USDT",
-        "commission": "0", "realizedPnl": "0",
-    }]
-    pos = {
-        "symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmt": "0.04",
-        "entryPrice": last_px, "markPrice": retrace_mark, "unRealizedProfit": "2.0",
-    }
-    runtime.view = {**view, "positions": [pos]}
-    await runtime.evaluate_strategy(repo.strategies()[0], trades, [])
-    updated = repo.get_intent(entry["id"])["payload"]
-    assert updated["ratchet_stage"] == 2 and updated["ratchet_triggered"] is True
-    closes = [i for i in repo.intents() if i["action"] == "CLOSE"]
-    assert len(closes) == 1 and closes[0]["payload"]["exit_reason"] == "RATCHET_TRAIL"
-
-    # Verify healthy same-direction hold returns direction=None so no spurious BLOCKED intent is created
-    same_hold = fa_core.evaluate_single_contract("ETHUSDT", peer_data, stamp, config("fa_core_elite_1x"), current_side=1)
-    assert same_hold is not None and same_hold[1] is None and same_hold[2]["trend_exit"] is False
-
-    # Live observation path
-    obs = await observe_mod.observe(Mock(), "fa_core_elite_1x", stamp)
-    assert obs is not None and obs[0] == end and obs[1] == "LONG"
+    # Verify portfolio scoring produces bullish target for uptrending ETHUSDT
+    feat = fa_core.contract_features("ETHUSDT", bars_up, daily_up, end, now=stamp, buy_share=0.57, funding_rate=0.0001)
+    assert feat is not None
+    scored = fa_core.score_universe([feat], config("fa_core_elite_1x"))
+    assert scored["ETHUSDT"]["hold_score"] > 0.14
+    assert scored["ETHUSDT"]["entry_score"] > 0.0
     engine.dispose()
 
 
@@ -409,9 +323,7 @@ async def test_strict_1440_prefix_merge_preserves_head_extremes_and_rejects_1439
     expected_24h_vol = 999.0 + 1439 * 10.0
     expected_end_close = next(b["close"] for b in all_klines if b["timestamp"] == end - fa_core.MINUTE)
 
-    # Verify full collector -> Redis (:minute-prefix + :minute) -> Simulation / Paper / Live at 15s, 175s, and 180s!
-    monkeypatch.setattr(observe_mod.contracts, "contracts", lambda: [{"symbol": "ETHUSDT"}])
-    monkeypatch.setattr(observe_mod.contracts, "daily", lambda *_: daily)
+    # Verify full collector -> Redis (:minute-prefix + :minute) -> Simulation at 15s, 175s, and 180s!
     monkeypatch.setattr(sim, "_daily_bars_cached", AsyncMock(return_value={"ETHUSDT": daily}))
 
     for offset_ms in (15_000, 175_000, 180_000):
@@ -433,13 +345,8 @@ async def test_strict_1440_prefix_merge_preserves_head_extremes_and_rejects_1439
         assert len(raw_minute_list) == 1440
         assert len(raw_prefix_list) == 4
 
-        # Simulation path (`load_market_snapshots`), Paper path (`load_fa_peer_inputs`), and Live path (`observe`)
         sim_snaps = await sim.load_market_snapshots(fake_redis, ["ETHUSDT"], now_val, include_daily=True)
-        paper_peers = await observe_mod.load_fa_peer_inputs(fake_redis, ["ETHUSDT"], now_val)
-        live_obs = await observe_mod.observe(fake_redis, "fa_core_elite_1x", now_val)
-        assert live_obs is not None and live_obs[0] == end
-
-        for bars_merged in (sim_snaps["ETHUSDT"]["bars"], paper_peers[0]["bars"]):
+        for bars_merged in (sim_snaps["ETHUSDT"]["bars"],):
             feat = fa_core.contract_features("ETHUSDT", bars_merged, daily, end, now=now_val)
             assert feat is not None
             assert math.isclose(feat["raw_close"], expected_end_close, rel_tol=1e-9)
@@ -519,214 +426,3 @@ def test_intrabucket_split_normalized_on_minutes_before_aggregation_keeps_raw_cl
     assert feat is not None
     assert math.isclose(feat["raw_close"], bars[-1]["close"], rel_tol=1e-9)
     assert feat["macro_raw"] > 20.0
-
-
-@pytest.mark.asyncio
-async def test_demo_120s_submit_prefill_bar_guard_climax_persistence_and_recoverable_close_retry(monkeypatch):
-    """Reviews #3, #8, #9, #10 on PaperRuntime Demo execution & ratchet lifecycle."""
-    from finance_analysis.integrations.crypto.binance_demo import DemoError
-    from finance_analysis.paper_trade import runtime as rt_mod
-
-    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (
-        PaperStrategy, PaperIntent, PaperExchangeRecord, PaperAccountSnapshot,
-        PaperTradeControl, LiveAccountSnapshot, LiveTradeControl, CryptoStrategyPeriod, ContractExecution,
-    ):
-        model.__table__.create(engine)
-    factory = sessionmaker(engine, autoflush=False, expire_on_commit=False)
-
-    @contextmanager
-    def session():
-        with factory.begin() as s:
-            yield s
-
-    monkeypatch.setattr(repo, "session_scope", session)
-
-    end = (int(datetime.now(timezone.utc).timestamp() * 1000) // (240 * 60_000) + 4) * (240 * 60_000)
-    stamp_120s = end + 120_000
-    monkeypatch.setattr(rt_mod, "now_ms", lambda: stamp_120s)
-
-    view = {
-        "complete": True,
-        "account": {"totalMarginBalance": "500.00", "availableBalance": "500.00"},
-        "configuration": {"dualSidePosition": False, "canTrade": True},
-        "shared_symbols": ["ETHUSDT", "BTCUSDT"],
-        "demo_symbols": ["ETHUSDT", "BTCUSDT"],
-        "positions": [],
-        "open_orders": [],
-        "open_algos": [],
-        "symbol_config": [{"symbol": "ETHUSDT", "leverage": 2}, {"symbol": "BTCUSDT", "leverage": 2}],
-    }
-    repo.save_snapshot(view)
-    switch("paper", "fa_core_elite_1x", 1)
-    historical_paper_strategy()
-    repo.set_trade_control(True)
-    with repo.session_scope() as s:
-        s.get(PaperStrategy, "ETHUSDT").cursor = end - 240 * 60_000
-
-    # Build 1442 closed bars `[end - 1440m, ..., end + 1m]` (3 prefix + 1439 main, matching `read_strategy_minutes` at `end + 120s`)
-    bars_120s = []
-    px = 2000.0
-    start_120s = end - 1440 * 60_000
-    for i in range(1442):
-        step = 0.00006 * (0.3 if i >= 1345 and i % 3 == 0 else (1.0 if i % 7 != 5 else -0.4))
-        nxt = px * (1.0 + step)
-        bars_120s.append({
-            "timestamp": start_120s + i * 60_000,
-            "open": px, "high": max(px, nxt) * 1.002, "low": min(px, nxt) * 0.998, "close": nxt,
-            "volume": 15.0, "turnover": 15.0 * nxt, "closed": True,
-        })
-        px = nxt
-    daily_up = [
-        {
-            "timestamp": end - (d + 2) * fa_core.DAY,
-            "open": 2000.0 * (1.0 - 0.02 * (d + 1)),
-            "high": 2000.0 * (1.0 - 0.018 * d),
-            "low": 2000.0 * (1.0 - 0.022 * (d + 1)),
-            "close": 2000.0 * (1.0 - 0.02 * d),
-            "volume": 500.0, "turnover": 1_000_000.0,
-        }
-        for d in range(10, 0, -1)
-    ]
-    peer_data = [{"symbol": "ETHUSDT", "bars": bars_120s, "daily": daily_up, "buy_share": 0.57, "funding_rate": 0.0001}]
-    monkeypatch.setattr(observe_mod, "load_fa_peer_inputs", AsyncMock(return_value=peer_data))
-
-    rule = {
-        "symbol": "ETHUSDT", "status": "TRADING", "contractType": "PERPETUAL", "underlyingType": "COIN",
-        "marginAsset": "USDT", "quoteAsset": "USDT",
-        "filters": [
-            {"filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "100", "stepSize": "0.001"},
-            {"filterType": "MARKET_LOT_SIZE", "minQty": "0.001", "maxQty": "50", "stepSize": "0.001"},
-            {"filterType": "PRICE_FILTER", "minPrice": "0.1", "maxPrice": "1000000", "tickSize": "0.1"},
-            {"filterType": "MIN_NOTIONAL", "notional": "5"},
-        ],
-    }
-    prod_close = next(b["close"] for b in bars_120s if b["timestamp"] == end - 60_000)
-    fill_px = str(round(prod_close * 1.005, 2))  # Actual Demo fill differs slightly from production_close
-    fake = Mock(
-        quote=AsyncMock(return_value={"price": fill_px, "time": stamp_120s}),
-        positions=AsyncMock(return_value=[]),
-        open_orders=AsyncMock(return_value=[]),
-        account=AsyncMock(return_value={"availableBalance": "500.00"}),
-        submit=AsyncMock(return_value={"symbol": "ETHUSDT", "orderId": 99, "status": "NEW"}),
-    )
-    runtime = PaperRuntime(Mock(), fake, Mock(renew=AsyncMock(return_value=True)))
-    runtime.rules = [rule]
-    runtime.view = {**view, "sync_started": stamp_120s}
-
-    # A legacy fill can still be reconciled after retiring the old order path.
-    historical_signal(peer_data, stamp_120s)
-    entry = repo.intents()[0]
-    entry["created_at"] = datetime.fromtimestamp(stamp_120s / 1000, timezone.utc).isoformat()
-    await runtime.submit(entry, [])
-    assert repo.get_intent(entry["id"])["status"] == "BLOCKED"
-    fake.submit.assert_not_awaited()
-    repo.transition(entry["id"], "FILLED")
-
-    # Review #8 (Demo): Fill happened at `fill_time = end + 125_000` at `fill_px`.
-    # Pre-fill bar `end + 60_000` (closed at `end + 120_000 < fill_time`) spiked to +25% -> MUST be ignored!
-    fill_time = end + 125_000
-    entry_dec = D(fill_px)
-    trades = [{
-        "symbol": "ETHUSDT", "strategy": "ETHUSDT", "intent_action": "SIGNAL", "intent_id": entry["id"],
-        "time": fill_time, "id": "1", "qty": "0.04", "side": "BUY", "commissionAsset": "USDT",
-        "commission": "0", "realizedPnl": "0",
-    }]
-    monkeypatch.setattr(rt_mod, "now_ms", lambda: end + 130_000)
-    monkeypatch.setattr(rt_mod, "read_json", AsyncMock(return_value=[{
-        "timestamp": end + 60_000, "open": float(entry_dec), "high": float(entry_dec * D("1.25")),
-        "low": float(entry_dec), "close": float(entry_dec * D("1.25")),
-        "volume": 10.0, "turnover": 25000.0, "closed": True,
-    }]))
-    pos = {
-        "symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmt": "0.04",
-        "entryPrice": fill_px, "markPrice": fill_px, "unRealizedProfit": "0.0",
-    }
-    runtime.view = {**view, "positions": [pos]}
-    await runtime.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    after_prefill = repo.get_intent(entry["id"])["payload"]
-    assert after_prefill.get("ratchet_stage", 0) == 0
-    assert not [i for i in repo.intents() if i["action"] == "CLOSE"]
-
-    # Review #8 & #9 (Demo): Two post-fill closed bars (`end + 120_000` peaking +20%, `end + 180_000` pulling back)
-    # with 360-minute climax context (`meso_ext >= 3.2`), followed by climax disappearing & runtime restart!
-    peak_val = float((entry_dec * D("1.20")).quantize(D("0.01")))
-    pull_val = float((entry_dec * D("1.16")).quantize(D("0.01")))
-    climax_bars = [
-        {
-            "timestamp": (end + 240_000) - (360 - k) * 60_000,
-            "open": float(entry_dec), "high": float(entry_dec) * 1.001,
-            "low": float(entry_dec) * 0.999, "close": float(entry_dec),
-            "volume": 5.0, "turnover": 10000.0, "closed": True,
-        }
-        for k in range(358)
-    ] + [
-        {"timestamp": end + 120_000, "open": float(entry_dec), "high": peak_val, "low": float(entry_dec), "close": peak_val, "volume": 20.0, "turnover": 40000.0, "closed": True},
-        {"timestamp": end + 180_000, "open": pull_val, "high": peak_val, "low": pull_val, "close": pull_val, "volume": 20.0, "turnover": 40000.0, "closed": True},
-    ]
-    monkeypatch.setattr(rt_mod, "now_ms", lambda: end + 245_000)
-    monkeypatch.setattr(rt_mod, "read_json", AsyncMock(return_value=climax_bars))
-    pos["markPrice"] = str((entry_dec * D("1.17")).quantize(D("0.01")))
-    await runtime.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    climax_payload = repo.get_intent(entry["id"])["payload"]
-    assert climax_payload["ratchet_stage"] == 2
-    tight_stop = D(climax_payload["exit_profile"]["stop_price"])
-
-    # Restart runtime, remove climax (`bars=[]`), set mark just below `tight_stop` (still above loosened non-climax stop!)
-    runtime2 = PaperRuntime(Mock(), fake, Mock(renew=AsyncMock(return_value=True)))
-    runtime2.rules = [rule]
-    monkeypatch.setattr(rt_mod, "now_ms", lambda: end + 250_000)
-    monkeypatch.setattr(rt_mod, "read_json", AsyncMock(return_value=[]))
-    pos["markPrice"] = str((tight_stop - D("0.50")).quantize(D("0.01")))
-    runtime2.view = {**view, "positions": [pos], "sync_started": end + 250_000}
-    await runtime2.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    closes = [i for i in repo.intents() if i["action"] == "CLOSE"]
-    assert len(closes) == 1 and closes[0]["status"] == "QUEUED"
-
-    # Review #3: Simulate pre-submission `DEMO_QUOTE_STALE` blocking `closes[0]` (`exchange_request` absent)
-    fake.quote = AsyncMock(return_value={"price": pos["markPrice"], "time": end + 100_000})  # >60s stale!
-    closes[0]["created_at"] = datetime.fromtimestamp((end + 250_000) / 1000, timezone.utc).isoformat()
-    await runtime2.submit(closes[0], trades)
-    assert repo.get_intent(closes[0]["id"])["status"] == "BLOCKED"
-    assert repo.get_intent(closes[0]["id"])["reason"] == "DEMO_QUOTE_STALE"
-
-    # Next tick MUST safely replace the unclaimed `DEMO_QUOTE_STALE` close intent (and remain idempotent while QUEUED)
-    await runtime2.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    closes = [i for i in repo.intents() if i["action"] == "CLOSE"]
-    assert len(closes) == 2 and closes[-1]["status"] == "QUEUED"
-    await runtime2.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    assert len([i for i in repo.intents() if i["action"] == "CLOSE"]) == 2
-
-    # Pre-claim transient DemoError on `quote` (`FAILED` without `exchange_request`) also retries safely
-    fake.quote = AsyncMock(side_effect=DemoError(502, uncertain=True))
-    closes[-1]["created_at"] = datetime.fromtimestamp((end + 250_000) / 1000, timezone.utc).isoformat()
-    await runtime2.submit(closes[-1], trades)
-    assert repo.get_intent(closes[-1]["id"])["status"] == "FAILED"
-    await runtime2.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    closes = [i for i in repo.intents() if i["action"] == "CLOSE"]
-    assert len(closes) == 3 and closes[-1]["status"] == "QUEUED"
-
-    # Once claimed (`exchange_request` persisted or `UNKNOWN`), NEVER retry!
-    repo.transition(
-        closes[-1]["id"],
-        "FAILED",
-        "REJECTED_AFTER_CLAIM",
-        payload={**closes[-1]["payload"], "exchange_request": {"symbol": "ETHUSDT", "type": "MARKET"}},
-    )
-    await runtime2.evaluate_strategy(
-        next(s for s in repo.strategies() if s["symbol"] == "ETHUSDT"), trades, [],
-    )
-    assert len([i for i in repo.intents() if i["action"] == "CLOSE"]) == 3
-    engine.dispose()

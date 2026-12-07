@@ -20,6 +20,22 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     name: 'FA 核心精选 1x',
     symbol: '多合约 Top-3 (1.0x)',
     portfolio: true,
+    metadata: {
+      strategy_key: 'fa_core_elite_1x',
+      name: 'FA 核心精选 1x',
+      research_id: 'C4_FACore_Top3_Elite_Tiered_1x',
+      research_round: '2026-11-28-contract-1m-breakout-continuation',
+      category: '多尺度跨资产趋势多因子',
+      direction: '多空双向（单向净仓）',
+      cadence: '每 4 小时整点评估选仓 · 每 5 秒止损/棘轮盯市',
+      universe: '全 19 共同可交易合约分层 · Top-3',
+      exposure: '总敞口上限 1.00×',
+      summary: '对应 2026-11-28 合约研究主冠军 C4。',
+    },
+    rules: [
+      { key: 'entry', label: '进场条件', text: '4h 评估窗口 entry_score >= 0.30。' },
+      { key: 'stop_loss', label: '止损条件', text: '初始硬止损 2.30R。' },
+    ],
     research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '全池' },
     status: 'RUNNING',
     started: 1000,
@@ -68,6 +84,12 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     await wrapper.get('[data-testid="sim-card-fa_core_elite_1x"] button').trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain('FA 核心精选 1x');
+    expect(wrapper.text()).toContain('C4_FACore_Top3_Elite_Tiered_1x');
+    await tab('策略规则');
+    expect(wrapper.get('[data-testid="strategy-rules-panel"]').text()).toContain('进场条件');
+    expect(wrapper.get('[data-testid="strategy-rules-panel"]').text()).toContain('初始硬止损 2.30R');
+    await tab('提醒设置');
+    expect(wrapper.text()).toContain('消息通知');
     await tab('历史回测');
     expect(wrapper.text()).toContain('+48.35%');
     await tab('当前持仓');

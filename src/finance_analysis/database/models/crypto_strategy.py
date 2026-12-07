@@ -1,4 +1,4 @@
-from sqlalchemy import BigInteger, JSON, Column, DateTime, Index, Integer, Numeric, String, text
+from sqlalchemy import BigInteger, Boolean, JSON, Column, DateTime, Index, Integer, Numeric, String, text
 
 from finance_analysis.database.base import Base
 
@@ -33,4 +33,19 @@ class ContractExecution(Base):
     payload = Column(JSON, nullable=False)
     reason = Column(String(128))
     created_at = Column(DateTime(timezone=True), nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class ContractRiskState(Base):
+    """Per-environment high-water mark & 15% drawdown circuit-breaker liquidation state."""
+    __tablename__ = "contract_risk_state"
+
+    environment = Column(String(8), primary_key=True)
+    peak_equity = Column(Numeric(), nullable=True)
+    peak_observed_at = Column(DateTime(timezone=True), nullable=True)
+    triggered_at = Column(DateTime(timezone=True), nullable=True)
+    trigger_equity = Column(Numeric(), nullable=True)
+    trigger_drawdown = Column(Numeric(), nullable=True)
+    liquidating = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    notified_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False)

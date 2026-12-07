@@ -10,6 +10,18 @@ for (const view of ['simulation', 'strategy']) {
       equity: 1100 - i * 45, realized: 40 - i * 45, unrealized: 60, trades: [], open_positions: [],
       parameters: { scope_symbol: '原生合约 Top-3', eval_minutes: 240 }, periods: [],
       description: '在共同可交易的合约中按策略窗口选仓。', backtest: 62, paper: null, live: null,
+      metadata: {
+        strategy_key: 'preset' + i, name, research_id: 'M02_RealizedCorr_Only',
+        research_round: '2026-11-30-futures-review-opt', category: '相关性风险预算波段',
+        direction: '多空双向（单向净仓）', cadence: '每 12 小时评估', universe: '全 19 合约分层',
+        exposure: '总敞口上限 1.00×', summary: '在共同可交易的合约中按策略窗口选仓。',
+      },
+      rules: [
+        { key: 'entry', label: '进场条件', text: '闭合窗口评分达标且未追高。' },
+        { key: 'exit', label: '退出条件', text: '评分转弱或触发止损退出。' },
+        { key: 'stop_loss', label: '止损条件', text: '24h-ATR 初始硬止损。' },
+        { key: 'take_profit', label: '止盈与锁盈条件', text: '两档 ATR 棘轮锁盈追踪。' },
+      ],
     }));
     let runtimeRequests = 0;
     let enabled = false;
@@ -55,7 +67,7 @@ for (const view of ['simulation', 'strategy']) {
       const dialog = page.getByRole('dialog');
       await expect(dialog.getByRole('tab', { name: '回测表现' })).toHaveAttribute('data-state', 'active');
       await dialog.getByRole('tab', { name: '策略规则' }).click();
-      await expect(dialog.getByText('在共同可交易的合约中按策略窗口选仓。')).toBeVisible();
+      await expect(dialog.getByTestId('strategy-rules-panel').getByText('闭合窗口评分达标且未追高。')).toBeVisible();
       await page.keyboard.press('Escape');
     } else {
       await rows.first().getByRole('button', { name: '查看持仓、成交与规则' }).click();
@@ -65,7 +77,9 @@ for (const view of ['simulation', 'strategy']) {
       await expect(dialog.getByRole('table', { name: '当前合约持仓' })).toBeVisible();
       await dialog.getByRole('tab', { name: '最近交易' }).click();
       await expect(dialog.getByText('暂无模拟成交')).toBeVisible();
-      await dialog.getByRole('tab', { name: '规则与设置' }).click();
+      await dialog.getByRole('tab', { name: '策略规则' }).click();
+      await expect(dialog.getByTestId('strategy-rules-panel').getByText('闭合窗口评分达标且未追高。')).toBeVisible();
+      await dialog.getByRole('tab', { name: '提醒设置' }).click();
       const toggle = dialog.getByRole('switch', { name: '开平仓通知' });
       await expect(toggle).not.toBeChecked();
       await toggle.click();

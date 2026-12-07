@@ -56,7 +56,9 @@ def test_rebalance_respects_hard_slot_cap_and_confirmed_peak(monkeypatch, qty, s
         model.__table__.create(engine)
     now = 100 * fa.DAY + 30_000
     symbol = "ETHUSDT"
-    settings = sim.config(fa.ELITE_1X)
+    base_cfg = sim.config(fa.ELITE_1X)
+    settings = {**base_cfg, "open_close_only": False, "max_slot_weight": 0.45}
+    monkeypatch.setattr(sim, "config", lambda key: settings if key == fa.ELITE_1X else base_cfg)
     opened = now - fa.HOUR
     profile = fa.exit_profile(0.02, settings, 100, entry_time=opened, signed_quantity=1)
     old_peak = 108 if stage == 2 else 100

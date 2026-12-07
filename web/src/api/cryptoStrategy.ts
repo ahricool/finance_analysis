@@ -9,6 +9,24 @@ export interface StrategyResearch {
   cagr_pct: number; max_dd_pct: number; sharpe: number; calmar: number;
   eval_minutes: number; scope: string;
 }
+export interface StrategyMetadata {
+  strategy_key: string;
+  name: string;
+  research_id: string;
+  research_round: string;
+  research_url?: string | null;
+  category: string;
+  direction: string;
+  cadence: string;
+  universe: string;
+  exposure: string;
+  summary: string;
+}
+export interface StrategyRule {
+  key?: string;
+  label: string;
+  text: string;
+}
 export interface Strategy {
   parameters?: {
     scope_symbol?: string; stop_pct?: string; max_loss?: string;
@@ -16,13 +34,15 @@ export interface Strategy {
     sl_r?: string; t1_trig_r?: string; t1_lock_r?: string; t2_trig_r?: string; trail_r?: string;
   };
   research?: StrategyResearch | null;
+  metadata?: StrategyMetadata | null;
+  rules?: StrategyRule[];
   key: string; name: string; description: string; backtest: number | null;
   paper: number | null; live: number | null; periods: Period[];
 }
 export interface Catalog { items: Strategy[]; selected: Record<Environment, string | null>; interval_seconds: number }
 const path = '/api/v1/crypto/strategy';
 export async function loadCatalog(): Promise<Catalog> { return (await apiClient.get(path)).data; }
-export type HistoricalStrategy = Pick<Strategy, 'key' | 'name' | 'description' | 'research' | 'backtest'>;
+export type HistoricalStrategy = Pick<Strategy, 'key' | 'name' | 'description' | 'research' | 'backtest' | 'parameters' | 'metadata' | 'rules'>;
 export async function loadBacktests(signal: AbortSignal): Promise<{items: HistoricalStrategy[]}> {
   return (await apiClient.get(path + '/backtests', { signal })).data;
 }
@@ -42,6 +62,9 @@ export interface SimulationTrade {
 export interface SimulationAccount {
   description?: string;
   strategy: string; name: string; symbol: string; portfolio?: boolean;
+  parameters?: Strategy['parameters'];
+  metadata?: StrategyMetadata | null;
+  rules?: StrategyRule[];
   research?: StrategyResearch | null;
   status: string; started: number | null;
   evaluated: number | null; quote_time: number | null; price: number | null;

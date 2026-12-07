@@ -257,6 +257,7 @@ uv run ./scripts/ci_gate.sh
 7. 外部服务失败是否有明确 partial/failed/fallback，而非伪造成功数据。
 8. schema 变更是否包含 ORM、Alembic 和迁移测试。
 9. 聚焦测试与离线门禁是否通过。
+10. 新增或修改股票/合约策略时，是否同步维护代码同源的 `metadata`（含 `strategy_key`、研究原型/轮次、节奏、标的池、敞口与简介）及结构化 `rules`（进场/退出/止损/止盈/仓位风控/执行口径/调研适配）。
 
 ## U 本位合约
 
@@ -330,15 +331,15 @@ LLM允许web_search，但只能建议已有position；BUY为加仓，数量不�
 ## Binance Demo Paper Trade
 
 `integrations/crypto/binance_demo.py` 固定 Demo 域名及签名，不复用公开行情 client，不重试写操作。
-`paper_trade/` 在独立 Trader leader 下同步账户、普通和 Algo 订单、成交、流水，独立 DB 表保留意图和快照。
-0099 持久化管理员 Demo 新增仓位开关，缺记录默认关闭，保持减仓与保护管理。
-单向持仓；策略使用已有 Redis 闭合分钟线，执行用 Demo 规则与报价，按实际成交核对所有权。
+`paper_trade/` 在独立 Trader leader 下同步账户、普通和 Algo 订单、成交、流水并写入 `paper_exchange_record` / `paper_account_snapshot`。
+迁移 `0113_contract_risk_state` 已删除旧单合约 `paper_strategy` / `paper_intent` 表与历史持仓保护逻辑（若旧表存在记录，迁移自动关闭 `paper_trade_control` 并置 `contract_risk_state('paper', liquidating=True)` 交由 Trader 强制清仓）。
+单向持仓；策略计算使用 Redis 闭合分钟线，Paper 与 Live 共用 `crypto_strategy/execution.py` 与 `crypto_strategy/risk.py`（空仓开启校验 + 15% 回撤熔断全仓清仓关闭开关通知）。
 `paper_trade/strategies/fa_core_multiscale.py` 提供三个 FA 预设共用的多尺度信号和两档 ATR 棘轮。
-`/api/v1/crypto/paper-trade` 全部管理员权限，GET 只读，写入操作由 Trader 消费持久化意图。
+`/api/v1/crypto/paper-trade` 全部管理员权限，GET 只读；仅提供自动交易总开关与杠杆调整，不提供手动开平仓或撤单接口。
 详见 `docs/binance-paper-trade.md`。
 
 ## Binance Live Trade
 
-Live 使用独立签名 client。Trader leader 通过 `crypto_strategy/execution.py` 对 Paper/Live 使用同一组合执行规则，
-以已确认的成交核对持仓，按环境控制自动委托。管理员在各自账户页确认策略池的统一杠杆，Trader 分合约执行和核对。
+Live 使用独立签名 client。Trader leader 通过 `crypto_strategy/execution.py` 与 `crypto_strategy/risk.py` 对 Paper/Live 使用同一组合执行与强风控规则，
+以已确认的成交核对持仓，按环境控制自动委托。管理员在各自账户页仅可开关自动交易与确认策略池的统一杠杆，不提供手动开平仓或撤单操作。
 见 `docs/binance-live-trade.md`。

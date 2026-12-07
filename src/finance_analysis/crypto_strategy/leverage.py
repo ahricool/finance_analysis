@@ -7,7 +7,7 @@ from sqlalchemy import select
 from finance_analysis.core.time import utc_now
 from finance_analysis.crypto_strategy import commands
 from finance_analysis.database.models.contracts import FuturesContract
-from finance_analysis.database.models.crypto_strategy import ContractExecution as Command
+from finance_analysis.database.models.crypto_strategy import ContractExecution as Command, ContractRiskState
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot
 from finance_analysis.database.models.paper_trade import PaperAccountSnapshot
 
@@ -56,6 +56,9 @@ def queue_batch(env, value, symbols, request_id, actor):
         raise ValueError("杠杆倍数必须是 1 至 10 的整数")
     with commands.scope(env) as session:
         commands.control(session, env)
+        risk_row = session.get(ContractRiskState, env, with_for_update=True)
+        if risk_row and risk_row.liquidating:
+            raise ValueError("账户正在执行风控清仓，请等待全部平仓核对完成后再调整杠杆")
         key = uuid5(NAMESPACE_URL, f"{env}:leverage-batch:{request_id}").hex
         payload = {"actor_id": actor, "request_id": str(request_id), "leverage": value, "symbols": sorted(symbols)}
         previous = session.get(Command, key)

@@ -253,6 +253,9 @@ Cookie 会话，`apiClient` 设了 `withCredentials: true`。
 
 新增 shadcn 组件：按 `components.json` 生成到 `src/components/ui/`，不要改 aliases，不要另开一套 primitive。
 
+- 新增或修改交易页面时遵守最小人工干预原则：Paper/Live 页面仅保留自动交易总开关与统一杠杆调整，不提供任何手动开仓、平仓或撤单按钮；允许迭代破坏性删除已退役页面区块与字段，不保留历史兼容包袱。
+- 新增或修改策略详情页面/弹窗时，顶部必须复用 `StrategyMetadataSummary` 展示后端返回的完整策略 metadata（含 `strategy_key`、`research_id`、`research_round` 等），并保留独立的「策略规则」页签（复用 `StrategyRulesPanel`）与「提醒设置」分离。
+
 ## 测试
 
 | 类型 | 位置 | 怎么跑 |
@@ -434,7 +437,9 @@ V2历史仍标“宏观环境”并说明统一风险偏好语义，不用V2.1�
 自动交易 Switch 由 PUT 后重新 GET 核对真实状态。两个账户页共用组合执行、合约杠杆及确认组件。
 五套策略独立选择，当前账户用横向滑块对策略池统一调整 1–10 倍杠杆，按合约核对结果。
 见 `../docs/binance-live-trade.md`。
-合约策略模拟与 Strategy 目录均一行一套策略。模拟详情分概览／当前持仓／最近交易／历史回测／规则与设置页签；
-Strategy 目录详情仅显示回测表现和策略规则，不加载运行账户。模拟年化以实际运行时长按 365 天复利折算。
+合约策略模拟与 Strategy 目录均一行一套策略，列表行同时标注策略名称与代码标识（`key`）。
+所有策略详情弹窗（股票策略、合约策略目录、合约策略模拟及后续新增策略）顶部统一复用 `components/strategies/StrategyMetadataSummary.vue` 展示代码标识、研究原型/调研轮次、策略类别、方向、节奏、标的池、敞口与简介；
+并统一提供独立「策略规则」页签复用 `components/strategies/StrategyRulesPanel.vue` 完整展示进场、退出、止损、止盈、仓位风控、执行口径与调研来源（模拟详情另设独立「提醒设置」页签，不与规则混排）。
+模拟详情分概览／当前持仓／最近交易／历史回测／策略规则／提醒设置页签；Strategy 目录详情仅显示回测表现和策略规则，不加载运行账户。模拟年化以实际运行时长按 365 天复利折算。
 
 标的表格的表头和数据行均固定标的列。有关注列时同时固定关注与标的两列，使用 InstrumentTable 的 freeze-favorite 和 instrument-column，横向滚动时两列保持可见。
