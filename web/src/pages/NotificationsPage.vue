@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue';
-import { notificationsApi, type NotificationDetail, type NotificationPreview, type NotificationQuery } from '@/api/notifications';
+import { notificationsApi, type NotificationPreview, type NotificationQuery } from '@/api/notifications';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import PageHeader from '@/components/layout/PageHeader.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
@@ -10,14 +10,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Dialog, DialogDescription, DialogHeader, DialogScrollContent, DialogTitle } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
-import { displayTimezoneLabel, formatDateTimeInDisplayTimezone, getDisplayTimezone, localDateTimeToUtcIso } from '@/utils/format';
-import { renderMarkdownToHtml } from '@/utils/renderMarkdown';
+import NotificationEntry from '@/components/NotificationEntry.vue';
+import { openNotificationStream } from '@/api/notificationStream';
+import { displayTimezoneLabel, getDisplayTimezone, localDateTimeToUtcIso } from '@/utils/format';
 
 const keyword = ref('');
-const routeType = ref('all');
+const selectedTypes = ref<string[]>([]);
+const connection = ref('');
+let disconnect: (() => void) | undefined;
 const severity = ref('all');
 const startTime = ref('');
 const endTime = ref('');
@@ -27,24 +27,26 @@ const page = ref(1);
 const pageSize = 20;
 const loading = ref(false);
 const error = ref<ParsedApiError | null>(null);
-const detail = ref<NotificationDetail | null>(null);
-const detailError = ref<ParsedApiError | null>(null);
-const detailLoading = ref(false);
-const open = ref(false);
-const types: Record<string, string> = { report: '报告', alert: '提醒', system_error: '系统错误' };
+const types: Record<string, string> = {
+  research: '研究报告', market: '市场提醒', opportunity: '短线机会', trade: '策略成交',
+  calendar: '财经日历', risk: '风险控制', system: '系统异常',
+};
 const levels: Record<string, string> = { debug: '调试', info: '信息', warning: '警告', error: '错误', critical: '严重' };
 const totalPages = computed(() => Math.ceil(total.value / pageSize));
 const invalidRange = computed(() => !!startTime.value && !!endTime.value && startTime.value > endTime.value);
 let listRequest = 0;
-let detailRequest = 0;
 let applied: NotificationQuery = {};
 
 async function load(targetPage = 1) {
+  disconnect?.();
   const request = ++listRequest;
+  const query = { ...applied, page: targetPage, page_size: pageSize };
+  items.value = [];
+  page.value = targetPage;
   loading.value = true;
   error.value = null;
   try {
-    const result = await notificationsApi.list({ ...applied, page: targetPage, page_size: pageSize });
+    const result = await notificationsApi.list(query);
     if (request !== listRequest) return;
     items.value = result.items;
     total.value = result.total;
@@ -52,14 +54,22 @@ async function load(targetPage = 1) {
   } catch (cause) {
     if (request === listRequest) error.value = getParsedApiError(cause);
   } finally {
-    if (request === listRequest) loading.value = false;
+    if (request === listRequest) {
+      loading.value = false;
+      disconnect = openNotificationStream(query, result => {
+        if (request !== listRequest) return;
+        error.value = null;
+        items.value = result.items;
+        total.value = result.total;
+      }, value => { connection.value = value; });
+    }
   }
 }
 function search() {
   if (invalidRange.value) return;
   applied = {
     keyword: keyword.value.trim() || undefined,
-    route_type: routeType.value === 'all' ? undefined : routeType.value,
+    message_type: selectedTypes.value.length ? [...selectedTypes.value] : undefined,
     severity: severity.value === 'all' ? undefined : severity.value,
     start_time: startTime.value ? localDateTimeToUtcIso(startTime.value) : undefined,
     end_time: endTime.value ? localDateTimeToUtcIso(endTime.value) : undefined,
@@ -67,24 +77,9 @@ function search() {
   void load();
 }
 function reset() {
-  keyword.value = ''; routeType.value = 'all'; severity.value = 'all';
+  keyword.value = ''; selectedTypes.value = []; severity.value = 'all';
   startTime.value = ''; endTime.value = '';
   search();
-}
-async function showDetail(id: number) {
-  const request = ++detailRequest;
-  detail.value = null;
-  detailError.value = null;
-  open.value = true;
-  detailLoading.value = true;
-  try {
-    const result = await notificationsApi.detail(id);
-    if (request === detailRequest) detail.value = result;
-  } catch (cause) {
-    if (request === detailRequest) detailError.value = getParsedApiError(cause);
-  } finally {
-    if (request === detailRequest) detailLoading.value = false;
-  }
 }
 watch(getDisplayTimezone, (zone, previousZone) => {
   // Preserve the applied UTC query and any unsubmitted edits across a menu change.
@@ -97,8 +92,7 @@ watch(getDisplayTimezone, (zone, previousZone) => {
   }
 });
 onMounted(() => void load());
-onBeforeUnmount(() => { listRequest++; detailRequest++; });
-// Notification history uses backend pagination without a global sorting contract.
+onBeforeUnmount(() => { listRequest++; disconnect?.(); });
 </script>
 
 <template>
@@ -112,7 +106,7 @@ onBeforeUnmount(() => { listRequest++; detailRequest++; });
       class="space-y-3 rounded-xl border bg-card p-4"
       @submit.prevent="search"
     >
-      <div class="grid grid-cols-[minmax(200px,1fr)_140px_140px_minmax(210px,1fr)_minmax(210px,1fr)] items-end gap-3">
+      <div class="grid sm:grid-cols-2 lg:grid-cols-4 items-end gap-3">
         <div class="space-y-2">
           <Label for="notification-keyword">关键词</Label>
           <Input
@@ -120,26 +114,6 @@ onBeforeUnmount(() => { listRequest++; detailRequest++; });
             v-model="keyword"
             placeholder="搜索标题或内容"
           />
-        </div>
-        <div class="space-y-2">
-          <Label for="notification-type">消息类型</Label>
-          <Select v-model="routeType">
-            <SelectTrigger id="notification-type">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">
-                全部类型
-              </SelectItem>
-              <SelectItem
-                v-for="(label, value) in types"
-                :key="value"
-                :value="value"
-              >
-                {{ label }}
-              </SelectItem>
-            </SelectContent>
-          </Select>
         </div>
         <div class="space-y-2">
           <Label for="notification-severity">严重级别</Label>
@@ -170,6 +144,24 @@ onBeforeUnmount(() => { listRequest++; detailRequest++; });
           :label="`结束时间（${displayTimezoneLabel()}）`"
         />
       </div>
+      <fieldset class="flex flex-wrap gap-2">
+        <legend class="mb-2 text-sm font-medium">
+          消息类型
+        </legend>
+        <label
+          v-for="(label, value) in types"
+          :key="value"
+          class="flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1 text-sm has-checked:border-primary has-checked:bg-muted"
+        >
+          <input
+            v-model="selectedTypes"
+            type="checkbox"
+            :value="value"
+            class="accent-primary"
+          >
+          {{ label }}
+        </label>
+      </fieldset>
       <p
         v-if="invalidRange"
         class="text-sm text-destructive"
@@ -199,72 +191,36 @@ onBeforeUnmount(() => { listRequest++; detailRequest++; });
       action-label="重试"
       @action="load(page)"
     />
-    <div
-      class="overflow-hidden rounded-xl border bg-card"
+    <section
+      aria-label="消息时间线"
       :aria-busy="loading"
+      class="rounded-xl border bg-card px-5 py-4"
     >
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead class="w-48">
-              时间
-            </TableHead><TableHead class="w-28">
-              类型
-            </TableHead>
-            <TableHead class="w-24">
-              级别
-            </TableHead><TableHead>标题 / 摘要</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-if="loading">
-            <TableCell
-              :colspan="4"
-              class="py-12 text-center text-muted-foreground"
-            >
-              加载消息中…
-            </TableCell>
-          </TableRow>
-          <TableRow v-else-if="!items.length">
-            <TableCell
-              :colspan="4"
-              class="py-12 text-center text-muted-foreground"
-            >
-              暂无符合条件的消息
-            </TableCell>
-          </TableRow>
-          <template v-else>
-            <TableRow
-              v-for="item in items"
-              :key="item.id"
-              class="cursor-pointer"
-              @click="showDetail(item.id)"
-            >
-              <TableCell class="text-xs text-muted-foreground">
-                {{ formatDateTimeInDisplayTimezone(item.createdAt) }}
-              </TableCell>
-              <TableCell>{{ types[item.routeType] || item.routeType }}</TableCell>
-              <TableCell>
-                <Badge :variant="['error', 'critical'].includes(item.severity) ? 'destructive' : 'secondary'">
-                  {{ levels[item.severity] || item.severity }}
-                </Badge>
-              </TableCell>
-              <TableCell class="max-w-xl">
-                <button
-                  class="text-left font-medium hover:underline focus-visible:underline"
-                  @click.stop="showDetail(item.id)"
-                >
-                  {{ item.title }}
-                </button>
-                <p class="mt-1 line-clamp-2 break-words text-sm text-muted-foreground">
-                  {{ item.contentPreview }}
-                </p>
-              </TableCell>
-            </TableRow>
-          </template>
-        </TableBody>
-      </Table>
-    </div>
+      <header class="mb-4 flex items-center justify-between border-b pb-3">
+        <h2 class="font-semibold">
+          消息动态
+        </h2>
+        <span class="text-xs text-muted-foreground">{{ connection }}</span>
+      </header>
+      <p
+        v-if="!items.length"
+        class="py-10 text-center text-muted-foreground"
+      >
+        {{ loading ? '加载消息中…' : '暂无符合条件的消息' }}
+      </p>
+      <ol
+        v-else
+        class="ml-1 border-l"
+      >
+        <NotificationEntry
+          v-for="item in items"
+          :key="item.id"
+          :item="item"
+          :category="types[item.messageType] || item.messageType"
+          :level="levels[item.severity] || item.severity"
+        />
+      </ol>
+    </section>
     <div class="flex items-center justify-between">
       <p class="text-sm text-muted-foreground">
         共 {{ total }} 条消息
@@ -275,30 +231,5 @@ onBeforeUnmount(() => { listRequest++; detailRequest++; });
         @page-change="load"
       />
     </div>
-    <Dialog v-model:open="open">
-      <DialogScrollContent class="sm:max-w-4xl">
-        <DialogHeader>
-          <DialogTitle>{{ detail?.title || '消息详情' }}</DialogTitle>
-          <DialogDescription>{{ detail ? `${formatDateTimeInDisplayTimezone(detail.createdAt)} · ${types[detail.routeType] || detail.routeType} · ${levels[detail.severity] || detail.severity}` : '查看完整消息内容' }}</DialogDescription>
-        </DialogHeader>
-        <p
-          v-if="detailLoading"
-          class="py-8 text-center text-muted-foreground"
-        >
-          加载消息中…
-        </p>
-        <AppApiErrorAlert
-          v-else-if="detailError"
-          :error="detailError"
-        />
-        <!-- eslint-disable vue/no-v-html -- renderMarkdownToHtml sanitizes with DOMPurify. -->
-        <div
-          v-else-if="detail"
-          class="prose prose-sm min-w-0 max-w-none break-words dark:prose-invert"
-          v-html="renderMarkdownToHtml(detail.content)"
-        />
-        <!-- eslint-enable vue/no-v-html -->
-      </DialogScrollContent>
-    </Dialog>
   </div>
 </template>

@@ -74,7 +74,7 @@ def test_one_business_message_one_row_before_delivery(repo, service, mode):
     if mode == "success":
         service.send_to_telegram.side_effect = delivered
     result = service.send(
-        "# Report\n\nFull content", push_content="Short push", uid=1, route_type="report", push=mode != "push_disabled"
+        "# Report\n\nFull content", message_type="research", push_content="Short push", uid=1, route_type="report", push=mode != "push_disabled"
     )
     assert result.notification_id is not None
     assert result.push_attempted is (mode in {"success", "failure"})
@@ -87,6 +87,7 @@ def test_one_business_message_one_row_before_delivery(repo, service, mode):
         "uid",
         "title",
         "content",
+        "message_type",
         "route_type",
         "severity",
         "created_at",
@@ -97,7 +98,7 @@ def test_one_business_message_one_row_before_delivery(repo, service, mode):
 
 def test_persistence_failure_does_not_stop_delivery(repo, service, monkeypatch):
     monkeypatch.setattr(repo, "create", Mock(side_effect=RuntimeError("database unavailable")))
-    result = service.send("still deliver", uid=1)
+    result = service.send("still deliver", message_type="research", uid=1)
     assert result.notification_id is None
     assert result.push_attempted and result.push_sent
     service.send_to_telegram.assert_called_once()
@@ -105,17 +106,17 @@ def test_persistence_failure_does_not_stop_delivery(repo, service, monkeypatch):
 
 def test_dedup_suppresses_push_only(repo, service):
     service._config.notification_dedup_ttl_seconds = 60
-    assert service.send("same", uid=1).push_sent
-    result = service.send("different persisted body", push_content="same", uid=1)
+    assert service.send("same", message_type="research", uid=1).push_sent
+    result = service.send("different persisted body", message_type="research", push_content="same", uid=1)
     assert result.notification_id is not None and not result.push_attempted and not result.push_sent
     assert repo.list_messages(uid=1)["total"] == 2
     service.send_to_telegram.assert_called_once()
 
 
 def test_api_scope_filter_pagination_and_detail(repo):
-    own = repo.create(uid=1, title="own", content="needle " + "x" * 1000, route_type="report", severity="info")
-    other = repo.create(uid=2, title="other", content="private", route_type="report", severity="info")
-    public = repo.create(uid=None, title="global", content="needle", route_type="alert", severity="warning")
+    own = repo.create(message_type="research", uid=1, title="own", content="needle " + "x" * 1000, route_type="report", severity="info")
+    other = repo.create(message_type="research", uid=2, title="other", content="private", route_type="report", severity="info")
+    public = repo.create(message_type="market", uid=None, title="global", content="needle", route_type="alert", severity="warning")
     app = FastAPI()
     app.include_router(notifications.router, prefix="/api/v1/notifications")
     app.dependency_overrides[get_effective_uid] = lambda: 1
@@ -124,6 +125,10 @@ def test_api_scope_filter_pagination_and_detail(repo):
         result = client.get("/api/v1/notifications?uid=2").json()
         assert [x["id"] for x in result["items"]] == [public, own]
         assert result["total"] == 2
+        assert [row["has_more"] for row in result["items"]] == [False, True]
+        assert client.get("/api/v1/notifications?message_type=research").json()["total"] == 1
+        assert client.get("/api/v1/notifications?message_type=market&message_type=research").json()["total"] == 2
+        assert client.get("/api/v1/notifications?message_type=unknown").status_code == 422
         assert len(result["items"][1]["content_preview"]) == 240
         assert client.get(f"/api/v1/notifications/{other}").status_code == 404
         assert client.get(f"/api/v1/notifications/{public}").status_code == 200
@@ -147,7 +152,7 @@ def test_api_scope_filter_pagination_and_detail(repo):
 
 @pytest.mark.parametrize("content", ["中文🙂" * 3000, "x" * 14000, ('line\n' * 3000)])
 def test_chunks_preserve_report(service, repo, content):
-    result = service.send(content, uid=1)
+    result = service.send(content, message_type="research", uid=1)
     telegram = [call.args[0] for call in service.send_to_telegram.call_args_list]
     assert len(telegram) > 1
     assert all(len(part.encode("utf-8")) <= 4096 for part in telegram)
@@ -158,14 +163,14 @@ def test_chunks_preserve_report(service, repo, content):
 
 def test_chunk_failure_stops_delivery(service):
     service.send_to_telegram.side_effect = [True, False]
-    result = service.send("汉" * 5000, uid=1)
+    result = service.send("汉" * 5000, message_type="research", uid=1)
     assert result.channel_results == {"telegram": False}
     assert service.send_to_telegram.call_count == 2
 
 
 def test_push_existing_uses_push_body_without_extra_row(repo, service):
     title = "美股盘中确认 · 09:45"
-    notification_id = repo.create(uid=None, title=title, content="完整消息", route_type="alert", severity="warning")
+    notification_id = repo.create(message_type="research", uid=None, title=title, content="完整消息", route_type="alert", severity="warning")
     result = service.push_existing(
         "完整消息", notification_id=notification_id, title=title, route_type="alert", push_content="推送摘要"
     )
@@ -191,7 +196,7 @@ def test_telegram_topic_survives_chunking_markdown_fallback_and_photo(service, m
 
     monkeypatch.setattr("requests.post", post)
     selected = TelegramTopic(topic)
-    assert service.send("汉" * 2000, topic=selected).push_sent
+    assert service.send("汉" * 2000, message_type="research", topic=selected).push_sent
     assert sent == ["sendMessage"] * 4
     service._markdown_to_image_channels = {"telegram"}
     monkeypatch.setattr("finance_analysis.reporting.md2img.markdown_to_image", lambda *a, **kw: b"image")
@@ -205,7 +210,7 @@ def test_historical_stock_labels_are_read_only_and_preserve_links(repo, monkeypa
     monkeypatch.setattr(InstrumentRepository, "names_in_session", lambda session, codes: {"AAPL.US": "苹果"})
     title = "AAPL.US 短线机会"
     body = title + "\n- AAPL.US（结构确认）\n- MSFT.US 多 · 入场 100\n[来源](https://example.test/AAPL.US)"
-    ident = repo.create(uid=1, title=title, content=body, route_type="alert", severity="info")
+    ident = repo.create(message_type="research", uid=1, title=title, content=body, route_type="alert", severity="info")
     detail = repo.get_message(ident, uid=1)
     assert detail.title == "AAPL.US - 苹果 短线机会"
     assert "- AAPL.US - 苹果（结构确认）" in detail.content
@@ -225,7 +230,7 @@ def test_delivery_labels_title_full_text_and_short_push(service, repo, monkeypat
 
     monkeypatch.setattr("finance_analysis.database.repositories.stock.InstrumentRepository",
                         lambda: Mock(names_by_codes=lookup))
-    result = service.send("持仓 BRK.B.US", title="BRK.B.US 变动", push_content="摘要 BRK.B.US")
+    result = service.send("持仓 BRK.B.US", message_type="research", title="BRK.B.US 变动", push_content="摘要 BRK.B.US")
     row = repo.get_message(result.notification_id, uid=1)
     assert calls == [{"BRK.B.US"}]
     assert row.title == "BRK.B.US - 伯克希尔 B 变动"
@@ -243,3 +248,37 @@ def test_message_stock_labels_distinguish_names_reasons_and_evidence():
     assert label_message(rendered, names) == rendered
     calendar = "【财经日历】时间调整 1 个事件\n- BRK.B 财报：2026-11-10"
     assert "BRK.B.US - 伯克希尔 B 财报" in label_message(normalize_calendar_message(calendar), names)
+
+
+def test_streams_deliver_same_scoped_snapshot(repo, monkeypatch):
+    import asyncio
+    import json
+    from starlette.websockets import WebSocketDisconnect
+
+    repo.create(message_type="calendar", uid=1, title="mine", content="event", route_type="alert", severity="info")
+    repo.create(message_type="calendar", uid=2, title="private", content="event", route_type="alert", severity="info")
+    repo.create(message_type="trade", uid=None, title="fill", content="fill", route_type="alert", severity="info")
+    monkeypatch.setattr(notifications, "NotificationRepository", lambda: repo)
+    monkeypatch.setattr(notifications, "parse_session_uid", lambda token: 1 if token == "valid" else None)
+    monkeypatch.setattr(notifications, "UserRepository", lambda: Mock(get_by_uid=lambda uid: True))
+    app = FastAPI()
+    app.include_router(notifications.router, prefix="/notifications")
+    app.dependency_overrides[get_effective_uid] = lambda: 1
+
+    async def expire(seconds):
+        assert seconds == 15
+        monkeypatch.setattr(notifications, "parse_session_uid", lambda token: None)
+
+    # Stop after one interval without replacing the event loop's own sleep.
+    monkeypatch.setattr(notifications, "asyncio", Mock(to_thread=asyncio.to_thread, sleep=expire))
+    with TestClient(app) as client:
+        with client.websocket_connect("/notifications/ws") as ws, pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 4401
+        client.cookies.set(notifications.COOKIE_NAME, "valid")
+        with client.websocket_connect("/notifications/ws?message_type=calendar") as ws:
+            frame = ws.receive_json()
+            assert [row["title"] for row in frame["items"]] == ["mine"]
+        monkeypatch.setattr(notifications, "parse_session_uid", lambda token: 1 if token == "valid" else None)
+        sse = client.get("/notifications/events?message_type=calendar")
+        assert json.loads(sse.text.removeprefix("data: ")) == frame

@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 
 def record(session, title, lines):
     content = "\n".join([title, *lines])
-    row = Notification(uid=None, title=title, content=content, route_type="alert", severity="info")
+    row = Notification(uid=None, title=title, content=content, message_type="trade",
+                       route_type="alert", severity="info")
     session.add(row)
     session.flush()
     return row.id, content, title

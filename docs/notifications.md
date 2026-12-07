@@ -19,6 +19,7 @@
 | uid | INTEGER NULL，外键 users.id | 非空为用户消息；空为全局消息 |
 | title | VARCHAR(300) | 标题，默认从内容首个非空行提取 |
 | content | TEXT | 完整 Markdown |
+| message_type | VARCHAR(11) | 站内业务类型，必填，数据库校验枚举 |
 | route_type | VARCHAR(32) | report / alert / system_error |
 | severity | VARCHAR(16) | 复用现有严重级别及默认推断 |
 | created_at | TIMESTAMPTZ | aware UTC 创建时间 |
@@ -29,11 +30,15 @@ API 从认证会话取得 uid；列表和详情均只允许 `uid = 当前用户 
 
 ## API 与页面
 
-- `GET /api/v1/notifications`：page（默认 1）、page_size（默认 20，最大 100）、keyword（标题及正文）、route_type、severity、start_time、end_time。时间接受 ISO 8601；默认按 created_at DESC、id DESC 排序。返回 items / total / page / page_size，列表只返回最多 240 字符的 content_preview。
+- `GET /api/v1/notifications`：page（默认 1）、page_size（默认 20，最大 100）、keyword（标题及正文）、route_type、message_type（可重复，多值取并集）、severity、start_time、end_time。时间接受 ISO 8601；默认按 created_at DESC、id DESC 排序。返回 items / total / page / page_size，列表只返回最多 240 字符的 content_preview。
 - `GET /api/v1/notifications/{id}`：完整 Markdown 正文，无投递状态。
 - 头像菜单“消息中心”进入 `/notifications`，不加入顶部导航。筛选时间输入按右上角菜单所选时区转换为 UTC，消息时间沿用应用展示时区；详情复用现有安全 Markdown renderer。
 
-不包含已读、红点、删除、收藏、实时订阅或统计功能。
+不包含已读、红点、删除、收藏、统计功能。
+
+时间线按最新消息优先排列，超过 240 字的消息可原位展开。WS `/api/v1/notifications/ws` 和回落 SSE `/api/v1/notifications/events` 使用与列表相同的权限、分页和筛选条件，连接时立即推送，随后每 15 秒推送当前页快照。
+
+迁移 `0114_notification_types` 为旧消息回填研究报告、财经日历、短线机会、策略成交、风险控制、市场提醒或系统异常。旧提醒缺少可识别的业务标识时归入市场提醒。所有新消息必须显式指定站内业务类型，Telegram 继续使用原有 route_type、topic 和降噪配置。
 
 ## 业务边界
 

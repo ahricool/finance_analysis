@@ -122,6 +122,7 @@ class HoldingsReviewRepository:
                 uid=uid,
                 title=f"持仓复盘 · {market} · {day}",
                 content=markdown,
+                message_type="research",
                 route_type="report",
                 severity="warning" if any(r["severity"] == "HIGH" for r in decision["risks"]) else "info",
             )

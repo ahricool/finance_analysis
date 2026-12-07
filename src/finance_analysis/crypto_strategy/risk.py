@@ -290,6 +290,7 @@ def _persist_circuit_breaker_notifications(
             uid=uid,
             title=title,
             content=content,
+            message_type="risk",
             route_type="alert",
             severity="error",
         )

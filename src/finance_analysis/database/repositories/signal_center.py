@@ -261,6 +261,7 @@ class SignalCenterRepository(ConfluenceRepository):
                 uid=None,
                 title=f"信号中心 · {market} · {day}",
                 content=notification_content,
+                message_type="research",
                 route_type="report",
                 severity="info",
             )
