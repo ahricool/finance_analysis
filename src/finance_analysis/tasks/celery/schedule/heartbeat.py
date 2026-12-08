@@ -21,9 +21,9 @@ def _redis_client():
     try:
         import redis
 
-        from finance_analysis.database.config import get_database_config
+        from finance_analysis.config import get_redis_url
 
-        return redis.Redis.from_url(get_database_config().redis_url)
+        return redis.Redis.from_url(get_redis_url())
     except Exception as exc:  # pragma: no cover - defensive connection guard
         logger.warning("无法创建 Redis 客户端用于 Beat 心跳: %s", exc)
         return None

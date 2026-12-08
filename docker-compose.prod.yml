@@ -106,6 +106,7 @@ services:
         "--pool=prefork",
         "--autoscale=3,1",
         "--max-tasks-per-child=50",
+        "--max-memory-per-child=786432",
         "-Q",
         "celery,alerts,analysis,ingestion,maintenance",
       ]
@@ -189,7 +190,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "python -c \"import qlib; assert qlib.__version__ == '0.9.7'\" && celery -A qlib_worker.celery_app:celery_app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong",
+          "celery -A qlib_worker.celery_app:celery_app inspect ping -d celery@$$HOSTNAME --timeout=5 | grep -q pong",
         ]
       interval: 20s
       timeout: 10s

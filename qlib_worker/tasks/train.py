@@ -7,16 +7,9 @@ import logging
 from dataclasses import asdict
 from typing import Any
 
-import qlib
-
 from qlib_worker.artifacts import ArtifactStore
 from qlib_worker.celery_app import celery_app
 from qlib_worker.config import get_worker_config
-from qlib_worker.datasets import load_features, load_manifest
-from qlib_worker.models.registry import get_runner
-from qlib_worker.models.splits import WalkForwardConfig
-from qlib_worker.models.targets import TargetConfig, build_target
-from qlib_worker.models.training import train_walk_forward
 from qlib_worker.protocol import TrainPayload
 from qlib_worker.price_modes import require_forward_adjusted_manifest
 
@@ -26,6 +19,13 @@ logger = logging.getLogger(__name__)
 @celery_app.task(name="qlib.model.train", bind=True)
 def train_model(self: Any, **raw_payload: Any) -> dict[str, Any]:
     payload = TrainPayload.parse(raw_payload)
+    import qlib
+    from qlib_worker.datasets import load_features, load_manifest
+    from qlib_worker.models.registry import get_runner
+    from qlib_worker.models.splits import WalkForwardConfig
+    from qlib_worker.models.targets import TargetConfig, build_target
+    from qlib_worker.models.training import train_walk_forward
+
     task_id = str(self.request.id)
     store = ArtifactStore(get_worker_config().artifact_root)
     artifact_uri = store.model_uri(payload.model_key, payload.model_version, payload.model_run_id)

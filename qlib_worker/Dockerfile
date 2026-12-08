@@ -25,4 +25,4 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PATH="/workspace/qlib_worker/.venv/bin:${PATH}" \
     VIRTUAL_ENV=/workspace/qlib_worker/.venv
 
-CMD ["celery", "-A", "qlib_worker.celery_app:celery_app", "worker", "-Q", "qlib", "--loglevel=INFO", "--concurrency=1", "--prefetch-multiplier=1", "--max-tasks-per-child=1"]
+CMD ["sh", "/workspace/qlib_worker/start-worker.sh"]

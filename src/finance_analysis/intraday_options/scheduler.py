@@ -123,6 +123,36 @@ def _build_round_peer_snapshot(bars_by_symbol, active_symbols, opening, now):
     return peer_closed, peer_signature
 
 
+def _discard_finished_symbols(pending, cache, symbols):
+    for symbol in pending.keys() - set(symbols):
+        if pending[symbol].done():
+            del pending[symbol]
+            cache.pop(symbol, None)
+
+
+class _RoundSpyHistory:
+    """Share benchmark inputs across workers until another bar becomes visible."""
+
+    def __init__(self, bars, now):
+        self.bars = bars
+        self.as_of = now
+        self.next_change = min((
+            visible for bar in bars
+            if (visible := max(bar.bar_time + timedelta(minutes=1), bar.received_at)) > now
+        ), default=None)
+        self.snapshot = self._snapshot(now)
+
+    def _snapshot(self, now):
+        closed = tuple(closed_session_bars("SPY.US", self.bars, now))
+        return closed, tuple((bar.indicator_input(), bar.received_at) for bar in closed)
+
+    def at(self, now):
+        if now >= self.as_of and (self.next_change is None or now < self.next_change):
+            return self.snapshot
+        # A queued worker may start on the other side of a minute or receipt boundary.
+        return self._snapshot(now)
+
+
 async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
     from finance_analysis.intraday_options.runtime import result_key
     from finance_analysis.market_stream.session import session_bounds
@@ -169,7 +199,7 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
         active_set,
         bars,
         benchmark,
-        spy_bars,
+        spy_history,
         round_peer_closed,
         round_peer_signature,
         symbol_daily_ctx,
@@ -184,15 +214,11 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             return None, state
         closed = closed_session_bars(symbol, bars, now)
         rolling = rolling_bars(symbol, bars, now)
-        spy_closed = closed_session_bars("SPY.US", spy_bars, now)
+        spy_closed, spy_signature = spy_history.at(now)
         # All relevant OHLCV/validity revisions invalidate shape cache.
         signature = tuple(
             (b.indicator_input(), b.received_at)
             for b in rolling
-        )
-        spy_signature = tuple(
-            (b.indicator_input(), b.received_at)
-            for b in spy_closed
         )
         day = market_trading_date(closed[-1].bar_time, "US") if closed else market_trading_date(now, "US")
         effective_daily_ctx = symbol_daily_ctx if (symbol_daily_ctx and symbol_daily_ctx_day == day) else {}
@@ -255,7 +281,7 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
         symbol,
         active_set,
         round_qqq_bars,
-        round_spy_bars,
+        round_spy_history,
         round_peer_closed,
         round_peer_signature,
         symbol_daily_ctx,
@@ -268,7 +294,9 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             now = utc_now()
             # Worker owns an immutable copy of this round's input.
             bars = round_symbol_bars if bar_source is not None else deepcopy(list(round_symbol_bars))
-            spy_bars = bars if symbol == "SPY.US" else round_spy_bars
+            spy_history = round_spy_history
+            if bar_source is None and symbol == "SPY.US":
+                spy_history = _RoundSpyHistory(bars, now)
             benchmark = bars if symbol == "QQQ.US" else round_qqq_bars
             result, state = await asyncio.get_running_loop().run_in_executor(
                 pool,
@@ -277,7 +305,7 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
                 active_set,
                 bars,
                 benchmark,
-                spy_bars,
+                spy_history,
                 round_peer_closed,
                 round_peer_signature,
                 symbol_daily_ctx,
@@ -324,6 +352,9 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
                     logger.warning("批量读取日线 ATR/昨收上下文失败，稍后重试", exc_info=True)
                     daily_ctx_retry_after = mono + _DAILY_CONTEXT_RETRY_SECONDS
             symbols = tuple(dict.fromkeys((*active_symbols, *(retiring or ()))))
+            # A retired symbol with an open position or an in-flight tick still owns its state.
+            if retiring is not None and last_active_symbols == active_symbols:
+                _discard_finished_symbols(pending, cache, symbols)
             round_bars = bars_by_symbol
             round_quotes = None
             if bar_source is not None:
@@ -342,8 +373,13 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             # Build peer snapshots once; every symbol sees the same round input.
             bounds = session_bounds("US", today)
             opening = bounds[0] if bounds else None
-            round_qqq_bars = tuple(deepcopy(list(round_bars.get("QQQ.US", ()))))
-            round_spy_bars = tuple(deepcopy(list(round_bars.get("SPY.US", ()))))
+            round_qqq_bars = round_bars.get("QQQ.US", ())
+            round_spy_bars = round_bars.get("SPY.US", ())
+            if bar_source is None:
+                # Legacy mutable input; the Trader cache supplies isolated tuples.
+                round_qqq_bars = deepcopy(tuple(round_qqq_bars))
+                round_spy_bars = deepcopy(tuple(round_spy_bars))
+            round_spy_history = _RoundSpyHistory(round_spy_bars, now_round)
             round_peer_closed, round_peer_signature = _build_round_peer_snapshot(
                 round_bars, active_symbols, opening, now_round
             )
@@ -354,7 +390,7 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
                             symbol,
                             active_set,
                             round_qqq_bars,
-                            round_spy_bars,
+                            round_spy_history,
                             round_peer_closed,
                             round_peer_signature,
                             daily_ctx_map.get(symbol, {}),

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from unittest.mock import patch
 
 from finance_analysis.tasks.celery.schedule import heartbeat
@@ -42,3 +45,16 @@ def test_read_status_unavailable_when_heartbeat_missing():
 def test_read_status_unavailable_when_no_client():
     with patch.object(heartbeat, "_redis_client", return_value=None):
         assert heartbeat.read_beat_status() == "unavailable"
+
+
+def test_fresh_probe_preserves_redis_config_without_loading_database():
+    script = """
+import sys
+from finance_analysis.tasks.celery.schedule.heartbeat import _redis_client
+pool = _redis_client().connection_pool
+assert pool.connection_kwargs["db"] == 9
+assert pool.connection_kwargs["port"] == 6391
+assert "pandas" not in sys.modules and "sqlalchemy" not in sys.modules
+"""
+    env = {**os.environ, "REDIS_URL": "redis://localhost:6391/9"}
+    subprocess.run([sys.executable, "-c", script], env=env, check=True)

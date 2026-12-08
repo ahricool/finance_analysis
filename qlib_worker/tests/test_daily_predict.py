@@ -31,8 +31,7 @@ def test_daily_predict_loads_alpha158_features_once(monkeypatch, tmp_path, tempo
     monkeypatch.setattr(predict_tasks, "get_worker_config",
                         lambda: SimpleNamespace(artifact_root=tmp_path if temporary else "unused"))
     monkeypatch.setattr(
-        predict_tasks,
-        "load_manifest",
+        "qlib_worker.datasets.load_manifest",
         lambda _dataset: {
             "symbols": ["A.US", "B.US"],
             "price_mode": "forward_adjusted",
@@ -50,7 +49,7 @@ def test_daily_predict_loads_alpha158_features_once(monkeypatch, tmp_path, tempo
         calls.append("load_features")
         return features
 
-    monkeypatch.setattr(predict_tasks, "load_features", load_features)
+    monkeypatch.setattr("qlib_worker.datasets.load_features", load_features)
 
     def fake_predict_one(_store, spec, _price_mode, rows, trade_date):
         return {

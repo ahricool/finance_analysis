@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 
-from finance_analysis.config.env_parsing import env_str
+from finance_analysis.config import env_str, get_redis_url
 
 
 @dataclass
@@ -40,5 +40,5 @@ class DatabaseConfig:
 def get_database_config() -> DatabaseConfig:
     return DatabaseConfig(
         database_url=env_str("DATABASE_URL", "") or "",
-        redis_url=env_str("REDIS_URL", "redis://localhost:6379/0") or "redis://localhost:6379/0",
+        redis_url=get_redis_url(),
     )
