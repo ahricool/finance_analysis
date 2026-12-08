@@ -84,6 +84,15 @@ def test_real_queries_are_constant_count_and_point_in_time():
             connection.execute(
                 text("INSERT INTO trend_following_snapshot VALUES ('US', :d, 'A.US', '{}', 'EMERGING', 20)"), {"d": day}
             )
+        # The offset is market-wide: a missing symbol must not shift its older observations forward.
+        connection.execute(text("DELETE FROM trend_following_snapshot WHERE code='A.US' AND trade_date=:d"),
+                           {"d": DAY - timedelta(days=2)})
+        connection.execute(text("INSERT INTO trend_following_snapshot VALUES ('US', :d, 'OTHER.US', '{}', NULL, 20)"),
+                           {"d": DAY - timedelta(days=2)})
+        connection.execute(text("UPDATE trend_following_snapshot SET features=:f WHERE trade_date=:d"),
+                           {"d": DAY - timedelta(days=3), "f": '{"health_version":"v1","weighted_r2":0.42,"extra":7}'})
+        connection.execute(text("UPDATE trend_following_snapshot SET trend_lifecycle=NULL WHERE trade_date=:d"),
+                           {"d": DAY - timedelta(days=5)})
     statements = []
     event.listen(
         db.engine, "before_cursor_execute", lambda conn, cursor, stmt, params, context, many: statements.append(stmt)
@@ -100,8 +109,13 @@ def test_real_queries_are_constant_count_and_point_in_time():
     statements.clear()
     history = TrendFollowingRepository("US", db, trend_period=20).health_history(DAY, {"A.US"})
     assert len(statements) == 1
-    assert set(history["A.US"]) == {1, 2, 3, 4, 5}
-    assert all(row["trade_date"] < DAY for row in history["A.US"].values())
+    assert set(history["A.US"]) == {3, 5}
+    assert set(history) == {"A.US"}
+    assert history["A.US"][3]["trade_date"] == DAY - timedelta(days=3)
+    assert history["A.US"][3]["features"]["weighted_r2"] == 0.42
+    assert history["A.US"][3]["features"]["health_version"] == "v1"
+    assert "extra" not in history["A.US"][3]["features"]
+    assert history["A.US"][5] == {"trade_date": DAY - timedelta(days=5), "features": {}}
 
 
 def test_postgresql_migration_and_idempotent_upsert():

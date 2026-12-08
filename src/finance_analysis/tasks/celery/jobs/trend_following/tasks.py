@@ -56,6 +56,7 @@ def _run_periods(market, requested, *, preview=False, trend_period=None):
         except Exception as exc:
             result = {"status": "failed", "market": market, "trend_period": period, "warnings": [str(exc)]}
         results[str(period)] = _preview_task_result(result) if preview else result
+        del result  # Release preview snapshots before the next period starts.
     if any(result.get("status") != "completed" for result in results.values()):
         raise RuntimeError("Trend Following did not complete: " + json.dumps(results, ensure_ascii=False, default=str))
     return {**results[str(periods[0])], "periods": results}

@@ -279,7 +279,7 @@ contracts/service.py 在已有 Streamer leader 下订阅公共 USD-M Market WS�
 不因更早缺日重新请求，不写 `stock_daily`，不修改 ETF Universe。Preview 复用扶摇全市场分页行情，跳过名称/类型查询。
 Fuyao 定向报价和日线批量复用 DB Instrument 类型，未知类型不访问远程 search。
 `/stocks/{code}/classification` 的 `memberships.industries` 只读周同步 reference，不依赖正式快照。
-盘中任务 `industry_strength_preview_cn` 在 10:00/11:00/13:00/14:00/14:30 Asia/Shanghai 触发，与 A 股 ETF/Trend Preview 一致，午休不运行。
+盘中任务 `industry_strength_preview_cn` 在 10:00/11:05/13:05/14:00/14:30 Asia/Shanghai 触发，11 点和 13 点两轮与趋势预演错开五分钟，午休不运行。
 正式 Breadth 仅当日收盘计算，不做当前成分历史回填。配置、状态和覆盖规则见 `docs/industry-strength.md`。
 
 ## 龙虎榜资金流向

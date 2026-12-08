@@ -319,31 +319,28 @@ class TrendFollowingService:
         drop_today: bool,
         calendar_lookback_days: int | None = None,
     ) -> dict[str, list[DailyBar]]:
-        histories: dict[str, list[DailyBar]] = defaultdict(list)
         lookback = self.config.calendar_lookback_days if calendar_lookback_days is None else calendar_lookback_days
-        key = ("daily", self.market, effective_date, lookback, tuple(sorted(codes)))
+        key = ("daily", self.market, effective_date, lookback, drop_today, tuple(sorted(codes)))
         if key not in self.input_cache:
-            self.input_cache[key] = self.repository.load_daily_history(
-                codes, effective_date, calendar_lookback_days=lookback
-            )
-        rows = self.input_cache[key]
-        for item in rows:
-            if item["trade_date"] > effective_date:
-                continue
-            if drop_today and item["trade_date"] == effective_date:
-                continue
-            histories[str(item["code"])].append(
-                DailyBar(
-                    trade_date=item["trade_date"],
-                    open=float(item["open"]),
-                    high=float(item["high"]),
-                    low=float(item["low"]),
-                    close=float(item["close"]),
-                    volume=float(item["volume"]),
-                    amount=None if item["amount"] is None else float(item["amount"]),
+            histories: dict[str, list[DailyBar]] = defaultdict(list)
+            rows = self.repository.iter_daily_history(codes, effective_date, calendar_lookback_days=lookback)
+            for item in rows:
+                if item["trade_date"] > effective_date or (drop_today and item["trade_date"] == effective_date):
+                    continue
+                histories[str(item["code"])].append(
+                    DailyBar(
+                        trade_date=item["trade_date"],
+                        open=float(item["open"]),
+                        high=float(item["high"]),
+                        low=float(item["low"]),
+                        close=float(item["close"]),
+                        volume=float(item["volume"]),
+                        amount=None if item["amount"] is None else float(item["amount"]),
+                    )
                 )
-            )
-        return histories
+            self.input_cache[key] = histories
+        # The overlay replaces per-code lists. Share immutable bars but keep each period's mapping private.
+        return self.input_cache[key].copy()
 
     def _apply_overlay_bars(
         self,

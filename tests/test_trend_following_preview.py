@@ -50,7 +50,7 @@ class PreviewRepository:
     def daily_codes_on_date(self, codes, trade_date):
         return set(codes)
 
-    def load_daily_history(self, codes, trade_date, *, calendar_lookback_days):
+    def iter_daily_history(self, codes, trade_date, *, calendar_lookback_days):
         result = []
         specs = (("AAA.US", 1.2), ("BBB.US", 0.5), ("SPY.US", 0.7))
         selected = set(codes)
@@ -410,7 +410,7 @@ def test_preview_reuses_previous_official_snapshot_and_does_not_persist(monkeypa
         lambda *args, **kwargs: (bars, "yfinance", 3, None),
     )
     monkeypatch.setattr("finance_analysis.trend_following.service.save_preview", lambda *args, **kwargs: None)  # pragma: allowlist secret
-    spy_rows = repository.load_daily_history({"SPY.US"}, TRADE_DATE, calendar_lookback_days=500)
+    spy_rows = repository.iter_daily_history({"SPY.US"}, TRADE_DATE, calendar_lookback_days=500)
     market_data, _ = _forward_market_data({"SPY.US": spy_rows})
     service = TrendFollowingService("US", repository, market_data=market_data)
     first = service.run_preview(TRADE_DATE)
@@ -468,7 +468,7 @@ def test_official_run_after_preview_still_inherits_previous_official_state(monke
 
     class MarketData:
         def get_daily_bars(self, codes, start, end, **options):
-            rows = repository.load_daily_history({"AAA.US", "BBB.US", "SPY.US"}, end, calendar_lookback_days=500)
+            rows = repository.iter_daily_history({"AAA.US", "BBB.US", "SPY.US"}, end, calendar_lookback_days=500)
             spy = [SimpleNamespace(**row) for row in rows if row["code"] == "SPY.US"]
             spy.append(SimpleNamespace(trade_date=end, open=160, high=161, low=159, close=160, volume=1000, amount=None))
             return SimpleNamespace(data={"SPY.US": spy})
@@ -506,7 +506,7 @@ def test_cn_preview_completes_with_csi2000_db_history(monkeypatch):
     class Repository(PreviewRepository):
         market = "CN"
 
-        def load_daily_history(self, requested, trade_date, *, calendar_lookback_days):
+        def iter_daily_history(self, requested, trade_date, *, calendar_lookback_days):
             assert set(requested) == set(codes)
             return [row for code in requested for row in _history_rows(code, trade_date, 1.2)]
 
@@ -761,3 +761,18 @@ def test_daily_bar_from_quote_rejects_invalid_ohlc():
         volume=1,
     )
     assert daily_bar_from_quote(quote, TRADE_DATE) is None
+
+
+def test_periods_share_streamed_history_without_sharing_the_overlay():
+    repo = PreviewRepository()
+    service = TrendFollowingService("US", repo, input_cache={})
+    codes = {"AAA.US"}
+    first = service._load_db_histories(codes, TRADE_DATE, drop_today=True)
+    original = first["AAA.US"][-1]
+    service._apply_overlay_bars(first, {"AAA.US": _overlay_bar(130)}, TRADE_DATE)
+    second = service._load_db_histories(codes, TRADE_DATE, drop_today=True)
+    assert second["AAA.US"][-1] is original
+    assert original.trade_date < TRADE_DATE
+    assert first["AAA.US"][-1].close == 130
+    official = service._load_db_histories(codes, TRADE_DATE, drop_today=False)
+    assert official["AAA.US"][-1].trade_date == TRADE_DATE

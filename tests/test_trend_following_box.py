@@ -172,7 +172,7 @@ def test_service_preview_uses_official_history_and_replaces_today_without_lookah
     repository = SimpleNamespace(
         market="US",
         daily_codes_on_date=lambda codes, day: codes,
-        load_daily_history=lambda *a, **kw: [dict(asdict(bar), code="BOX.US") for bar in histories],
+        iter_daily_history=lambda *a, **kw: [dict(asdict(bar), code="BOX.US") for bar in histories],
         previous_snapshots=lambda *a: {},
         health_history=lambda *a: {},
     )

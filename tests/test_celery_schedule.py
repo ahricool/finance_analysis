@@ -427,11 +427,9 @@ def test_before_publish_uses_importance_task_metadata():
     assert metadata.source == "celery"
 
 
-def test_industry_preview_schedule_matches_cn_trend_following():
+def test_industry_preview_staggers_midday_runs():
     industry = get_scheduled_task_definition("industry_strength_preview_cn")
-    trend = get_scheduled_task_definition("trend_following_preview_cn")
-    assert industry.schedules == trend.schedules
-    assert industry.schedule_text == trend.schedule_text
+    assert [(item.hour, item.minute) for item in industry.schedules] == [("10,14", "0"), ("11,13", "5"), ("14", "30")]
     assert industry.queue == "analysis"
     assert industry.allow_manual_run is False
 
