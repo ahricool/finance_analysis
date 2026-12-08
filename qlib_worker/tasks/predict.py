@@ -11,19 +11,17 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 import logging
-from typing import Any
-
-import joblib
-import pandas as pd
+from typing import TYPE_CHECKING, Any
 
 from qlib_worker.artifacts import ArtifactStore
 from qlib_worker.celery_app import celery_app
 from qlib_worker.config import get_worker_config
-from qlib_worker.datasets import load_features, load_manifest
-from qlib_worker.models.base import BaseLGBMRunner
-from qlib_worker.models.registry import get_runner
 from qlib_worker.protocol import DailyPredictPayload, ModelArtifactRef, PredictPayload
 from qlib_worker.price_modes import require_forward_adjusted_manifest
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from qlib_worker.models.base import BaseLGBMRunner
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +67,9 @@ def prediction_input_lease(dataset, artifact_root):
 
 
 def _load_bundle(store: ArtifactStore, spec: ModelArtifactRef | PredictPayload) -> dict[str, Any]:
+    import joblib
+    from qlib_worker.models.registry import get_runner
+
     artifact = store.path_for_uri(spec.artifact_uri)
     metadata = json.loads((artifact / "metadata.json").read_text(encoding="utf-8"))
     if metadata.get("model_key") != spec.model_key:
@@ -81,6 +82,8 @@ def _load_bundle(store: ArtifactStore, spec: ModelArtifactRef | PredictPayload) 
 
 
 def _rows_for_trade_date(features: pd.DataFrame, manifest: dict[str, Any], trade_date: str) -> pd.DataFrame:
+    import pandas as pd
+
     target_date = pd.Timestamp(trade_date)
     rows = features[features.index.get_level_values("datetime") == target_date].copy()
     symbols = manifest.get("symbols")
@@ -103,6 +106,8 @@ def _rows_for_trade_date(features: pd.DataFrame, manifest: dict[str, Any], trade
 
 
 def _predict_frame(runner: BaseLGBMRunner, bundle: dict[str, Any], rows: pd.DataFrame) -> pd.DataFrame:
+    import pandas as pd
+
     columns = list(bundle["columns"])
     raw = pd.Series(runner.predict(bundle["model"], rows, columns, bundle["medians"]), index=rows.index)
     result = pd.DataFrame(
@@ -156,6 +161,8 @@ def predict_model(self: Any, **raw_payload: Any) -> dict[str, Any]:
         store = ArtifactStore(config.artifact_root)
         dataset = store.path_for_uri(payload.dataset_uri)
         with prediction_input_lease(dataset, config.artifact_root) as dataset:
+            from qlib_worker.datasets import load_features, load_manifest
+
             manifest = load_manifest(dataset)
             dataset_price_mode = require_forward_adjusted_manifest(manifest)
             features = load_features(dataset, manifest, {"base": "Alpha158"})
@@ -186,6 +193,8 @@ def predict_daily(self: Any, **raw_payload: Any) -> dict[str, Any]:
         store = ArtifactStore(config.artifact_root)
         dataset = store.path_for_uri(payload.dataset_uri)
         with prediction_input_lease(dataset, config.artifact_root) as dataset:
+            from qlib_worker.datasets import load_features, load_manifest
+
             manifest = load_manifest(dataset)
             dataset_price_mode = require_forward_adjusted_manifest(manifest)
             features = load_features(dataset, manifest, {"base": "Alpha158"})

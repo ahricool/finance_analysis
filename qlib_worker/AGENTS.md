@@ -27,7 +27,7 @@ Qlib Worker：
   → PostgreSQL signals/models/portfolios <!-- pragma: allowlist secret -->
 ```
 
-普通主 Worker 不消费 `qlib`；Qlib Worker 不消费 `celery,alerts,analysis,ingestion,maintenance`。Compose 中 Qlib Worker concurrency=1、prefetch=1、`max-tasks-per-child=1`，避免 Qlib provider/cache 状态跨任务泄漏。
+普通主 Worker 不消费 `qlib`；Qlib Worker 不消费 `celery,alerts,analysis,ingestion,maintenance`。Compose 中 Qlib Worker concurrency=1、prefetch=1、`max-tasks-per-child=1`，避免 Qlib provider/cache 状态跨任务泄漏。启动脚本在独立解释器核验 Qlib 0.9.7；任务注册保持轻量，训练和预测依赖在任务子进程中加载，健康检查使用定向 Celery ping。
 
 ## 目录地图
 

@@ -221,3 +221,36 @@ async def test_confirmed_snapshot_excludes_unindexed_hash_data():
     await redis.hset(keys.bars_data_key(SYMBOL), str(int(stray.bar_time.timestamp())), _candle_json(stray))
     revision, rows = (await repo.get_confirmed_bar_snapshots([SYMBOL]))[SYMBOL]
     assert revision and [row.bar_time for row in rows] == [first.bar_time]
+
+
+def test_shared_benchmark_rechecks_visibility_at_receipt_and_minute_boundaries():
+    from finance_analysis.intraday_options.scheduler import _RoundSpyHistory
+    from finance_analysis.intraday_options.scoring import closed_session_bars
+
+    opening = datetime(2026, 11, 25, 14, 30, tzinfo=timezone.utc)
+    now = opening + timedelta(minutes=1, seconds=10)
+    bars = [replace(bar(opening + timedelta(minutes=i)), symbol="SPY.US") for i in range(3)]
+    bars[1] = replace(bars[1], received_at=opening + timedelta(minutes=2, seconds=4))
+    shared = _RoundSpyHistory(bars, now)
+    assert shared.at(now) is shared.at(now + timedelta(seconds=30))
+    for stamp in (opening, now, opening + timedelta(minutes=2), bars[1].received_at, bars[2].received_at):
+        visible, signature = shared.at(stamp)
+        expected = closed_session_bars("SPY.US", bars, stamp)
+        assert list(visible) == expected
+        assert signature == tuple((b.indicator_input(), b.received_at) for b in expected)
+
+
+@pytest.mark.asyncio
+async def test_cache_eviction_keeps_required_symbols_and_pending_tasks():
+    from finance_analysis.intraday_options.scheduler import _discard_finished_symbols
+
+    loop = asyncio.get_running_loop()
+    pending = {symbol: loop.create_future() for symbol in ("active", "has_position", "in_flight", "retired")}
+    cache = {symbol: object() for symbol in pending}
+    for symbol in ("active", "has_position", "retired"):
+        pending[symbol].set_result(None)
+    _discard_finished_symbols(pending, cache, ("active", "has_position"))
+    assert set(cache) == set(pending) == {"active", "has_position", "in_flight"}
+    pending["in_flight"].set_result(None)
+    _discard_finished_symbols(pending, cache, ("active", "has_position"))
+    assert set(cache) == set(pending) == {"active", "has_position"}
