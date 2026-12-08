@@ -163,7 +163,7 @@ def test_service_preview_and_official_share_rsi_without_mutating_official_state(
     ]
     repository = PreviewRepository()
     repository.trend_period = period
-    repository.load_daily_history = lambda *args, **kwargs: history
+    repository.iter_daily_history = lambda *args, **kwargs: history
     market_data = SimpleNamespace(
         get_daily_bars=lambda *args, **kwargs: SimpleNamespace(
             data={"SPY.US": [SimpleNamespace(**bar) for bar in history]}

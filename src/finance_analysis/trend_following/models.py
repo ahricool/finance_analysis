@@ -7,7 +7,7 @@ from datetime import date
 from typing import Any, Mapping
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DailyBar:
     trade_date: date
     open: float

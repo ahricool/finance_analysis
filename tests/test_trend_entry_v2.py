@@ -174,7 +174,7 @@ def test_official_and_preview_share_entry_logic_with_real_session_warmup(monkeyp
     series = [replace(b, trade_date=day) for b, day in zip(shallow(), sessions)]
 
     class Repository(FakeRepository):
-        def load_daily_history(self, codes, trade_date, *, calendar_lookback_days):
+        def iter_daily_history(self, codes, trade_date, *, calendar_lookback_days):
             return [
                 dict(
                     instrument_id=index,

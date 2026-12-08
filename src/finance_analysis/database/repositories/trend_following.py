@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import date, timedelta
 from typing import Any
 
@@ -17,6 +17,7 @@ from finance_analysis.database.models.trend_following import TrendFollowingSnaps
 from finance_analysis.trend_following.read_models import SCORE_COMPONENT_PATHS, score_component_expression  # pragma: allowlist secret
 
 from finance_analysis.trend_following.box import BOX_SORT_FIELDS
+from finance_analysis.trend_following.fragility import DECAY_FIELDS, baseline_offsets
 
 SORT_FIELDS = {
     **{key: TrendFollowingSnapshot.features[key].as_float() for key in BOX_SORT_FIELDS},
@@ -86,35 +87,33 @@ class TrendFollowingRepository:
         *,
         calendar_lookback_days: int,
     ) -> list[Mapping[str, Any]]:
-        """Load all required forward-adjusted OHLCV in one query; never returns future bars."""
+        return list(self.iter_daily_history(codes, trade_date, calendar_lookback_days=calendar_lookback_days))
+
+    def iter_daily_history(
+        self, codes: Iterable[str], trade_date: date, *, calendar_lookback_days: int,
+    ) -> Iterator[Mapping[str, Any]]:
+        """Stream ordered forward-adjusted rows while the session and cursor are open."""
         selected = sorted(set(codes))
         if not selected:
-            return []
+            return
         start = trade_date - timedelta(days=calendar_lookback_days)
-        with self.db.get_session() as session:
-            return list(
-                session.execute(
-                    select(
-                        Instrument.id.label("instrument_id"),
-                        Instrument.code,
-                        Instrument.name,
-                        StockDaily.date.label("trade_date"),
-                        StockDaily.open,
-                        StockDaily.high,
-                        StockDaily.low,
-                        StockDaily.close,
-                        StockDaily.volume,
-                        StockDaily.amount,
-                    )
-                    .join(StockDaily, StockDaily.instrument_id == Instrument.id)
-                    .where(
-                        Instrument.market == self.market,
-                        Instrument.code.in_(selected),
-                        StockDaily.date.between(start, trade_date),
-                    )
-                    .order_by(Instrument.code, StockDaily.date)
-                ).mappings()
+        statement = (
+            select(
+                Instrument.id.label("instrument_id"), Instrument.code, Instrument.name,
+                StockDaily.date.label("trade_date"), StockDaily.open, StockDaily.high,
+                StockDaily.low, StockDaily.close, StockDaily.volume, StockDaily.amount,
             )
+            .join(StockDaily, StockDaily.instrument_id == Instrument.id)
+            .where(
+                Instrument.market == self.market,
+                Instrument.code.in_(selected),
+                StockDaily.date.between(start, trade_date),
+            )
+            .order_by(Instrument.code, StockDaily.date)
+            .execution_options(yield_per=2048)
+        )
+        with self.db.get_session() as session:
+            yield from session.execute(statement).mappings()
 
     def previous_snapshots(self, trade_date: date, codes: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Load each code's latest snapshot strictly before the requested date."""
@@ -147,26 +146,35 @@ class TrendFollowingRepository:
             return {row.code: self._snapshot_payload(row) for row in rows}
 
     def health_history(self, trade_date: date, codes: Iterable[str]) -> dict[str, dict[int, dict[str, Any]]]:
-        """One scalar query over the previous five market snapshot dates, never per symbol."""
+        """Select only the two market-wide baselines and features used by fragility."""
+        selected = sorted(set(codes))
+        if not selected:
+            return {}
         model = TrendFollowingSnapshot
-        selected = set(codes)
-        dates = (
+        offsets = baseline_offsets(self.trend_period)
+        market_dates = (
             select(model.trade_date)
             .where(model.trend_period == self.trend_period, model.market == self.market, model.trade_date < trade_date)
-            .distinct().order_by(model.trade_date.desc()).limit(self.trend_period // 4).scalar_subquery()
+            .distinct().order_by(model.trade_date.desc()).limit(max(offsets)).subquery()
         )
-        with self.db.get_session() as session:
-            rows = list(session.execute(
-                select(model.code, model.trade_date, model.features, model.trend_lifecycle)
-                .where(model.trend_period == self.trend_period, model.market == self.market, model.trade_date.in_(dates))
-            ).mappings())
-        offsets = {day: i + 1 for i, day in enumerate(sorted({r["trade_date"] for r in rows}, reverse=True))}
+        baselines = select(
+            market_dates.c.trade_date,
+            func.row_number().over(order_by=market_dates.c.trade_date.desc()).label("offset"),
+        ).subquery()
+        fields = ("health_version", *DECAY_FIELDS.values())
+        statement = (
+            select(model.code, model.trade_date, baselines.c.offset, model.trend_lifecycle,
+                   *(model.features[key].label(key) for key in fields))
+            .join(baselines, baselines.c.trade_date == model.trade_date)
+            .where(model.trend_period == self.trend_period, model.market == self.market,
+                   baselines.c.offset.in_(offsets), model.code.in_(selected))
+        )
         result = {}
-        for row in rows:
-            if row["code"] in selected:
-                result.setdefault(row["code"], {})[offsets[row["trade_date"]]] = {
+        with self.db.get_session() as session:
+            for row in session.execute(statement).mappings():
+                result.setdefault(row["code"], {})[row["offset"]] = {
                     "trade_date": row["trade_date"],
-                    "features": row["features"] if row["trend_lifecycle"] is not None else {},
+                    "features": {key: row[key] for key in fields} if row["trend_lifecycle"] is not None else {},
                 }
         return result
 

@@ -24,7 +24,7 @@ def TrendFollowingService(market, repository, **kwargs):
             assert options == {"adjustment": "forward", "source_policy": "db_fresh"}
             if not repository.benchmark_ready or end == getattr(repository, "incomplete_date", None):
                 return SimpleNamespace(data={})
-            rows = repository.load_daily_history({"AAA.US", "BBB.US"}, end, calendar_lookback_days=500)
+            rows = repository.iter_daily_history({"AAA.US", "BBB.US"}, end, calendar_lookback_days=500)
             return SimpleNamespace(data={"SPY.US": [SimpleNamespace(**row) for row in rows if row["code"] == "SPY.US"]})
 
     kwargs.setdefault("market_data", MarketData())
@@ -61,7 +61,7 @@ class FakeRepository:
     def daily_codes_on_date(self, codes, trade_date):
         return set(codes) if self.benchmark_ready or "SPY.US" not in codes else set()
 
-    def load_daily_history(self, codes, trade_date, *, calendar_lookback_days):
+    def iter_daily_history(self, codes, trade_date, *, calendar_lookback_days):
         assert codes == {"AAA.US", "BBB.US"}
         assert calendar_lookback_days > 120
         result = []
@@ -425,7 +425,7 @@ def test_cn_trend_reads_all_stock_history_from_db_including_csi2000(monkeypatch,
             assert requested == codes
             return {"600001.SH"} if missing_csi2000 else set(requested)
 
-        def load_daily_history(self, requested, day, **kwargs):
+        def iter_daily_history(self, requested, day, **kwargs):
             assert requested == codes
             return [dict(code=code, **vars(bar)) for code in requested for bar in bars(code)]
 
@@ -477,9 +477,9 @@ def test_us_union_members_are_scored_and_snapshotted_once(monkeypatch):
             return [self.get_by_key(child) for child in groups if child != key] if key == "us_trend" else []
 
     class Repository(FakeRepository):
-        def load_daily_history(self, selected, trade_date, *, calendar_lookback_days):
+        def iter_daily_history(self, selected, trade_date, *, calendar_lookback_days):
             assert selected == set(codes)
-            rows = super().load_daily_history({"AAA.US", "BBB.US"}, trade_date,
+            rows = super().iter_daily_history({"AAA.US", "BBB.US"}, trade_date,
                                              calendar_lookback_days=calendar_lookback_days)
             return [{**row, "code": code, "name": code, "instrument_id": i}
                     for i, code in enumerate(codes, 1) for row in rows if row["code"] == "AAA.US"]
@@ -488,7 +488,7 @@ def test_us_union_members_are_scored_and_snapshotted_once(monkeypatch):
     resolver = UniverseResolver(Universes())
     monkeypatch.setattr("finance_analysis.trend_following.service.get_universe",
                         lambda market: get_universe(market, resolver))
-    benchmark_rows = FakeRepository().load_daily_history({"AAA.US", "BBB.US"}, TRADE_DATE,
+    benchmark_rows = FakeRepository().iter_daily_history({"AAA.US", "BBB.US"}, TRADE_DATE,
                                                         calendar_lookback_days=500)
     market_data = SimpleNamespace(get_daily_bars=lambda *args, **kwargs: SimpleNamespace(
         data={"SPY.US": [SimpleNamespace(**row) for row in benchmark_rows if row["code"] == "SPY.US"]}
@@ -550,7 +550,7 @@ def test_box_episode_daily_runs_and_historical_rebuild_are_identical(monkeypatch
             super().__init__()
             self.saved = {}
 
-        def load_daily_history(self, codes, trade_date, **kwargs):
+        def iter_daily_history(self, codes, trade_date, **kwargs):
             return [dict(asdict(b), code='AAA.US', instrument_id=1) for b in bars if b.trade_date <= trade_date]
 
         def previous_snapshots(self, trade_date, codes):

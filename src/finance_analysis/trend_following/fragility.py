@@ -5,6 +5,19 @@ from statistics import mean
 from .health_config import DEFAULT_CONFIG
 
 
+DECAY_FIELDS = {
+    "acceleration_decay": "trend_acceleration",
+    "quality_decay": "weighted_r2",
+    "efficiency_decay": "signed_efficiency_ratio_10d",
+    "relative_strength_decay": "rs_5d",
+    "rank_decay": "rank_percentile",
+}
+
+
+def baseline_offsets(period):
+    return period * 3 // 20, period // 4
+
+
 def number(value):
     return float(value) if isinstance(value, (int, float)) and isfinite(value) else None
 
@@ -25,18 +38,11 @@ def calculate_fragility(current, history, *, as_of, config=DEFAULT_CONFIG):
     health features are not interpreted as observations of the new definition.
     """
     features = current.get("features") or {}
-    fields = {
-        "acceleration_decay": "trend_acceleration",
-        "quality_decay": "weighted_r2",
-        "efficiency_decay": "signed_efficiency_ratio_10d",
-        "relative_strength_decay": "rs_5d",
-        "rank_decay": "rank_percentile",
-    }
     components = {}
-    for component, field in fields.items():
+    for component, field in DECAY_FIELDS.items():
         now = raw_fit_quality(features) if component == "quality_decay" else number(features.get(field))
         values = []
-        for offset in (features.get("trend_period", 20) * 3 // 20, features.get("trend_period", 20) // 4):
+        for offset in baseline_offsets(features.get("trend_period", 20)):
             old = history.get(offset)
             if old is None or old["trade_date"] >= as_of:
                 continue
