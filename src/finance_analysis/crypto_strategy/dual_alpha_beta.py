@@ -1,18 +1,9 @@
-"""Faithful production implementation of S1_DualAlphaBeta_50_50 (1.00x unleveraged dual-sleeve CTA).
+"""Production implementation of S1_DualAlphaBeta_50_50 (1.00x unleveraged dual-sleeve CTA).
 
-Exact research parity with `2026-12-09-fa19-high-cagr-1x` (`data_loader.py`, `multi_engine.py`, `evaluate_locked_1m.py`):
-  - Universe: Exact FA native-14 whitelist & research `SYMBOL_CLUSTER` (excludes 5 leveraged ETF wrappers and any
-    unresearched additions).
-  - Sleeve A (50% initial capital): Engine Alpha — 8h Carry-Net + TSMOM + EWMAC + Taker OFI + Sortino Adverse Semi-Vol.
-  - Sleeve B (50% initial capital): Engine Beta  — 12h Dual-SuperTrend + EWMAC + TSMOM + Taker OFI + Weekend-Safe YZ.
-  - Costs & Funding: FA Paper Trade audited fees (4.0bp standard / 2.5bp NVDA) + 1.5bp adverse slippage + exact
-    timestamp-idempotent funding settlements applied identically to both sleeves and the unified `SimulationTrade` ledger.
-  - Protection & Causality: Strict separation between start-of-minute closed-1m stop/ratchet state (`bar_stop_px`)
-    and forward-only 5s live monitoring (`live_stop_px`) so mid-minute rallies never retroactively trigger false stops
-    when the minute closes; climax tightening uses the latest closed 1h `ext_atr`; zero-volume/closed-market minutes
-    strictly block simulated opens/closes/stops.
-  - Non-Blocking Background Refresh: Bounded `HourlyFundingCache` refreshes hourly klines & funding off the 5s loop
-    with a strict freshness barrier so stale hourly data never triggers rebalance trades.
+Native-14 whitelist & research clusters; 50% Engine Alpha (8h) + 50% Engine Beta (12h) projected via
+chronological FillEvents onto SimulationTrade. Costs: 4.0bp (NVDA 2.5bp) + 1.5bp slip + floored-minute
+idempotent funding settlements. Note: unlike offline research's padded zero-log-price array on newly listed
+symbols, production only uses actual traded history (no synthetic pre-listing momentum).
 """
 from __future__ import annotations
 
@@ -191,13 +182,10 @@ SLEEVE_SPECS = (ALPHA_SPEC, BETA_SPEC)
 
 
 class HourlyFundingCache:
-    """Non-blocking background cache for 1h klines (incl. taker buy volume) and funding settlements.
-
-    Runs in its own asyncio task so retries, network hiccups, or cold-start backfills NEVER stall the shared
-    5-second simulation loop. Prunes removed symbols and enforces bounded per-symbol history.
-    """
+    """Bounded background cache for 1h klines and paginated funding history off the 5s loop."""
 
     RETRY_BACKOFF_SECONDS = (30.0, 60.0, 120.0)
+    FUNDING_FOLLOWUP_DELAYS = (30.0, 90.0)
     MAX_HOURLY_BARS = 1020
     FUNDING_RETENTION_MS = 14 * DAY
 
@@ -208,6 +196,8 @@ class HourlyFundingCache:
         self._data: dict[str, tuple[int, list[dict], list[dict]]] = {}
         # sym -> (next_retry_mono, consecutive_failures)
         self._failures: dict[str, tuple[float, int]] = {}
+        # sym -> (hour_end, attempts, next_followup_mono) for delayed HH:00 funding publication
+        self._funding_followups: dict[str, tuple[int, int, float]] = {}
         self._wakeup: asyncio.Event | None = None
 
     def set_symbols(self, symbols: list[str] | set[str]) -> None:
@@ -217,46 +207,74 @@ class HourlyFundingCache:
             for sym in removed:
                 self._data.pop(sym, None)
                 self._failures.pop(sym, None)
+                self._funding_followups.pop(sym, None)
         added = native - self._symbols
         self._symbols = native
         if added and self._wakeup is not None:
             self._wakeup.set()
 
     def get(self, symbol: str) -> tuple[int, list[dict], list[dict]]:
-        """O(1) non-blocking read used by the 5s simulation loop."""
         return self._data.get(symbol, (0, [], []))
 
     def clear(self) -> None:
         self._symbols.clear()
         self._data.clear()
         self._failures.clear()
+        self._funding_followups.clear()
+
+    def _schedule_failure(self, sym: str) -> None:
+        if sym not in self._symbols:
+            return
+        _old_retry, fail_cnt = self._failures.get(sym, (0.0, 0))
+        idx = min(fail_cnt, len(self.RETRY_BACKOFF_SECONDS) - 1)
+        self._failures[sym] = (time.monotonic() + self.RETRY_BACKOFF_SECONDS[idx], fail_cnt + 1)
 
     async def refresh_due_once(self, now_ms: int, client=None) -> int:
-        """Refresh all active PRIMARY_14 symbols whose cache is behind the latest closed UTC hour."""
+        """Refresh stale symbols (verifying actual closed `hour_end - HOUR` bar) and delayed funding follow-ups."""
         hour_end = (now_ms // HOUR) * HOUR
         mono = time.monotonic()
-        due = []
+        due_full: list[str] = []
+        due_fund: list[str] = []
         for sym in sorted(self._symbols):
             synced_h, _h, _f = self._data.get(sym, (0, [], []))
-            if synced_h >= hour_end:
-                continue
-            retry_at, _cnt = self._failures.get(sym, (0.0, 0))
-            if mono >= retry_at:
-                due.append(sym)
-        if not due:
+            if synced_h < hour_end:
+                retry_at, _cnt = self._failures.get(sym, (0.0, 0))
+                if mono >= retry_at:
+                    due_full.append(sym)
+            else:
+                fu = self._funding_followups.get(sym)
+                if fu is not None and fu[0] == hour_end and mono >= fu[2]:
+                    due_fund.append(sym)
+        if not due_full and not due_fund:
             return 0
 
         owned_client = client is None
         cli = self._client_factory() if owned_client else client
         sem = asyncio.Semaphore(4)
 
-        async def _fetch_one(sym: str) -> int:
+        async def _merge_funding(sym: str, prev_f: list[dict]) -> list[dict]:
+            fund_start = hour_end - self.FUNDING_RETENTION_MS
+            fresh_f = await cli.funding_history(sym, start=fund_start, limit=1000, end=now_ms)
+            merged_f = {int(r["timestamp"]): r for r in prev_f if int(r["timestamp"]) >= fund_start}
+            for r in fresh_f:
+                merged_f[int(r["timestamp"])] = r
+            return [merged_f[ts] for ts in sorted(merged_f)]
+
+        def _update_funding_followup(sym: str, funding_rows: list[dict], attempts_done: int) -> None:
+            latest_f_min = max((_floor_min(int(r["timestamp"])) for r in funding_rows), default=0)
+            if latest_f_min >= hour_end or attempts_done >= len(self.FUNDING_FOLLOWUP_DELAYS):
+                self._funding_followups.pop(sym, None)
+            else:
+                delay = self.FUNDING_FOLLOWUP_DELAYS[attempts_done]
+                self._funding_followups[sym] = (hour_end, attempts_done + 1, time.monotonic() + delay)
+
+        async def _fetch_full(sym: str) -> int:
             if sym not in self._symbols:
                 return 0
             async with sem:
                 if sym not in self._symbols:
                     return 0
-                _prev_sync, prev_h, prev_f = self._data.get(sym, (0, [], []))
+                prev_sync, prev_h, prev_f = self._data.get(sym, (0, [], []))
                 try:
                     if prev_h and len(prev_h) >= 800:
                         tail_start = max(hour_end - 48 * HOUR, int(prev_h[-1]["timestamp"]))
@@ -270,37 +288,62 @@ class HourlyFundingCache:
                         start_h = hour_end - 1000 * HOUR
                         hourly_rows = await cli.hourly_klines(sym, start_h, limit=1000, end=hour_end - 1)
 
-                    fund_start = hour_end - self.FUNDING_RETENTION_MS
-                    fresh_f = await cli.funding_history(sym, start=fund_start, limit=120, end=now_ms)
-                    merged_f = {int(r["timestamp"]): r for r in prev_f if int(r["timestamp"]) >= fund_start}
-                    for r in fresh_f:
-                        merged_f[int(r["timestamp"])] = r
-                    funding_rows = [merged_f[ts] for ts in sorted(merged_f)]
+                    funding_rows = await _merge_funding(sym, prev_f)
+                    latest_bar_ts = max(
+                        (int(b["timestamp"]) for b in hourly_rows if int(b["timestamp"]) < hour_end),
+                        default=0,
+                    )
+                    if sym not in self._symbols:
+                        return 0
+                    # Empty or stale HTTP 200 (missing `hour_end - HOUR` bar) must NOT mark `hour_end` fresh.
+                    if not hourly_rows or latest_bar_ts < hour_end - HOUR:
+                        stale_sync = min(prev_sync, latest_bar_ts + HOUR) if latest_bar_ts > 0 else prev_sync
+                        self._data[sym] = (stale_sync, hourly_rows or prev_h, funding_rows)
+                        self._schedule_failure(sym)
+                        return 0
 
+                    self._data[sym] = (hour_end, hourly_rows, funding_rows)
+                    self._failures.pop(sym, None)
+                    _update_funding_followup(sym, funding_rows, 0)
+                    return 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._schedule_failure(sym)
+                    logger.warning("DualAlphaBeta background refresh failed for %s", sym)
+                    return 0
+
+        async def _fetch_funding_only(sym: str) -> int:
+            if sym not in self._symbols:
+                return 0
+            async with sem:
+                if sym not in self._symbols:
+                    return 0
+                synced_h, prev_h, prev_f = self._data.get(sym, (0, [], []))
+                fu = self._funding_followups.get(sym)
+                attempts = fu[1] if fu is not None else len(self.FUNDING_FOLLOWUP_DELAYS)
+                try:
+                    funding_rows = await _merge_funding(sym, prev_f)
                     if sym in self._symbols:
-                        self._data[sym] = (hour_end, hourly_rows, funding_rows)
-                        self._failures.pop(sym, None)
+                        self._data[sym] = (synced_h, prev_h, funding_rows)
+                        _update_funding_followup(sym, funding_rows, attempts)
                         return 1
                     return 0
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    if sym in self._symbols:
-                        _old_retry, fail_cnt = self._failures.get(sym, (0.0, 0))
-                        idx = min(fail_cnt, len(self.RETRY_BACKOFF_SECONDS) - 1)
-                        self._failures[sym] = (time.monotonic() + self.RETRY_BACKOFF_SECONDS[idx], fail_cnt + 1)
-                        logger.warning("DualAlphaBeta background refresh failed for %s (attempt %d)", sym, fail_cnt + 1)
+                    _update_funding_followup(sym, prev_f, attempts)
                     return 0
 
         try:
-            counts = await asyncio.gather(*(_fetch_one(sym) for sym in due))
-            return sum(counts)
+            res_full = await asyncio.gather(*(_fetch_full(sym) for sym in due_full))
+            res_fund = await asyncio.gather(*(_fetch_funding_only(sym) for sym in due_fund))
+            return sum(res_full) + sum(res_fund)
         finally:
             if owned_client:
                 await cli.close()
 
     async def run(self, stop: asyncio.Event) -> None:
-        """Background loop that refreshes hourly klines & funding without ever blocking the 5s ticker."""
         wakeup = asyncio.Event()
         self._wakeup = wakeup
         try:
@@ -319,8 +362,6 @@ class HourlyFundingCache:
                 now_ms = time.time_ns() // 1_000_000
                 hour_end = (now_ms // HOUR) * HOUR
                 next_hour_ms = hour_end + HOUR
-                # Sleep until 5s after next UTC hour (lets Binance finalize closed 1h bar & funding),
-                # or wake earlier for pending retries / newly added symbols.
                 sleep_s = max(1.0, (next_hour_ms + 5_000 - now_ms) / 1000.0)
                 mono = time.monotonic()
                 for sym in self._symbols:
@@ -328,6 +369,10 @@ class HourlyFundingCache:
                     if synced_h < hour_end:
                         retry_at = self._failures.get(sym, (0.0, 0))[0]
                         sleep_s = min(sleep_s, max(1.0, retry_at - mono))
+                    else:
+                        fu = self._funding_followups.get(sym)
+                        if fu is not None and fu[0] == hour_end:
+                            sleep_s = min(sleep_s, max(1.0, fu[2] - mono))
                 wait_stop = asyncio.create_task(stop.wait())
                 wait_wake = asyncio.create_task(wakeup.wait())
                 try:
@@ -340,6 +385,31 @@ class HourlyFundingCache:
         finally:
             if self._wakeup is wakeup:
                 self._wakeup = None
+
+
+_EXT_ATR_CACHE: dict[tuple[str, int, int, int], dict[int, float]] = {}
+
+
+def _floor_min(ts_ms: int) -> int:
+    return (int(ts_ms) // MINUTE) * MINUTE
+
+
+def _cached_ext_atr_map(sym: str, hourly_rows: list[dict], hour_now: int) -> dict[int, float]:
+    """Compute `latest_closed_ext_atr_map` once per `(symbol, hour_now, history_revision)`."""
+    if not hourly_rows:
+        return {}
+    last_ts = int(hourly_rows[-1].get("timestamp", 0) or 0)
+    key = (sym, hour_now, len(hourly_rows), last_ts)
+    cached = _EXT_ATR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    for old_k in [k for k in _EXT_ATR_CACHE if k[0] == sym]:
+        _EXT_ATR_CACHE.pop(old_k, None)
+    if len(_EXT_ATR_CACHE) >= 64:
+        _EXT_ATR_CACHE.clear()
+    computed = latest_closed_ext_atr_map(hourly_rows, hour_now)
+    _EXT_ATR_CACHE[key] = computed
+    return computed
 
 
 def _clip(value: float, lo: float, hi: float) -> float:
@@ -1002,18 +1072,15 @@ def _init_sleeve_state(initial_cap: Decimal) -> dict:
         "decision": 0,
         "positions": {},
         "cooldowns": {},
+        "pending_funding": [],
     }
 
 
 def _migrate_pos_state(pos: dict, now: int) -> dict:
-    """Safely upgrade legacy PR #586 position dicts to separate committed-1m vs live-5s protection fields.
-
-    Legacy positions missing `last_funding_ts` initialize it to `now` so upgrading never retroactively
-    injects historical funding shocks into an already-running simulation account.
-    """
+    """Upgrade legacy position dicts to separate 1m-bar vs 5s-live fields and floored-minute funding."""
     out = dict(pos)
     opened = int(out.get("opened", 0))
-    peak_bar = int(out.get("peak_bar", (opened // MINUTE) * MINUTE))
+    peak_bar = int(out.get("peak_bar", _floor_min(opened)))
     stop_s = str(out.get("stop_px", out.get("bar_stop_px", "0")))
     peak_s = str(out.get("peak_px", out.get("bar_peak_px", out.get("entry", "0"))))
     stage_i = int(out.get("stage", out.get("bar_stage", 0)))
@@ -1024,7 +1091,12 @@ def _migrate_pos_state(pos: dict, now: int) -> dict:
     out.setdefault("live_peak_px", peak_s)
     out.setdefault("live_stage", stage_i)
     out.setdefault("live_quote_time", max(opened, peak_bar + MINUTE - 1))
-    out.setdefault("last_funding_ts", now)
+    if "last_funding_min" not in out:
+        if "last_funding_ts" in out:
+            out["last_funding_min"] = _floor_min(int(out["last_funding_ts"]))
+        else:
+            out["last_funding_min"] = _floor_min(now)
+    out.setdefault("last_funding_ts", out["last_funding_min"])
     out.setdefault("ext_atr_hour", 0)
     return out
 
@@ -1082,23 +1154,44 @@ def _parse_closed_1m_bars(snap: dict) -> list[tuple[int, float, float, float, fl
     return out
 
 
-def _is_symbol_actively_trading(closed_bars: list[tuple[int, float, float, float, float, float, float]], now: int) -> bool:
-    """Verify at least one recent closed 1m bar (within last 2 minutes) had real traded turnover > 0."""
-    cur_min = (now // MINUTE) * MINUTE
-    cutoff = cur_min - 2 * MINUTE
-    return any(b[0] >= cutoff and b[6] > 0.0 and b[4] > 0.0 for b in closed_bars)
+def _current_minute_bar(snap: dict, cur_min: int) -> tuple[int, float, float, float, float, float, float] | None:
+    """Return parsed current-minute bar (forming or closed) at `cur_min`, or None."""
+    cand = snap.get("current_bar")
+    if isinstance(cand, dict) and cand.get("timestamp") == cur_min:
+        parsed = fa.parse_candle(cand)
+        if parsed is not None:
+            return parsed
+    for raw_bar in reversed(snap.get("bars") or []):
+        if isinstance(raw_bar, dict) and raw_bar.get("timestamp") == cur_min:
+            parsed = fa.parse_candle(raw_bar)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _is_symbol_actively_trading(snap: dict, now: int) -> bool:
+    """Require the current minute `cur_min` itself to show real traded turnover > 0."""
+    cur_min = _floor_min(now)
+    bar = _current_minute_bar(snap, cur_min)
+    return bar is not None and bar[6] > 0.0 and bar[1] > 0.0 and bar[4] > 0.0
 
 
 def _boundary_traded_open(
+    snap: dict,
     closed_bars: list[tuple[int, float, float, float, float, float, float]],
     boundary_ms: int,
+    now: int,
 ) -> Decimal | None:
-    """Return exact open price of the confirmed traded 1m bar at `boundary_ms` (`turnover > 0`), else None."""
+    """Return open price of the traded 1m bar at `boundary_ms` (closed bar, or active forming bar if inside `boundary_ms`)."""
     for bts, bo, _bh, _blo, bc, _bv, bq in closed_bars:
         if bts == boundary_ms:
             if bq > 0.0 and bo > 0.0 and bc > 0.0:
                 return D(bo)
             return None
+    if _floor_min(now) == boundary_ms:
+        cur = _current_minute_bar(snap, boundary_ms)
+        if cur is not None and cur[6] > 0.0 and cur[1] > 0.0 and cur[4] > 0.0:
+            return D(cur[1])
     return None
 
 
@@ -1106,7 +1199,7 @@ def _bar_close_near(
     closed_bars: list[tuple[int, float, float, float, float, float, float]],
     ts_ms: int,
 ) -> Decimal | None:
-    minute_slot = (ts_ms // MINUTE) * MINUTE
+    minute_slot = _floor_min(ts_ms)
     best = None
     for bts, _bo, _bh, _blo, bc, _bv, bq in closed_bars:
         if bts <= minute_slot and bc > 0.0 and bq > 0.0:
@@ -1114,47 +1207,120 @@ def _bar_close_near(
     return best
 
 
-def _settle_funding_up_to(
-    s_state: dict,
-    sym: str,
-    pos: dict,
+def _funding_events_in_window(
     funding_rows: list[dict],
-    closed_bars: list[tuple[int, float, float, float, float, float, float]],
-    cutoff_ms: int,
-    account,
-) -> Decimal:
-    """Idempotently settle funding events with `last_funding_ts < ts <= cutoff_ms` into sleeve & account."""
-    last_ts = int(pos.get("last_funding_ts", pos["opened"]))
-    qty = D(pos["qty"])
-    if qty == 0 or not funding_rows:
-        return D(0)
-
-    total_fpnl = D(0)
-    events = []
+    start_min: int,
+    cutoff_min: int,
+) -> list[tuple[int, int, float, float | None]]:
+    """Return `(floored_min, raw_ts, rate, mark_price)` sorted chronologically for `start_min < f_min <= cutoff_min`."""
+    by_min: dict[int, tuple[int, float, float | None]] = {}
     for row in funding_rows:
         try:
             ts = int(row["timestamp"])
             rate = float(row["rate"])
         except (KeyError, TypeError, ValueError):
             continue
-        if not math.isfinite(rate) or ts <= last_ts or ts > cutoff_ms:
+        if not math.isfinite(rate):
             continue
-        events.append((ts, rate, row.get("mark_price")))
-    events.sort(key=lambda x: x[0])
+        f_min = _floor_min(ts)
+        if f_min <= start_min or f_min > cutoff_min:
+            continue
+        raw_mp = row.get("mark_price")
+        mp = float(raw_mp) if raw_mp is not None and math.isfinite(float(raw_mp)) and float(raw_mp) > 0.0 else None
+        prev = by_min.get(f_min)
+        if prev is None or ts >= prev[0]:
+            by_min[f_min] = (ts, rate, mp)
+    return [(fm, *by_min[fm]) for fm in sorted(by_min)]
 
-    for ts, rate, raw_mp in events:
-        if raw_mp is not None and math.isfinite(float(raw_mp)) and float(raw_mp) > 0.0:
+
+def _settle_funding_up_to(
+    s_state: dict,
+    pos: dict,
+    funding_rows: list[dict],
+    closed_bars: list[tuple[int, float, float, float, float, float, float]],
+    cutoff_min: int,
+    account,
+) -> Decimal:
+    """Idempotently settle funding events with `last_funding_min < floor_min(ts) <= cutoff_min`."""
+    last_min = int(pos.get("last_funding_min", _floor_min(int(pos.get("last_funding_ts", pos["opened"])))))
+    qty = D(pos["qty"])
+    if qty == 0 or not funding_rows or cutoff_min <= last_min:
+        return D(0)
+
+    total_fpnl = D(0)
+    for f_min, raw_ts, rate, raw_mp in _funding_events_in_window(funding_rows, last_min, cutoff_min):
+        if raw_mp is not None:
             mp = D(str(raw_mp))
         else:
-            near_c = _bar_close_near(closed_bars, ts)
+            near_c = _bar_close_near(closed_bars, raw_ts)
             mp = near_c if near_c is not None else D(pos["mark_px"])
         fpnl = -qty * mp * D(str(rate))
         s_state["realized"] = str(D(s_state["realized"]) + fpnl)
         account.realized += fpnl
         total_fpnl += fpnl
-        last_ts = ts
-    pos["last_funding_ts"] = last_ts
+        last_min = f_min
+        pos["last_funding_ts"] = raw_ts
+    pos["last_funding_min"] = last_min
     return total_fpnl
+
+
+def _record_pending_funding_claim(
+    s_state: dict,
+    sym: str,
+    qty: Decimal,
+    start_min: int,
+    end_min: int,
+    fallback_px: Decimal,
+    close_ms: int,
+) -> None:
+    """Track unpaid funding window for a closed position in case Binance publishes funding late."""
+    if qty == 0 or end_min <= start_min:
+        return
+    claims = list(s_state.get("pending_funding") or [])
+    claims.append({
+        "sym": sym,
+        "qty": str(qty),
+        "start_min": int(start_min),
+        "end_min": int(end_min),
+        "fallback_px": str(fallback_px),
+        "expires": int(close_ms + 2 * HOUR),
+    })
+    s_state["pending_funding"] = claims[-64:]
+
+
+def _settle_pending_funding_claims(
+    s_state: dict,
+    snapshots: dict[str, dict],
+    now: int,
+    account,
+) -> None:
+    """Idempotently settle delayed funding for recently closed positions across ticks/restarts."""
+    claims = s_state.get("pending_funding")
+    if not claims:
+        return
+    remaining = []
+    for raw_c in claims:
+        sym = raw_c["sym"]
+        qty = D(raw_c["qty"])
+        start_min = int(raw_c["start_min"])
+        end_min = int(raw_c["end_min"])
+        expires = int(raw_c["expires"])
+        snap = snapshots.get(sym) or {}
+        funding_rows = snap.get("funding_history") or []
+        closed_bars = _parse_closed_1m_bars(snap) if funding_rows else []
+        for f_min, raw_ts, rate, raw_mp in _funding_events_in_window(funding_rows, start_min, end_min):
+            if raw_mp is not None:
+                mp = D(str(raw_mp))
+            else:
+                near_c = _bar_close_near(closed_bars, raw_ts)
+                mp = near_c if near_c is not None else D(raw_c["fallback_px"])
+            fpnl = -qty * mp * D(str(rate))
+            s_state["realized"] = str(D(s_state["realized"]) + fpnl)
+            account.realized += fpnl
+            start_min = f_min
+        if start_min < end_min and now <= expires:
+            remaining.append({**raw_c, "start_min": start_min})
+    s_state["pending_funding"] = remaining
 
 
 def _advance_sleeve_stops_and_funding(
@@ -1165,12 +1331,19 @@ def _advance_sleeve_stops_and_funding(
     ext_maps: dict[str, dict[int, float]],
     now: int,
     account,
+    *,
+    max_bar_ts: int | None = None,
+    allow_live: bool = True,
+    funding_cutoff_min: int | None = None,
 ) -> list[FillEvent]:
-    """Advance causal funding settlements, closed 1m start-of-minute stops, and forward-only 5s protection."""
+    """Advance causal funding, closed 1m start-of-minute stops, and forward-only 5s protection."""
     fills: list[FillEvent] = []
     positions = s_state["positions"]
     cooldowns = s_state["cooldowns"]
-    for sym in [k for k, unlock in cooldowns.items() if int(unlock) <= now]:
+    cur_min = _floor_min(now)
+    f_cutoff = cur_min if funding_cutoff_min is None else funding_cutoff_min
+    cd_cutoff = now if allow_live else ((max_bar_ts + MINUTE) if max_bar_ts is not None else now)
+    for sym in [k for k, unlock in cooldowns.items() if int(unlock) <= cd_cutoff]:
         cooldowns.pop(sym, None)
 
     for sym in sorted(list(positions.keys())):
@@ -1191,7 +1364,8 @@ def _advance_sleeve_stops_and_funding(
         live_stage = int(pos["live_stage"])
         live_q_ts = int(pos["live_quote_time"])
         opened = int(pos["opened"])
-        peak_bar = int(pos.get("peak_bar", (opened // MINUTE) * MINUTE))
+        opened_min = _floor_min(opened)
+        peak_bar = int(pos.get("peak_bar", opened_min))
         ext_fallback = float(pos.get("ext_atr", 0.0) or 0.0)
 
         snap = snapshots.get(sym) or {}
@@ -1199,8 +1373,7 @@ def _advance_sleeve_stops_and_funding(
         funding_rows = snap.get("funding_history") or []
         ext_map = ext_maps.get(sym) or {}
 
-        # Refresh position ext_atr from latest closed 1h bar strictly <= now
-        latest_ext = _ext_atr_at(ext_map, now, ext_fallback)
+        latest_ext = _ext_atr_at(ext_map, now if allow_live else cd_cutoff, ext_fallback)
         pos["ext_atr"] = round(latest_ext, 4)
 
         hit_reason = None
@@ -1208,13 +1381,13 @@ def _advance_sleeve_stops_and_funding(
         hit_time = now
         hit_quote_time = now
 
-        # 1) Replay strictly closed 1m bars after `peak_bar` using ONLY start-of-minute `bar_stop`!
-        # Live 5s intrabar tightenings NEVER contaminate `bar_stop`, preventing retroactive false stops!
+        # 1) Replay strictly closed 1m bars after `peak_bar` up to `max_bar_ts` using start-of-minute `bar_stop`.
         for bts, bo, bh, blo, bc, _bv, bq in closed_bars:
-            if bts <= peak_bar or bts < (opened // MINUTE) * MINUTE:
+            if max_bar_ts is not None and bts > max_bar_ts:
+                break
+            if bts <= peak_bar or bts < opened_min:
                 continue
-            # Settle funding occurring at or before the start of minute `bts`
-            _settle_funding_up_to(s_state, sym, pos, funding_rows, closed_bars, bts, account)
+            _settle_funding_up_to(s_state, pos, funding_rows, closed_bars, min(bts, f_cutoff), account)
             if bq <= 0.0 or bc <= 0.0 or bo <= 0.0:
                 peak_bar = bts
                 continue
@@ -1232,7 +1405,6 @@ def _advance_sleeve_stops_and_funding(
                 hit_quote_time = hit_time
                 break
 
-            # Advance committed bar peak & next-minute stop using causal closed-hour ext_atr
             if side > 0 and D(bh) > bar_peak:
                 bar_peak = D(bh)
             elif side < 0 and D(blo) < bar_peak:
@@ -1243,41 +1415,37 @@ def _advance_sleeve_stops_and_funding(
             )
             peak_bar = bts
             pos["mark_px"] = str(D(bc))
-
-            # Advance live protection floor monotonically with newly closed bars, and advance
-            # live_quote_time watermark to bar close so older quotes from inside this closed bar
-            # can NEVER be evaluated retroactively against the newly raised stop.
             if (side > 0 and bar_peak > live_peak) or (side < 0 and bar_peak < live_peak):
                 live_peak = bar_peak
             live_stop = _tighter_stop(live_stop, bar_stop, side)
             live_stage = max(live_stage, bar_stage)
             live_q_ts = max(live_q_ts, bts + MINUTE - 1)
 
-        # 2) Settle any funding up to `now` if still open, then check forward-only live 5s quote
+        # 2) Settle funding up to `f_cutoff`; optionally run forward-only 5s live protection on active current minute.
         if hit_reason is None:
-            _settle_funding_up_to(s_state, sym, pos, funding_rows, closed_bars, now, account)
-            q = valid_quotes.get(sym)
-            if q is not None:
-                q_ts = int(q["timestamp"])
-                m_px = D(q["price"])
-                pos["mark_px"] = str(m_px)
-                # Live 5s monitoring only acts forward in time on actively trading symbols (never closed/halted!)
-                if q_ts > live_q_ts and q_ts >= opened and _is_symbol_actively_trading(closed_bars, now):
-                    if (side > 0 and m_px <= live_stop) or (side < 0 and m_px >= live_stop):
-                        hit_reason = (
-                            "RATCHET_TRAIL" if live_stage >= 2
-                            else ("RATCHET_LOCK" if live_stage == 1 else "INITIAL_STOP")
-                        )
-                        hit_raw_px = m_px
-                        hit_time = now
-                        hit_quote_time = q_ts
-                    else:
-                        if (side > 0 and m_px > live_peak) or (side < 0 and m_px < live_peak):
-                            live_peak = m_px
-                        live_stop, live_stage = _update_stop_from_peak(
-                            side, entry, live_peak, r_px, latest_ext, spec, live_stop, live_stage,
-                        )
-                        live_q_ts = q_ts
+            _settle_funding_up_to(s_state, pos, funding_rows, closed_bars, f_cutoff, account)
+            if allow_live:
+                q = valid_quotes.get(sym)
+                if q is not None:
+                    q_ts = int(q["timestamp"])
+                    m_px = D(q["price"])
+                    pos["mark_px"] = str(m_px)
+                    if q_ts > live_q_ts and q_ts >= max(opened, cur_min) and _is_symbol_actively_trading(snap, now):
+                        if (side > 0 and m_px <= live_stop) or (side < 0 and m_px >= live_stop):
+                            hit_reason = (
+                                "RATCHET_TRAIL" if live_stage >= 2
+                                else ("RATCHET_LOCK" if live_stage == 1 else "INITIAL_STOP")
+                            )
+                            hit_raw_px = m_px
+                            hit_time = now
+                            hit_quote_time = q_ts
+                        else:
+                            if (side > 0 and m_px > live_peak) or (side < 0 and m_px < live_peak):
+                                live_peak = m_px
+                            live_stop, live_stage = _update_stop_from_peak(
+                                side, entry, live_peak, r_px, latest_ext, spec, live_stop, live_stage,
+                            )
+                            live_q_ts = q_ts
 
         if hit_reason is not None and hit_raw_px is not None:
             close_side = -side
@@ -1285,6 +1453,15 @@ def _advance_sleeve_stops_and_funding(
             fee = abs(qty) * exec_p * fee_rate_for(sym)
             pnl = qty * (exec_p - entry) - fee
             s_state["realized"] = str(D(s_state["realized"]) + pnl)
+            _record_pending_funding_claim(
+                s_state,
+                sym,
+                qty,
+                int(pos.get("last_funding_min", opened_min)),
+                _floor_min(hit_time),
+                hit_raw_px,
+                hit_time,
+            )
             positions.pop(sym, None)
             cooldowns[sym] = hit_time + spec.cooldown_hours * HOUR
             fills.append(FillEvent(
@@ -1306,7 +1483,6 @@ def _advance_sleeve_stops_and_funding(
             pos["live_stage"] = live_stage
             pos["live_quote_time"] = live_q_ts
             pos["peak_bar"] = peak_bar
-            # Effective active stop/peak/stage for exchange protection and display
             pos["peak_px"] = str(live_peak)
             pos["stop_px"] = str(_tighter_stop(bar_stop, live_stop, side))
             pos["stage"] = max(bar_stage, live_stage)
@@ -1517,6 +1693,21 @@ def _apply_fill_events_to_net_trades(
         trade.stage = _net_stage(sleeves, sym, net_side)
 
 
+def _hourly_is_fresh_for(snap: dict, end_s: int) -> bool:
+    synced_at = snap.get("hourly_synced_at")
+    if synced_at is not None and int(synced_at) < end_s:
+        return False
+    hourly = snap.get("hourly") or []
+    if hourly:
+        latest_ts = max(
+            (int(b.get("timestamp", 0)) for b in hourly if int(b.get("timestamp", 0)) < end_s),
+            default=0,
+        )
+        if latest_ts < end_s - HOUR:
+            return False
+    return True
+
+
 def advance(
     session,
     account,
@@ -1527,7 +1718,7 @@ def advance(
     now: int,
     tradable_fn,
 ) -> None:
-    """Advance both independent 50/50 sleeves (8h Alpha + 12h Beta) and replay exact FillEvents onto net ledger."""
+    """Strictly causal sleeve advancement: pre-boundary bars/funding -> boundary open rebalance -> post-boundary bars/5s."""
     state = dict(account.signal_state) if isinstance(account.signal_state, dict) else {}
     sleeves = state.get("sleeves")
     if not isinstance(sleeves, dict) or "alpha" not in sleeves or "beta" not in sleeves:
@@ -1542,95 +1733,45 @@ def advance(
                 **v,
                 "positions": {ps: _migrate_pos_state(pv, now) for ps, pv in (v.get("positions") or {}).items()},
                 "cooldowns": dict(v.get("cooldowns") or {}),
+                "pending_funding": list(v.get("pending_funding") or []),
             }
             for k, v in sleeves.items()
         }
 
-    # Build causal hourly ext_atr maps for any symbol currently held (so climax ratchet always uses latest closed 1h!)
-    held_syms = {sym for k in ("alpha", "beta") for sym in sleeves[k]["positions"]}
-    ext_maps: dict[str, dict[int, float]] = {}
     hour_now = (now // HOUR) * HOUR
-    for sym in held_syms:
-        hourly = (snapshots.get(sym) or {}).get("hourly") or []
-        if hourly:
-            ext_maps[sym] = latest_closed_ext_atr_map(hourly, hour_now)
+    ext_maps: dict[str, dict[int, float]] = {}
 
-    fill_events: list[FillEvent] = []
+    def _ensure_ext_maps(syms: set[str]) -> None:
+        for sym in syms:
+            if sym in ext_maps:
+                continue
+            hourly = (snapshots.get(sym) or {}).get("hourly") or []
+            if hourly:
+                ext_maps[sym] = _cached_ext_atr_map(sym, hourly, hour_now)
 
-    # 1. Settle causal funding & advance 1m/5s pessimistic stops independently on each sleeve
-    for spec in SLEEVE_SPECS:
-        s_state = sleeves[spec.key]
-        eq_s = _sleeve_equity(s_state, valid_quotes)
-        pk_s = D(s_state.get("peak_equity", s_state["initial_cap"]))
-        if eq_s > pk_s:
-            s_state["peak_equity"] = str(eq_s)
-        ev_list = _advance_sleeve_stops_and_funding(
-            s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
-        )
-        fill_events.extend(ev_list)
+    _ensure_ext_maps({sym for k in ("alpha", "beta") for sym in sleeves[k]["positions"]})
 
-    # Sort stop fills strictly chronologically (so dual-sleeve same-tick stops replay in exact causal order)
-    fill_events.sort(key=lambda e: (e.event_time, e.sleeve, e.symbol))
-
-    account.status = "RUNNING"
-
-    # 2. Check which sleeves are due at their exact UTC evaluation window:
-    # Wait until `end_s + MINUTE` so the exact boundary 1m bar (`end_s`) has closed and proven `turnover > 0`!
     has_explicit_eligible = "eligible_symbols" in session.info
     raw_eligible = session.info.get("eligible_symbols", snapshots)
     eligible = {s for s in raw_eligible if s in PRIMARY_14_SYMBOLS}
-    due_sleeves: list[tuple[SleeveSpec, int]] = []
-    if raw_eligible != set() and eligible:
-        native_in_snaps = [s for s in eligible if s in snapshots]
-        for spec in SLEEVE_SPECS:
-            period_ms = spec.eval_hours * HOUR
-            end_s = (now // period_ms) * period_ms
-            if end_s + MINUTE <= now <= end_s + PORTFOLIO_WINDOW_MS and int(sleeves[spec.key].get("decision", 0)) != end_s:
-                # STRICT FRESHNESS BARRIER: NEVER trade on stale hourly data!
-                # Every active native symbol with a synced tracker MUST have `hourly_synced_at >= end_s`.
-                synced_vals = [snapshots[s].get("hourly_synced_at") for s in native_in_snaps]
-                all_fresh = bool(native_in_snaps) and all(v is None or int(v) >= end_s for v in synced_vals)
-                if all_fresh:
-                    due_sleeves.append((spec, end_s))
+    native_in_snaps = [s for s in eligible if s in snapshots] if (raw_eligible != set() and eligible) else []
 
-    if due_sleeves:
-        # Pre-parse closed 1m bars & exact boundary open prices (`turnover > 0` proof!)
-        boundary_px_by_end: dict[int, dict[str, Decimal]] = {}
-        for _, end_s in due_sleeves:
-            if end_s in boundary_px_by_end:
-                continue
+    boundary_px_by_end: dict[int, dict[str, Decimal]] = {}
+    feats_by_end: dict[int, dict[str, dict]] = {}
+
+    def _get_boundary_px(end_s: int) -> dict[str, Decimal]:
+        if end_s not in boundary_px_by_end:
             bmap: dict[str, Decimal] = {}
             for sym, snap in snapshots.items():
                 closed_1m = _parse_closed_1m_bars(snap)
-                open_px = _boundary_traded_open(closed_1m, end_s)
+                open_px = _boundary_traded_open(snap, closed_1m, end_s, now)
                 if open_px is not None:
                     bmap[sym] = open_px
             boundary_px_by_end[end_s] = bmap
+        return boundary_px_by_end[end_s]
 
-        # Close any sleeve holdings removed from eligible PRIMARY_14 universe ONLY when symbol has a traded bar
-        if has_explicit_eligible:
-            for spec, end_s in due_sleeves:
-                s_state = sleeves[spec.key]
-                bpx = boundary_px_by_end[end_s]
-                for sym, pos in list(s_state["positions"].items()):
-                    if sym not in eligible and sym in bpx:
-                        qty = D(pos["qty"])
-                        close_side = -1 if qty > 0 else 1
-                        exec_p = exec_price_with_slip(bpx[sym], close_side)
-                        fee = abs(qty) * exec_p * fee_rate_for(sym)
-                        pnl = qty * (exec_p - D(pos["entry"])) - fee
-                        s_state["realized"] = str(D(s_state["realized"]) + pnl)
-                        s_state["positions"].pop(sym, None)
-                        fill_events.append(FillEvent(
-                            sleeve=spec.key, symbol=sym, dq=-qty, exec_price=exec_p, fee=fee,
-                            reason="UNIVERSE_EXIT", event_time=end_s, quote_time=end_s,
-                        ))
-
-        # Compute exact 1h causal features once per unique boundary timestamp
-        feats_by_end: dict[int, dict[str, dict]] = {}
-        for _, end_s in due_sleeves:
-            if end_s in feats_by_end:
-                continue
+    def _get_features(end_s: int) -> dict[str, dict]:
+        if end_s not in feats_by_end:
             f_map: dict[str, dict] = {}
             for sym, snap in snapshots.items():
                 if sym not in PRIMARY_14_SYMBOLS:
@@ -1639,8 +1780,7 @@ def advance(
                     sym not in sleeves[k]["positions"] for k in ("alpha", "beta")
                 ):
                     continue
-                synced_at = snap.get("hourly_synced_at")
-                if synced_at is not None and int(synced_at) < end_s:
+                if not _hourly_is_fresh_for(snap, end_s):
                     continue
                 f = compute_asset_snapshot(
                     sym,
@@ -1652,27 +1792,103 @@ def advance(
                 if f is not None:
                     f_map[sym] = f
             feats_by_end[end_s] = f_map
+        return feats_by_end[end_s]
 
-        last_audit = dict(state.get("last_decision") or {})
-        any_computed = False
-        for spec, end_s in due_sleeves:
-            f_map = feats_by_end[end_s]
-            bpx = boundary_px_by_end[end_s]
-            if not f_map:
-                continue
-            any_computed = True
-            s_state = sleeves[spec.key]
+    fill_events: list[tuple[int, int, int, FillEvent]] = []
+    seq = 0
 
+    def _emit(ev: FillEvent) -> None:
+        nonlocal seq
+        seq += 1
+        # Order chronologically; at identical timestamp (e.g. boundary `end_s`), exits precede new entries.
+        fill_events.append((ev.event_time, 1 if ev.reason == "ENTRY" else 0, seq, ev))
+
+    account.status = "RUNNING"
+    last_audit = dict(state.get("last_decision") or {})
+    any_boundary_attempted = False
+    any_boundary_computed = False
+
+    for spec in SLEEVE_SPECS:
+        s_state = sleeves[spec.key]
+        _settle_pending_funding_claims(s_state, snapshots, now, account)
+
+        period_ms = spec.eval_hours * HOUR
+        end_s = (now // period_ms) * period_ms
+        in_window = (
+            bool(native_in_snaps)
+            and end_s <= now <= end_s + PORTFOLIO_WINDOW_MS
+            and int(s_state.get("decision", 0)) != end_s
+        )
+
+        if not in_window:
+            eq_s = _sleeve_equity(s_state, valid_quotes)
+            pk_s = D(s_state.get("peak_equity", s_state["initial_cap"]))
+            if eq_s > pk_s:
+                s_state["peak_equity"] = str(eq_s)
+            for ev in _advance_sleeve_stops_and_funding(
+                s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
+            ):
+                _emit(ev)
+            continue
+
+        # Phase 1: Advance ONLY strictly pre-boundary bars (`< end_s`) & funding up to `end_s` (settlement precedes open).
+        for ev in _advance_sleeve_stops_and_funding(
+            s_state,
+            spec,
+            snapshots,
+            valid_quotes,
+            ext_maps,
+            now,
+            account,
+            max_bar_ts=end_s - MINUTE,
+            allow_live=False,
+            funding_cutoff_min=end_s,
+        ):
+            _emit(ev)
+
+        all_fresh = all(_hourly_is_fresh_for(snapshots[s], end_s) for s in native_in_snaps)
+        if not all_fresh:
+            # Freeze cleanly at `< end_s` inside window until fresh closed hourly data arrives (no time travel).
+            continue
+
+        bpx = _get_boundary_px(end_s)
+        boundary_ready = (now >= end_s + MINUTE) or all(s in bpx for s in native_in_snaps)
+        if not boundary_ready:
+            # Inside opening minute `end_s`: wait until all active symbols trade or minute `end_s` closes.
+            continue
+
+        any_boundary_attempted = True
+
+        # Phase 2: Rebalance at exact boundary open `O[end_s]`.
+        if has_explicit_eligible:
+            for sym, pos in list(s_state["positions"].items()):
+                if sym not in eligible and sym in bpx:
+                    qty = D(pos["qty"])
+                    close_side = -1 if qty > 0 else 1
+                    exec_p = exec_price_with_slip(bpx[sym], close_side)
+                    fee = abs(qty) * exec_p * fee_rate_for(sym)
+                    pnl = qty * (exec_p - D(pos["entry"])) - fee
+                    s_state["realized"] = str(D(s_state["realized"]) + pnl)
+                    _record_pending_funding_claim(
+                        s_state, sym, qty,
+                        int(pos.get("last_funding_min", _floor_min(int(pos["opened"])))),
+                        end_s, bpx[sym], end_s,
+                    )
+                    s_state["positions"].pop(sym, None)
+                    _emit(FillEvent(
+                        sleeve=spec.key, symbol=sym, dq=-qty, exec_price=exec_p, fee=fee,
+                        reason="UNIVERSE_EXIT", event_time=end_s, quote_time=end_s,
+                    ))
+
+        f_map = _get_features(end_s)
+        if f_map:
+            any_boundary_computed = True
             for sym, pos in s_state["positions"].items():
                 if sym in f_map:
                     pos["ext_atr"] = round(float(f_map[sym]["ext_atr"]), 4)
                     pos["ext_atr_hour"] = end_s
 
-            # Mark sleeve equity at boundary open (matching `multi_engine.py` `eq_open`)
-            eq_quotes = {
-                sym: {"price": str(bpx[sym]), "timestamp": end_s}
-                for sym in bpx
-            }
+            eq_quotes = {sym: {"price": str(bpx[sym]), "timestamp": end_s} for sym in bpx}
             for sym, q in valid_quotes.items():
                 eq_quotes.setdefault(sym, q)
             eq_s = _sleeve_equity(s_state, eq_quotes)
@@ -1680,7 +1896,6 @@ def advance(
             s_state["peak_equity"] = str(pk_s)
             dd_s = float(max(D(0), 1 - eq_s / pk_s)) if pk_s > 0 else 0.0
 
-            # Separate untradable/zero-volume frozen holdings from tradable incumbents
             frozen_syms: set[str] = set()
             frozen_clusters: dict[int, int] = {}
             frozen_notional = D(0)
@@ -1712,7 +1927,7 @@ def advance(
                 max_picks=max(0, spec.top_k - len(frozen_syms)),
             )
 
-            # 2a. Phase 0: Exit rebalanceable sleeve positions that lost signal or flipped sign
+            # Exit incumbents that lost signal or flipped sign
             for sym in sorted(incumbents):
                 tgt_w = targets.get(sym, 0.0)
                 cur_side = incumbents[sym]
@@ -1724,13 +1939,18 @@ def advance(
                     fee = abs(qty) * exec_p * fee_rate_for(sym)
                     pnl = qty * (exec_p - D(pos["entry"])) - fee
                     s_state["realized"] = str(D(s_state["realized"]) + pnl)
+                    _record_pending_funding_claim(
+                        s_state, sym, qty,
+                        int(pos.get("last_funding_min", _floor_min(int(pos["opened"])))),
+                        end_s, bpx[sym], end_s,
+                    )
                     rsn = "OPPOSITE_SIGNAL" if (tgt_w != 0.0 and sym not in cooldown_syms) else "TREND_EXIT"
-                    fill_events.append(FillEvent(
+                    _emit(FillEvent(
                         sleeve=spec.key, symbol=sym, dq=-qty, exec_price=exec_p, fee=fee,
                         reason=rsn, event_time=end_s, quote_time=end_s,
                     ))
 
-            # 2b. Phase 1: Open ONLY new positions (`open_close_only=True`) within post-fee <= 1.00x sleeve cap
+            # Open new positions (`open_close_only=True`) within post-fee <= 1.00x sleeve cap
             for sym, w in targets.items():
                 if len(s_state["positions"]) >= spec.top_k:
                     break
@@ -1769,7 +1989,8 @@ def advance(
                 )
                 r_px = max(exec_p * D(str(max(0.008, r_unit))), D("1e-9"))
                 stop_px = exec_p - D(side) * D(str(spec.sl_r)) * r_px
-                # Note: `end_s` minute bar is already closed at evaluation time, so subsequent 1m replay starts at `end_s + MINUTE`
+                # Start `peak_bar = end_s - MINUTE` and `live_quote_time = end_s - 1` so the opening minute
+                # itself is fully monitored; `last_funding_min = end_s` excludes same-minute pre-open settlement.
                 s_state["positions"][sym] = {
                     "qty": str(qty),
                     "entry": str(exec_p),
@@ -1778,20 +1999,21 @@ def advance(
                     "peak_px": str(exec_p),
                     "bar_peak_px": str(exec_p),
                     "live_peak_px": str(exec_p),
-                    "peak_bar": end_s,
+                    "peak_bar": end_s - MINUTE,
                     "stop_px": str(stop_px),
                     "bar_stop_px": str(stop_px),
                     "live_stop_px": str(stop_px),
                     "stage": 0,
                     "bar_stage": 0,
                     "live_stage": 0,
-                    "live_quote_time": now,
+                    "live_quote_time": end_s - 1,
+                    "last_funding_min": end_s,
                     "last_funding_ts": end_s,
                     "ext_atr": round(float(f["ext_atr"]), 4),
                     "ext_atr_hour": end_s,
                     "mark_px": str(exec_p),
                 }
-                fill_events.append(FillEvent(
+                _emit(FillEvent(
                     sleeve=spec.key, symbol=sym, dq=qty, exec_price=exec_p, fee=fee,
                     reason="ENTRY", event_time=end_s, quote_time=end_s,
                 ))
@@ -1805,15 +2027,23 @@ def advance(
             }
             account.decision = max(int(account.decision or 0), end_s)
 
-        if not any_computed and not open_trades and not any(sleeves[k]["positions"] for k in ("alpha", "beta")):
-            account.status = "WAITING_BARS"
-        state["last_decision"] = last_audit
-    elif not open_trades and not any(sleeves[k]["positions"] for k in ("alpha", "beta")):
-        # If no positions and we haven't had our first completed evaluation yet, report WAITING_BARS clearly
-        if all(int(sleeves[k].get("decision", 0)) == 0 for k in ("alpha", "beta")):
-            account.status = "WAITING_BARS"
+        # Phase 3: Monitor opening minute `end_s` and all subsequent bars/quotes up to `now`.
+        _ensure_ext_maps(set(s_state["positions"]))
+        for ev in _advance_sleeve_stops_and_funding(
+            s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
+        ):
+            _emit(ev)
 
-    # 3. Replay all real sleeve FillEvents onto unified net `SimulationTrade` rows
-    _apply_fill_events_to_net_trades(session, account, open_trades, fill_events, sleeves, valid_quotes, now)
+    if any_boundary_computed:
+        state["last_decision"] = last_audit
+    elif (any_boundary_attempted or all(int(sleeves[k].get("decision", 0)) == 0 for k in ("alpha", "beta"))) and (
+        not open_trades and not any(sleeves[k]["positions"] for k in ("alpha", "beta"))
+    ):
+        account.status = "WAITING_BARS"
+
+    fill_events.sort(key=lambda item: (item[0], item[1], item[2]))
+    _apply_fill_events_to_net_trades(
+        session, account, open_trades, [item[3] for item in fill_events], sleeves, valid_quotes, now,
+    )
     state["sleeves"] = sleeves
     account.signal_state = state

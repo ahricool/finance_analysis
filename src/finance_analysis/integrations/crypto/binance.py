@@ -160,33 +160,47 @@ class BinanceClient:
             result[timestamp] = {**bar, "taker_buy_turnover": min(tbq, bar["turnover"]) if bar["turnover"] > 0 else 0.0}
         return [result[key] for key in sorted(result)]
 
-    async def funding_history(self, symbol, start=None, limit=100, end=None):
-        """Fetch validated public USD-M historical funding rate settlements (including markPrice)."""
-        params = {"symbol": symbol, "limit": limit}
-        if start is not None:
-            params["startTime"] = start
-        if end is not None:
-            params["endTime"] = end
-        rows = await self._get("/fapi/v1/fundingRate", params)
+    async def funding_history(self, symbol, start=None, limit=1000, end=None):
+        """Fetch paginated public USD-M historical funding settlements (including markPrice)."""
+        page_limit = max(1, min(int(limit), 1000))
         result = {}
-        for row in rows:
-            try:
-                ts = int(row["fundingTime"])
-                rate = number(row["fundingRate"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            mark_price = None
-            raw_mp = row.get("markPrice")
-            if raw_mp not in (None, ""):
+        cursor = start
+        for _ in range(10):
+            params = {"symbol": symbol, "limit": page_limit}
+            if cursor is not None:
+                params["startTime"] = cursor
+            if end is not None:
+                params["endTime"] = end
+            rows = await self._get("/fapi/v1/fundingRate", params)
+            max_ts = None
+            for row in rows:
                 try:
-                    mp_val = number(raw_mp)
-                    if mp_val > 0:
-                        mark_price = mp_val
-                except (TypeError, ValueError):
-                    mark_price = None
-            if start is not None and ts < start:
-                continue
-            if end is not None and ts > end:
-                continue
-            result[ts] = {"timestamp": ts, "rate": rate, "mark_price": mark_price}
+                    ts = int(row["fundingTime"])
+                    rate = number(row["fundingRate"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if max_ts is None or ts > max_ts:
+                    max_ts = ts
+                mark_price = None
+                raw_mp = row.get("markPrice")
+                if raw_mp not in (None, ""):
+                    try:
+                        mp_val = number(raw_mp)
+                        if mp_val > 0:
+                            mark_price = mp_val
+                    except (TypeError, ValueError):
+                        mark_price = None
+                if start is not None and ts < start:
+                    continue
+                if end is not None and ts > end:
+                    continue
+                result[ts] = {"timestamp": ts, "rate": rate, "mark_price": mark_price}
+            if cursor is None or len(rows) < page_limit or max_ts is None:
+                break
+            if end is not None and max_ts >= end:
+                break
+            next_cursor = max_ts + 1
+            if next_cursor <= cursor:
+                break
+            cursor = next_cursor
         return [result[key] for key in sorted(result)]

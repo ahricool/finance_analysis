@@ -949,6 +949,7 @@ async def load_market_snapshots(
         _HOURLY_CACHE.set_symbols(symbols)
 
     snapshots: dict[str, dict] = {}
+    cur_min = (now // MINUTE) * MINUTE
     for idx, sym in enumerate(symbols):
         q_raw, m_raw, b_raw = raw[3 * idx], raw[3 * idx + 1], raw[3 * idx + 2]
         try:
@@ -970,10 +971,18 @@ async def load_market_snapshots(
             synced_at, h_rows, f_rows = _HOURLY_CACHE.get(sym)
         else:
             synced_at, h_rows, f_rows = None, [], []
+        current_bar = next(
+            (
+                bar for bar in reversed(minutes_all[idx])
+                if isinstance(bar, dict) and bar.get("timestamp") == cur_min
+            ),
+            None,
+        )
         snapshots[sym] = {
             "symbol": sym,
             "quote": quote if isinstance(quote, dict) else None,
             "bars": confirmed(minutes_all[idx], now),
+            "current_bar": current_bar,
             "daily": daily_map.get(sym, []),
             "hourly": h_rows,
             "hourly_synced_at": synced_at if include_hourly else None,

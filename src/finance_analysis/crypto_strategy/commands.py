@@ -200,11 +200,11 @@ def execution_state(env, period, revision):
 
 
 def filled_revisions(env, period):
-    """Latest filled MARKET revision per symbol in this period (for untouched-symbol anti-drift)."""
+    """Latest fully FILLED MARKET revision per symbol in this period (for untouched-symbol anti-drift)."""
     with scope(env) as session:
         latest = {}
         for row in fills(session, env, period):
-            if row.action != "MARKET" or row.revision is None:
+            if row.action != "MARKET" or row.revision is None or row.status != "FILLED":
                 continue
             if Decimal(row.payload.get("filled", "0")) > 0:
                 prev = latest.get(row.symbol, 0)

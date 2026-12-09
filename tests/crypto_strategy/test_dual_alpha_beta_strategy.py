@@ -286,6 +286,7 @@ def test_p1_1_intrabar_rally_no_retroactive_false_stop_and_latest_hourly_ext_atr
         ))
 
     recent_bar = _make_1m_bar(m5 - MINUTE, 100.0, 100.5, 99.5, 100.0, turnover=50_000.0)
+    forming_m5 = _make_1m_bar(m5, 100.0, 120.0, 99.0, 120.0, turnover=80_000.0, closed=False)
 
     # Tick A (10:05:40): intrabar live 5s quote rallies to 120.0 -> live_stop raises to 101.75 (bar_stop MUST stay 85.0!)
     with factory.begin() as session:
@@ -294,6 +295,7 @@ def test_p1_1_intrabar_rally_no_retroactive_false_stop_and_latest_hourly_ext_atr
                 "symbol": "BTCUSDT",
                 "quote": {"price": "120.0", "timestamp": m5 + 40_000},
                 "bars": [recent_bar],
+                "current_bar": forming_m5,
                 "daily": [],
                 "hourly": [],
                 "funding_history": [],
@@ -308,12 +310,14 @@ def test_p1_1_intrabar_rally_no_retroactive_false_stop_and_latest_hourly_ext_atr
     # Tick B (10:06:05): minute m5 closes with earlier low=99.0 (< live_stop 101.75, > bar_stop 85.0) and close=118.0!
     # MUST NOT retroactively stop out!
     bar_m5 = _make_1m_bar(m5, 100.0, 120.0, 99.0, 118.0, turnover=100_000.0)
+    forming_m6 = _make_1m_bar(m5 + MINUTE, 118.0, 118.5, 117.5, 118.0, turnover=50_000.0, closed=False)
     with factory.begin() as session:
         snaps = {
             "BTCUSDT": {
                 "symbol": "BTCUSDT",
                 "quote": {"price": "118.0", "timestamp": m5 + MINUTE + 4_000},
                 "bars": [recent_bar, bar_m5],
+                "current_bar": forming_m6,
                 "daily": [],
                 "hourly": [],
                 "funding_history": [],
@@ -333,6 +337,7 @@ def test_p1_1_intrabar_rally_no_retroactive_false_stop_and_latest_hourly_ext_atr
                 "symbol": "BTCUSDT",
                 "quote": {"price": "100.5", "timestamp": m5 + MINUTE - 2_000},
                 "bars": [recent_bar, bar_m5],
+                "current_bar": forming_m6,
                 "daily": [],
                 "hourly": [],
                 "funding_history": [],
@@ -384,13 +389,15 @@ def test_p1_1_intrabar_rally_no_retroactive_false_stop_and_latest_hourly_ext_atr
         # Peak 130 -> gain = 6R >= 4.8R -> climax trail = 130 - 0.70 * 2.40 * 5.0 = 130 - 8.4 = 121.6!
         assert abs(Decimal(pos["bar_stop_px"]) - Decimal("121.6")) < Decimal("1e-9")
 
-    # Tick E (11:05:10): forward live quote drops to 121.0 <= 121.6 -> legitimate forward-only RATCHET_TRAIL stop!
+    # Tick E (11:05:10): forward live quote drops to 121.0 <= 121.6 on active minute -> legitimate RATCHET_TRAIL stop!
+    forming_11_5 = _make_1m_bar(t_11 + 5 * MINUTE, 128.0, 128.0, 121.0, 121.0, turnover=50_000.0, closed=False)
     with factory.begin() as session:
         snaps = {
             "BTCUSDT": {
                 "symbol": "BTCUSDT",
                 "quote": {"price": "121.0", "timestamp": t_11 + 5 * MINUTE + 9_000},
                 "bars": [bar_11],
+                "current_bar": forming_11_5,
                 "daily": [],
                 "hourly": [*calm_h, *surge_bars],
                 "funding_history": [],
@@ -1004,7 +1011,7 @@ def test_legacy_pr586_state_migration_and_max_loss_cleanup(db):
         assert acct.realized == Decimal("10.0"), "Legacy upgrade must NOT retroactively settle historical funding!"
         pos = acct.signal_state["sleeves"]["alpha"]["positions"]["BTCUSDT"]
         assert pos["bar_stop_px"] == "90.0" and pos["live_stop_px"] == "90.0"
-        assert pos["last_funding_ts"] == t_now
+        assert pos["last_funding_min"] == (t_now // MINUTE) * MINUTE
         trade = session.scalar(select(SimulationTrade).where(SimulationTrade.closed.is_(None)))
         assert "deadband" not in (trade.profile or {})
 
@@ -1184,4 +1191,407 @@ def test_p1_7_load_market_snapshots_nonblocking(monkeypatch):
     assert snaps["BTCUSDT"]["hourly_synced_at"] == t_h
     assert len(snaps["BTCUSDT"]["hourly"]) == 1
     assert len(snaps["BTCUSDT"]["funding_history"]) == 1
+
+
+def test_chronology_opening_minute_stop_boundary_exit_and_forming_open(db):
+    """Verify strict causality: opening-minute stop catches flash crash; boundary exit precedes minute-end dip; forming open works."""
+    factory, _ = db
+    base_day = (1_796_000_000_000 // DAY) * DAY
+    t_08 = base_day + 8 * HOUR
+    t_16 = base_day + 16 * HOUR
+    rows_bull = _make_hourly_series(t_08, n_bars=800, drift=0.0012, vol=0.003, buy_ratio=0.66)
+    px0 = rows_bull[-1]["close"]
+
+    with factory.begin() as session:
+        session.add(FuturesContract(symbol="BTCUSDT", category="COIN"))
+
+    # 1) Delayed boundary open at 100 with opening-minute dip to low=50 and recovery to close=100 -> MUST hit INITIAL_STOP!
+    crash_bar = _make_1m_bar(t_08, px0, px0 * 1.01, px0 * 0.50, px0, turnover=500_000.0, closed=True)
+    with factory.begin() as session:
+        snaps = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px0), "timestamp": t_08 + MINUTE + 4_000},
+                "bars": [crash_bar],
+                "daily": [],
+                "hourly": rows_bull,
+                "hourly_synced_at": t_08,
+                "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps, t_08 + MINUTE + 5_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert "BTCUSDT" not in acct.signal_state["sleeves"]["alpha"]["positions"], "Opening-minute stop was missed!"
+        closed = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_not(None))))
+        assert len(closed) == 1 and closed[0].reason == "INITIAL_STOP"
+        _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps["BTCUSDT"]["quote"]})
+
+    # 2) Immediate forming-bar boundary open inside `end_s` minute (`now = t_16 + 5s`), then old incumbent exit beats minute-end dip!
+    rows_bull_16 = _make_hourly_series(t_16, n_bars=800, drift=0.0012, vol=0.003, buy_ratio=0.66)
+    px16 = rows_bull_16[-1]["close"]
+    forming_16 = _make_1m_bar(t_16, px16, px16 * 1.002, px16 * 0.999, px16, turnover=200_000.0, closed=False)
+    with factory.begin() as session:
+        snaps_form = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px16), "timestamp": t_16 + 4_000},
+                "bars": [],
+                "current_bar": forming_16,
+                "daily": [],
+                "hourly": rows_bull_16,
+                "hourly_synced_at": t_16,
+                "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_form, t_16 + 5_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert "BTCUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"], "Forming bar with turnover>0 should open immediately"
+
+    # 3) At next 8h boundary (t_24), hourly signal flips bearish -> old incumbent MUST exit at O[t_24] (NOT get stopped by dip later in minute t_24!),
+    # even when hourly data arrives 10s late while live quote already dipped below stop at t_24 + 5s!
+    t_24 = base_day + 24 * HOUR
+    rows_bear_24 = _make_hourly_series(t_24, n_bars=800, drift=-0.0015, vol=0.003, buy_ratio=0.32, start_px=200.0)
+    px24 = rows_bear_24[-1]["close"]
+    forming_24 = _make_1m_bar(t_24, px24, px24, px24 * 0.50, px24 * 0.50, turnover=200_000.0, closed=False)
+    with factory.begin() as session:
+        # At t_24 + 5s, hourly cache is NOT yet fresh -> boundary MUST freeze (no premature 5s stop before t_24 signal!)
+        snaps_wait = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px24 * 0.50), "timestamp": t_24 + 4_000},
+                "bars": [],
+                "current_bar": forming_24,
+                "daily": [],
+                "hourly": rows_bear_24[:-1],
+                "hourly_synced_at": t_24 - HOUR,
+                "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_wait, t_24 + 5_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert "BTCUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"], "Must freeze at < end_s while waiting for fresh hourly"
+
+    # At t_24 + 10s, fresh hourly arrives -> old long exits cleanly at O[t_24] = px24 with OPPOSITE_SIGNAL (NOT stop at 0.5*px24!)
+    with factory.begin() as session:
+        snaps_go = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px24 * 0.99), "timestamp": t_24 + 9_000},
+                "bars": [],
+                "current_bar": _make_1m_bar(t_24, px24, px24, px24 * 0.98, px24 * 0.99, turnover=200_000.0, closed=False),
+                "daily": [],
+                "hourly": rows_bear_24,
+                "hourly_synced_at": t_24,
+                "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_go, t_24 + 10_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        closed = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_not(None)).order_by(SimulationTrade.id)))
+        assert closed[-1].reason in ("OPPOSITE_SIGNAL", "TREND_EXIT")
+        assert abs(closed[-1].exit - dab.exec_price_with_slip(Decimal(str(px24)), -1)) < Decimal("1e-9")
+        _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps_go["BTCUSDT"]["quote"]})
+
+
+def test_active_trading_requires_current_minute_not_previous_bars(db):
+    """Previous two minutes having volume must NOT allow 5s live stop when current minute has zero turnover."""
+    factory, _ = db
+    base_day = (1_796_000_000_000 // DAY) * DAY
+    t0 = base_day + 10 * HOUR
+    m5 = t0 + 5 * MINUTE
+
+    with factory.begin() as session:
+        session.add(FuturesContract(symbol="NVDAUSDT", category="STOCK"))
+        session.add(SimulationAccount(
+            strategy=DUAL_ALPHA_BETA, started=t0, evaluated=m5 - 1_000, realized=Decimal(0),
+            status="RUNNING", decision=t0,
+            signal_state={
+                "sleeves": {
+                    "alpha": {
+                        "initial_cap": "500", "realized": "0", "peak_equity": "500", "decision": t0,
+                        "positions": {
+                            "NVDAUSDT": {
+                                "qty": "2.0", "entry": "100.0", "opened": t0, "r_px": "5.0",
+                                "peak_px": "100.0", "bar_peak_px": "100.0", "live_peak_px": "100.0",
+                                "peak_bar": m5 - MINUTE, "stop_px": "90.0", "bar_stop_px": "90.0", "live_stop_px": "90.0",
+                                "stage": 0, "bar_stage": 0, "live_stage": 0,
+                                "live_quote_time": m5 - 1, "last_funding_min": t0, "ext_atr": 0.0, "mark_px": "100.0",
+                            }
+                        },
+                        "cooldowns": {}, "pending_funding": [],
+                    },
+                    "beta": dab._init_sleeve_state(Decimal("500")),
+                }
+            },
+        ))
+        session.add(SimulationTrade(
+            strategy=DUAL_ALPHA_BETA, symbol="NVDAUSDT", opened=t0, entry=Decimal("100.0"),
+            quantity=Decimal("2.0"), profile={"mark_price": "100.0", "mark_time": m5 - 1_000, "stop_price": "90.0"}, stage=0,
+        ))
+
+    prev_bars = [
+        _make_1m_bar(m5 - 2 * MINUTE, 100.0, 101.0, 99.0, 100.0, turnover=1_000_000.0, closed=True),
+        _make_1m_bar(m5 - MINUTE, 100.0, 101.0, 99.0, 100.0, turnover=1_000_000.0, closed=True),
+    ]
+    # Current minute m5 has zero turnover (market just closed/halted!) -> quote piercing 90 MUST NOT trigger stop!
+    with factory.begin() as session:
+        snaps_halted = {
+            "NVDAUSDT": {
+                "symbol": "NVDAUSDT",
+                "quote": {"price": "80.0", "timestamp": m5 + 10_000},
+                "bars": prev_bars,
+                "current_bar": _make_1m_bar(m5, 100.0, 100.0, 100.0, 100.0, turnover=0.0, closed=False),
+                "daily": [], "hourly": [], "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_halted, m5 + 12_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert "NVDAUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"]
+
+    # Once current minute m5 prints real turnover > 0, live 5s stop DOES trigger!
+    with factory.begin() as session:
+        snaps_active = {
+            "NVDAUSDT": {
+                "symbol": "NVDAUSDT",
+                "quote": {"price": "80.0", "timestamp": m5 + 20_000},
+                "bars": prev_bars,
+                "current_bar": _make_1m_bar(m5, 100.0, 100.0, 80.0, 80.0, turnover=50_000.0, closed=False),
+                "daily": [], "hourly": [], "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_active, m5 + 22_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert "NVDAUSDT" not in acct.signal_state["sleeves"]["alpha"]["positions"]
+
+
+def test_funding_floored_minute_pre_open_delayed_post_close_claim_and_pagination(db):
+    """Delayed HH:00:00.005 funding settles for old closed position via pending claim, never charges new same-minute open, and paginates."""
+    factory, _ = db
+    base_day = (1_796_000_000_000 // DAY) * DAY
+    t_00 = base_day
+    t_08 = base_day + 8 * HOUR
+
+    # 1) Pagination test on BinanceClient.funding_history
+    client = BinanceClient()
+    pages_seen = []
+    all_rows = [
+        {"symbol": "BTCUSDT", "fundingTime": t_00 + i * HOUR, "fundingRate": "0.0001", "markPrice": str(100 + i)}
+        for i in range(5)
+    ]
+
+    async def fake_get(path, params=None):
+        assert path == "/fapi/v1/fundingRate"
+        pages_seen.append(dict(params))
+        st = params.get("startTime", 0)
+        en = params.get("endTime", 10**18)
+        lim = params["limit"]
+        return [r for r in all_rows if st <= r["fundingTime"] <= en][:lim]
+
+    client._get = fake_get
+    paginated = asyncio.run(client.funding_history("BTCUSDT", start=t_00, limit=2, end=t_00 + 4 * HOUR))
+    asyncio.run(client.close())
+    assert len(paginated) == 5 and len(pages_seen) == 3
+
+    # 2) Old Alpha long BTCUSDT closes at t_08 (OPPOSITE_SIGNAL) & new Alpha short BTCUSDT opens at t_08 BEFORE 08:00:00.005 funding arrives!
+    with factory.begin() as session:
+        session.add(FuturesContract(symbol="BTCUSDT", category="COIN"))
+        session.add(SimulationAccount(
+            strategy=DUAL_ALPHA_BETA, started=t_00, evaluated=t_08 - MINUTE, realized=Decimal(0),
+            status="RUNNING", decision=t_00,
+            signal_state={
+                "sleeves": {
+                    "alpha": {
+                        "initial_cap": "500", "realized": "0", "peak_equity": "500", "decision": t_00,
+                        "positions": {
+                            "BTCUSDT": {
+                                "qty": "2.0", "entry": "100.0", "opened": t_00, "r_px": "5.0",
+                                "peak_px": "100.0", "bar_peak_px": "100.0", "live_peak_px": "100.0",
+                                "peak_bar": t_08 - MINUTE, "stop_px": "85.0", "bar_stop_px": "85.0", "live_stop_px": "85.0",
+                                "stage": 0, "bar_stage": 0, "live_stage": 0,
+                                "live_quote_time": t_08 - 1, "last_funding_min": t_00, "ext_atr": 0.0, "mark_px": "100.0",
+                            }
+                        },
+                        "cooldowns": {}, "pending_funding": [],
+                    },
+                    "beta": dab._init_sleeve_state(Decimal("500")),
+                }
+            },
+        ))
+        session.add(SimulationTrade(
+            strategy=DUAL_ALPHA_BETA, symbol="BTCUSDT", opened=t_00, entry=Decimal("100.0"),
+            quantity=Decimal("2.0"), profile={"mark_price": "100.0", "mark_time": t_08 - MINUTE, "stop_price": "85.0"}, stage=0,
+        ))
+
+    rows_bear = _make_hourly_series(t_08, n_bars=800, drift=-0.0015, vol=0.003, buy_ratio=0.32, start_px=250.0)
+    px8 = rows_bear[-1]["close"]
+    forming_8 = _make_1m_bar(t_08, px8, px8 * 1.001, px8 * 0.999, px8, turnover=200_000.0, closed=False)
+    with factory.begin() as session:
+        snaps_pre = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px8), "timestamp": t_08 + 4_000},
+                "bars": [], "current_bar": forming_8, "daily": [],
+                "hourly": rows_bear, "hourly_synced_at": t_08, "funding_history": [],
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_pre, t_08 + 5_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert Decimal(acct.signal_state["sleeves"]["alpha"]["positions"]["BTCUSDT"]["qty"]) < 0
+        assert len(acct.signal_state["sleeves"]["alpha"]["pending_funding"]) == 1
+        realized_before_late_fund = acct.realized
+
+    # Late funding stamped `t_08 + 5` (08:00:00.005, floored to `t_08`) arrives at t_08 + 35s:
+    # MUST settle ONLY for old closed +2.0 long (`-2.0 * 105.0 * 0.001 = -0.21`), NOT for new short opened at t_08!
+    late_fund = [{"timestamp": t_08 + 5, "rate": 0.001, "mark_price": 105.0}]
+    with factory.begin() as session:
+        snaps_late = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px8), "timestamp": t_08 + 34_000},
+                "bars": [], "current_bar": forming_8, "daily": [],
+                "hourly": rows_bear, "hourly_synced_at": t_08, "funding_history": late_fund,
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_late, t_08 + 35_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        expected_old_fpnl = -Decimal("2.0") * Decimal("105.0") * Decimal("0.001")
+        assert abs((acct.realized - realized_before_late_fund) - expected_old_fpnl) < Decimal("1e-9")
+        assert acct.signal_state["sleeves"]["alpha"]["pending_funding"] == []
+        _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps_late["BTCUSDT"]["quote"]})
+
+    # Replaying another tick (restart) settles ZERO additional funding!
+    with factory.begin() as session:
+        snaps_replay = {
+            "BTCUSDT": {
+                "symbol": "BTCUSDT",
+                "quote": {"price": str(px8), "timestamp": t_08 + 44_000},
+                "bars": [], "current_bar": forming_8, "daily": [],
+                "hourly": rows_bear, "hourly_synced_at": t_08, "funding_history": late_fund,
+            }
+        }
+        advance_portfolio(session, DUAL_ALPHA_BETA, snaps_replay, t_08 + 45_000)
+        acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert abs((acct.realized - realized_before_late_fund) - expected_old_fpnl) < Decimal("1e-9")
+
+
+def test_cache_rejects_empty_or_stale_http200_and_caches_ext_atr_per_hour(monkeypatch):
+    """Empty/stale HTTP 200 must NOT advance synced_hour; ext_atr computes once per (symbol, hour)."""
+    base_day = (1_796_000_000_000 // DAY) * DAY
+    t_08 = base_day + 8 * HOUR
+    rows_full = _make_hourly_series(t_08, n_bars=200, drift=0.001, vol=0.003)
+    rows_stale = rows_full[:-1]  # Missing `t_08 - HOUR` bar!
+
+    class StaleThenFreshClient:
+        def __init__(self):
+            self.mode = "empty"
+            self.fund_calls = 0
+
+        async def hourly_klines(self, sym, start, limit=1000, end=None):
+            if self.mode == "empty":
+                return []
+            if self.mode == "stale":
+                return rows_stale
+            return rows_full
+
+        async def funding_history(self, sym, start=None, limit=1000, end=None):
+            self.fund_calls += 1
+            if self.fund_calls < 4:
+                return [{"timestamp": t_08 - 8 * HOUR, "rate": 0.0001, "mark_price": 100.0}]
+            return [
+                {"timestamp": t_08 - 8 * HOUR, "rate": 0.0001, "mark_price": 100.0},
+                {"timestamp": t_08 + 4, "rate": 0.0002, "mark_price": 101.0},
+            ]
+
+        async def close(self):
+            pass
+
+    async def check():
+        cli = StaleThenFreshClient()
+        cache = dab.HourlyFundingCache(client_factory=lambda: cli)
+        cache.set_symbols(["BTCUSDT"])
+
+        # Empty HTTP 200 -> synced_hour stays 0!
+        n0 = await cache.refresh_due_once(t_08 + 5_000, client=cli)
+        assert n0 == 0 and cache.get("BTCUSDT")[0] == 0
+
+        # Stale HTTP 200 missing `t_08 - HOUR` -> synced_hour still < t_08!
+        cache._failures.clear()
+        cli.mode = "stale"
+        n1 = await cache.refresh_due_once(t_08 + 6_000, client=cli)
+        assert n1 == 0 and cache.get("BTCUSDT")[0] < t_08
+
+        # Fresh bar arrives -> synced_hour == t_08, and funding follow-up scheduled because t_08 funding not published yet!
+        cache._failures.clear()
+        cli.mode = "fresh"
+        n2 = await cache.refresh_due_once(t_08 + 7_000, client=cli)
+        assert n2 == 1 and cache.get("BTCUSDT")[0] == t_08
+        assert "BTCUSDT" in cache._funding_followups
+
+        # Trigger follow-up -> late `t_08 + 4` funding merged and follow-up cleared!
+        cache._funding_followups["BTCUSDT"] = (t_08, 1, 0.0)
+        n3 = await cache.refresh_due_once(t_08 + 38_000, client=cli)
+        assert n3 == 1 and "BTCUSDT" not in cache._funding_followups
+        assert any(r["timestamp"] == t_08 + 4 for r in cache.get("BTCUSDT")[2])
+
+    asyncio.run(check())
+
+    # Verify `_cached_ext_atr_map` computes ONCE per `(symbol, hour_now)` across repeated 5s ticks
+    dab._EXT_ATR_CACHE.clear()
+    calls = 0
+    orig = dab.latest_closed_ext_atr_map
+
+    def counted(hourly_rows, end):
+        nonlocal calls
+        calls += 1
+        return orig(hourly_rows, end)
+
+    monkeypatch.setattr(dab, "latest_closed_ext_atr_map", counted)
+    for _ in range(5):
+        m1 = dab._cached_ext_atr_map("BTCUSDT", rows_full, t_08)
+        assert t_08 in m1
+    assert calls == 1
+    # Advancing to next hour triggers exactly one recomputation
+    dab._cached_ext_atr_map("BTCUSDT", rows_full, t_08 + HOUR)
+    assert calls == 2
+
+
+def test_unfilled_qty_revision_retains_retry_within_window(db):
+    """If a previous revision failed or partially filled (not FILLED), untouched symbol retains retry capability within 180s."""
+    from finance_analysis.crypto_strategy import commands
+
+    _, scope = db
+    now_dt = utc_now()
+    now_ms = int(now_dt.timestamp() * 1000)
+    rev1 = now_ms - 20_000
+    rev2 = now_ms - 5_000
+
+    with scope() as session:
+        session.add(PaperTradeControl(id=1, enabled=True, updated_at=now_dt - timedelta(seconds=60)))
+        period = CryptoStrategyPeriod(
+            environment="paper", strategy=DUAL_ALPHA_BETA, actor_id=1,
+            started_at=now_dt - timedelta(seconds=60), start_equity=Decimal("1000"),
+        )
+        session.add(period)
+        session.flush()
+        pid = period.id
+        # Rev1 fully filled BTCUSDT -> counts in filled_revisions
+        session.add(ContractExecution(
+            id="cmd-btc-r1", environment="paper", period_id=pid, revision=rev1,
+            symbol="BTCUSDT", action="MARKET", status="FILLED",
+            payload={"filled": "2.0", "order": {"side": "BUY"}, "strategy": DUAL_ALPHA_BETA},
+            created_at=now_dt, updated_at=now_dt,
+        ))
+        # Rev2 FAILED / partial EXPIRED on BTCUSDT -> MUST NOT advance filled_revisions!
+        session.add(ContractExecution(
+            id="cmd-btc-r2", environment="paper", period_id=pid, revision=rev2,
+            symbol="BTCUSDT", action="MARKET", status="EXPIRED",
+            payload={"filled": "0.1", "order": {"side": "BUY"}, "strategy": DUAL_ALPHA_BETA},
+            created_at=now_dt, updated_at=now_dt,
+        ))
+
+    filled_rev = commands.filled_revisions("paper", pid)
+    assert filled_rev.get("BTCUSDT") == rev1
+    assert filled_rev.get("BTCUSDT", 0) < rev2
+
+
 
