@@ -26,7 +26,7 @@ TR_EQUIV_MULT = 1.32
 EMA_SPANS = (24.0, 48.0, 96.0, 192.0, 384.0, 768.0)
 EMA_ALPHAS = tuple(2.0 / (span + 1.0) for span in EMA_SPANS)
 ST_MULTS = (2.0, 2.8, 3.5)
-MIN_HOURLY_BARS = 168
+MIN_HOURLY_BARS = 36
 PORTFOLIO_WINDOW_MS = 180_000
 # Research ignores simulated fills below 5 USDT in a 100,000 USDT sleeve.
 MIN_FILL_FRACTION_OF_INITIAL_CAPITAL = D(5) / D(100_000)
@@ -536,19 +536,11 @@ def compute_asset_snapshot(
     bars = _parse_hourly_bars(hourly_rows, end)
     if len(bars) < MIN_HOURLY_BARS:
         return None
-    # Require fresh last hourly bar within 72h (handles TradFi weekend closures cleanly)
-    if end - (bars[-1][0] + HOUR) > 72 * HOUR:
+    # The reference risk matrix is unavailable on an untraded hour.
+    if bars[-1][0] + HOUR != end or bars[-1][6] <= 0:
         return None
 
     t_count = len(bars)
-    last_valid_t = -1
-    for t in range(t_count - 1, -1, -1):
-        if bars[t][6] > 0.0 and bars[t][4] > 0.0 and bars[t][1] > 0.0:
-            last_valid_t = t
-            break
-    if last_valid_t < 47:
-        return None
-
     ts_list = [b[0] for b in bars]
     ann_fr_list = _causal_annualized_funding_series(ts_list, funding_rows, live_funding_rate)
 
@@ -712,8 +704,7 @@ def compute_asset_snapshot(
             st_sum *= 0.45
         st_score_cur = st_sum
 
-        # Compute full tail indicators on the last valid hourly bar (even if trailing hours are weekend-quiet)
-        if t == last_valid_t:
+        if t == t_count - 1:
             d_std = max(ct * (r24 / TR_EQUIV_MULT), ct * 0.005)
             e1 = _clip((ema[0] - ema[2]) / (d_std * 1.15), -2.0, 2.0)
             e2 = _clip((ema[1] - ema[3]) / (d_std * 1.60), -2.0, 2.0)
@@ -768,7 +759,7 @@ def compute_asset_snapshot(
             else:
                 r_down_cur = r_up_cur = r24
 
-    if valid_bars < 48 or last_close <= 0.0:
+    if valid_bars < MIN_HOURLY_BARS or last_close <= 0.0:
         return None
 
     return {
@@ -1939,7 +1930,16 @@ def advance(
                     ))
 
         f_map = _get_features(end_s)
-        if f_map:
+        # A holding can trade again after a quiet hour. Its unavailable risk score
+        # leaves it outside the selected portfolio, so it exits at the traded open.
+        quiet_incumbents = {
+            sym for sym in (s_state["positions"].keys() & bpx.keys()) - f_map.keys()
+            if any(
+                row.get("timestamp") == end_s - HOUR and row.get("turnover") == 0
+                for row in reversed(snapshots[sym].get("hourly") or [])
+            )
+        }
+        if f_map or quiet_incumbents:
             any_boundary_computed = True
             for sym, pos in s_state["positions"].items():
                 if sym in f_map:
@@ -1959,7 +1959,7 @@ def advance(
             frozen_notional = D(0)
             incumbents: dict[str, int] = {}
             for sym, pos in s_state["positions"].items():
-                if sym not in f_map or sym not in bpx:
+                if sym not in bpx or (sym not in f_map and sym not in quiet_incumbents):
                     frozen_syms.add(sym)
                     cid = SYMBOL_CLUSTER.get(sym, 9)
                     frozen_clusters[cid] = frozen_clusters.get(cid, 0) + 1

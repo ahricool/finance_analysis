@@ -202,11 +202,38 @@ def test_sortino_semivol_funding_causality_and_trailing_quiet_bar():
     e_blk, h_blk = dab.sleeve_score(f_crowded, dab.ALPHA_SPEC)
     assert e_blk == 0.0 and h_blk > 0.0
 
-    # Trailing zero-volume hour (TradFi weekend): indicators must come from `last_valid_t`, NOT reset to 0.0!
+    # The frozen engine leaves risk undefined for untraded closed hours.
     rows_weekend = list(rows[:-1]) + [{**rows[-1], "turnover": 0.0, "volume": 0.0, "taker_buy_turnover": 0.0}]
     f_wk = dab.compute_asset_snapshot("NVDAUSDT", rows_weekend, fund_before, end)
-    assert f_wk is not None
-    assert f_wk["tsmom"] > 0.1 and f_wk["ewmac"] > 0.1 and f_wk["ofi"] != 0.0
+    assert f_wk is None
+    assert dab.compute_asset_snapshot("NVDAUSDT", rows[-36:], [], end) is not None
+    assert dab.compute_asset_snapshot("NVDAUSDT", rows[-35:], [], end) is None
+
+
+def test_reopened_contract_exits_when_preceding_hour_has_no_risk_observation(db):
+    factory, _ = db
+    base = (1_796_000_000_000 // DAY) * DAY
+    symbol = "NVDAUSDT"
+    with factory.begin() as session:
+        session.add(FuturesContract(symbol=symbol, category="EQUITY"))
+    for hour in (8, 16):
+        end = base + hour * HOUR
+        hourly = _make_hourly_series(end, drift=0.001, buy_ratio=0.7)
+        if hour == 16:
+            hourly[-1].update(volume=0, turnover=0, taker_buy_turnover=0)
+        px = hourly[-1]["close"]
+        quote = {"price": str(px), "timestamp": end + 1000}
+        snap = {
+            "quote": quote, "bars": [], "hourly": hourly, "hourly_synced_at": end,
+            "current_bar": _make_1m_bar(end, px, px, px, px, closed=False),
+        }
+        with factory.begin() as session:
+            advance_portfolio(session, DUAL_ALPHA_BETA, {symbol: snap}, end + 2000)
+            acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+            assert (symbol in acct.signal_state["sleeves"]["alpha"]["positions"]) == (hour == 8)
+            if hour == 16:
+                closed = session.scalar(select(SimulationTrade).where(SimulationTrade.closed.is_not(None)))
+                assert closed.reason == "TREND_EXIT"
 
 
 def test_causal_split_normalization():
