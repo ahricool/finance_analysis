@@ -281,7 +281,7 @@ async def test_monitor_sync_with_switch_off_on_restart_and_existing_positions(li
         await monitor.event(event)
         assert len(repo.records("trade")) == 1
         result = live_trade.data()
-        assert result["environment"] == "LIVE" and result["strategy_count"] == 5
+        assert result["environment"] == "LIVE" and result["strategy_count"] == 6
         assert result["realized_net"] == "-0.01"
         assert all(t["source"] == "EXTERNAL" for t in result["trades"])
         assert all(r.method == "GET" for r in calls)
@@ -331,7 +331,7 @@ def test_live_admin_api_only_local_state_no_order_routes(live_db, monkeypatch):
         repo.save_snapshot(flat_view)
         assert client.put(path + "/control", json={"enabled": True}).json()["enabled"] is True
         assert client.get(path + "/control").json()["enabled"] is True
-        assert client.get(path).json()["strategy_count"] == 5
+        assert client.get(path).json()["strategy_count"] == 6
         assert client.post(path + "/leverage", json={}).status_code == 422
         for endpoint in ("orders", "cancel", "close", "conditional"):
             assert client.post(path + "/" + endpoint, json={}).status_code == 404

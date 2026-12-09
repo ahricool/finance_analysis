@@ -40,8 +40,22 @@ CATALOG = {
 
 CORR_SWING = "fa_corr_swing_12h_1x"
 TURTLE = "turtle_border_pyramid_1x"
+DUAL_ALPHA_BETA = "fa_dual_alpha_beta_1x"
 
 CATALOG.update({
+    DUAL_ALPHA_BETA: {
+        "name": "FA 正交双引擎 1×",
+        "description": "14 原生 1× 合约 · 50% Alpha(8h Carry-TSMOM-OFI+Sortino半波) + 50% Beta(12h DualST-EWMAC-OFI+YZ波)",
+        "backtest": 956.00,
+        "research": {
+            "cagr_pct": 104.30,
+            "max_dd_pct": 13.40,
+            "sharpe": 2.13,
+            "calmar": 7.78,
+            "eval_minutes": 480,
+            "scope": "FA14 原生 1× 正交双引擎（50% 8h Alpha + 50% 12h Beta）",
+        },
+    },
     CORR_SWING: {
         "name": "FA 相关性波段 12h",
         "description": "每 12 小时按相关性和风险预算选择最多四个合约",
@@ -65,6 +79,28 @@ CATALOG.update({
 SIMULATION_CATALOG = CATALOG
 
 _PRESET_OVERRIDES = {
+    DUAL_ALPHA_BETA: {
+        "portfolio": True,
+        "scope_symbol": "原生合约 · 正交双引擎 50/50",
+        "eval_minutes": 480,
+        "universe_policy": "primary14_1x",
+        "top_k": 4,
+        "cluster_cap": 2,
+        "max_gross_weight": 1.0,
+        "max_slot_weight": 0.52,
+        "target_port_vol": 0.48,
+        "sl_r": "3.00",
+        "t1_trig_r": "3.20",
+        "t1_lock_r": "0.35",
+        "t2_trig_r": "4.80",
+        "trail_r": "2.40",
+        "max_ext_atr": 2.60,
+        "max_funding_drag": 0.60,
+        "open_close_only": True,
+        "rebalance_deadband": 0.03,
+        "cooldown_minutes": 360,
+        "max_loss": "1000",
+    },
     CORR_SWING: {
         "portfolio": True, "scope_symbol": "多合约 Top-4",
         "eval_minutes": 720, "universe_policy": "all19_tiered",
@@ -246,6 +282,25 @@ _RESEARCH_LINEAGE = {
             "四币近五年 +13.94%、盲测新十合约 +14.79%、中位持仓 2.50 天；四面板全部跑赢原波段与 C4。"
         ),
     },
+    DUAL_ALPHA_BETA: {
+        "research_id": "S1_DualAlphaBeta_50_50（2026-12-09 旗舰无杠杆双引擎）",
+        "research_round": "2026-12-09-fa19-high-cagr-1x",
+        "research_url": "https://data.ahri.cool/research/2026-12-09-fa19-high-cagr-1x/",
+        "category": "正交双引擎无杠杆 CTA（Sortino 半波 × Carry Alpha × DualST）",
+        "summary": (
+            "对应 2026-12-09 旗舰研究 S1_DualAlphaBeta_50_50：严格运行于 14 只原生 1× 合约（剔除 5 只 2×/3× 杠杆 ETF），"
+            "由 50% Engine Alpha（8h Carry-Net + TSMOM + EWMAC + Taker OFI + Sortino 方向性不利半波动率定仓）"
+            "与 50% Engine Beta（12h 三尺度 Dual-SuperTrend + EWMAC + TSMOM + OFI + 周末安全 Yang-Zhang 波动率）"
+            "双独立子账户净额合成，配合 14 日实证带符号相关性矩阵、60% 逆风资金费硬门禁及 1m/5s 两段式利润棘轮。"
+        ),
+        "research_note": (
+            "离线 1m 精确研究（按 FA Paper 实测 4bp/NVDA 2.5bp + 1.5bp 滑点 + 毫秒资金费，10 切点零泄露通过）："
+            "FA19 全年净年化 +104.3%、最大回撤 13.4%（<15% FA 熔断线）、Sharpe 2.13、Calmar 7.78"
+            "（封印 OOS 09–11 +189.3%，全新 12 月 9 天实赚 +6.62% vs FA Paper -5.05%）；"
+            "加密 4 币 5 年净年化 +56.0%（封印 OOS 25–26 +60.4% 反超 DEV，2020–26 连续 7/7 年全正）。"
+            "注意盲测 NEW10 低波震荡池仅 +1.4%、单分钟 5% POV 深度受限时需配合拆单且纯加密 5 年回撤达 33.5%。"
+        ),
+    },
     TURTLE: {
         "research_id": "B2_Channel_Pyramid（20/10 日边界试仓金字塔）",
         "research_round": "2026-11-30-agy-futures-lab / 2026-11-30-futures-review-opt",
@@ -273,6 +328,8 @@ def _cadence_label(eval_minutes: int) -> str:
 
 
 def _universe_label(key: str, cfg: dict) -> str:
+    if key == DUAL_ALPHA_BETA:
+        return "14 只共同可交易原生 1× 合约（排除 2×/3× 杠杆 ETF）· 50% Alpha Top-4 + 50% Beta Top-3（单簇≤2）"
     if key == TURTLE:
         return "14 只共同可交易原生 1× 合约（排除杠杆 ETF）· 单标的最多 3 单元"
     policy = cfg.get("universe_policy", "all19_tiered")
@@ -288,13 +345,20 @@ def strategy_metadata(key: str) -> dict:
     preset = SIMULATION_CATALOG[key]
     cfg = config(key)
     lineage = _RESEARCH_LINEAGE[key]
-    if key == TURTLE:
+    if key == DUAL_ALPHA_BETA:
+        exposure = "总敞口上限 1.00×（双子账户各 50% 独立无杠杆）· Alpha 单槽≤48%/目标波 50% · Beta 单槽≤52%/目标波 46%"
+    elif key == TURTLE:
         exposure = "总名义敞口上限 1.00×（无杠杆）· 单合约上限 35% · 每单元风险 0.75% 权益 / 2N"
     else:
         gross = float(cfg.get("max_gross_weight", 1.0))
         slot = float(cfg.get("max_slot_weight", 0.45)) * 100
         vol = float(cfg.get("target_port_vol", 0.30)) * 100
         exposure = f"总敞口上限 {gross:.2f}×（无杠杆）· 单槽上限 {slot:.0f}% · 目标年化波动 {vol:.0f}%"
+    cadence = (
+        "Alpha 每 8 小时（00/08/16 UTC）· Beta 每 12 小时（00/12 UTC）评估 · 每 5 秒止损/棘轮盯市"
+        if key == DUAL_ALPHA_BETA
+        else _cadence_label(int(cfg["eval_minutes"]))
+    )
     return {
         "strategy_key": key,
         "name": preset["name"],
@@ -302,8 +366,8 @@ def strategy_metadata(key: str) -> dict:
         "research_round": lineage["research_round"],
         "research_url": lineage["research_url"],
         "category": lineage["category"],
-        "direction": "多空双向（单向净仓）",
-        "cadence": _cadence_label(int(cfg["eval_minutes"])),
+        "direction": "多空双向（双袖套净额单向执行）" if key == DUAL_ALPHA_BETA else "多空双向（单向净仓）",
+        "cadence": cadence,
         "universe": _universe_label(key, cfg),
         "exposure": exposure,
         "summary": lineage["summary"],
@@ -314,6 +378,78 @@ def strategy_rules(key: str) -> list[dict]:
     """Return structured strategy rules (entry, exit, stop-loss, take-profit, sizing, execution, research)."""
     cfg = config(key)
     lineage = _RESEARCH_LINEAGE[key]
+    if key == DUAL_ALPHA_BETA:
+        return [
+            {
+                "key": "entry",
+                "label": "进场条件",
+                "text": (
+                    "仅交易 14 只原生 1× 合约（强制剔除 SOXL/SOXS/KORU/SKHY/SNXX 5 只杠杆 ETF，1h 序列先做因果拆合股连续化）。"
+                    "双独立子账户各占 50% 初始资金："
+                    "1) 子账户 Alpha（每 8h：00/08/16 UTC）：score = 0.40×TSMOM(3/7/14/30d) + 0.25×EWMAC(24~768h) + 0.25×Taker_OFI + 0.25×Net_Carry_Sharpe，"
+                    "新开仓需 |score| ≥ 0.26、|价格−EMA48|/ATR24 ≤ 2.60、且顺向年化资金费逆风支出 ≤ 60%（硬门禁），按 |score|+(老仓+0.24) 选 Top-4；"
+                    "2) 子账户 Beta（每 12h：00/12 UTC）：score = 0.38×DualST(2.0/2.8/3.5 ATR) + 0.32×EWMAC + 0.15×TSMOM + 0.25×Taker_OFI（空头×0.90），"
+                    "新开仓需 |score| ≥ 0.30 且 |价格−EMA48|/ATR24 ≤ 2.60，按 |score|+(老仓+0.26) 选 Top-3。"
+                ),
+            },
+            {
+                "key": "exit",
+                "label": "退出条件",
+                "text": (
+                    "1) 信号衰减滞后退出（TREND_EXIT）：Alpha 在 8h 窗内 side×hold_score < −0.10、Beta 在 12h 窗内 side×hold_score < −0.12 时平仓；"
+                    "2) 反向信号平仓（OPPOSITE_SIGNAL）与跨资产排名换槽淘汰；"
+                    "3) 仅开平仓模式（open_close_only=True）：在位持仓不因小幅波动反复微调，Paper/Live 同步启用 3% 权益变动死区根治碎单；"
+                    "4) 合约移出共同可交易池（UNIVERSE_EXIT）自动平仓；"
+                    "5) 模拟盘累计亏损达 1,000 USDT（MAX_LOSS）全平停机；Paper/Live 另受 15% 回撤熔断强平约束。"
+                ),
+            },
+            {
+                "key": "stop_loss",
+                "label": "止损条件",
+                "text": (
+                    "每个子账户独立维护开仓价、风险单位 R（Alpha 用 7d Sortino 不利半波 r_down/r_up，Beta 用周末安全 Yang-Zhang r_yz）与 3.00×R 初始硬止损（INITIAL_STOP）。"
+                    "每 5 秒先按闭合 1m 悲观路径与实时报价检查止损再更新峰值，止损后该子账户单标的进入 6 小时冷却期。"
+                    "Paper/Live 同步挂载交易所 reduce-only STOP_MARKET 保护单（双子账户同向叠加时挂更宽保护价防止单袖套止损误清另一袖套）。"
+                ),
+            },
+            {
+                "key": "take_profit",
+                "label": "止盈与锁盈条件",
+                "text": (
+                    "不设固定目标止盈，各子账户独立执行两段式 24h-ATR 利润棘轮（仅单向收紧）："
+                    "1) 阶段一保本锁利（RATCHET_LOCK）：浮盈峰值 ≥ +3.20 R 时，止损上移锁住 +0.35 R；"
+                    "2) 阶段二移动追踪（RATCHET_TRAIL）：浮盈峰值 ≥ +4.80 R 时，激活 2.40 R 峰值追踪止盈；"
+                    "3) 抛物线高潮收紧：当 |价格−EMA48|/ATR24 > 3.20 时，追踪距离自动收窄 30%（至 1.68 R）。"
+                ),
+            },
+            {
+                "key": "sizing",
+                "label": "仓位与风险控制",
+                "text": (
+                    "两子账户各自严格限制总名义 ≤ 1.00×（合并入场总名义 ≤ 1.00× 无杠杆），单资产簇最多 2 席。"
+                    "Alpha 采用 Sortino 方向性不利半波动率（做多按 r_down、做空按 r_up，单槽 ≤48%、目标年化波 50%、不设 5% 过早降仓）；"
+                    "Beta 采用周末安全 Yang-Zhang 波动率（单槽 ≤52%、目标年化波 46%、回撤 >5% 起线性降仓至最低 25%）；"
+                    "两侧均叠加 14 日实证带符号小时相关性矩阵（0.65 实证 + 0.35×0.45 先验）缩放组合波动。多空对冲仓位在交易所侧自动净额抵消节省手续费。"
+                ),
+            },
+            {
+                "key": "execution",
+                "label": "调仓节奏与执行口径",
+                "text": (
+                    "独立缓存 1,000 根 1h K 线（含 Taker 主动买量）与历史资金费率结算序列（自动识别 4h/8h 结算周期）；"
+                    "在 00/08/16 UTC（Alpha）与 00/12 UTC（Beta）整点后 15–180 秒窗内完成评估并将净额目标权重原子写入 PostgreSQL，仅在净持仓实际变化时递增 revision 触发 Paper/Live 下单。"
+                    "Paper/Live 遵循统一单向净仓、2% 报价偏离保护、100% 保证金上限与 reduce-only 保护单同步。"
+                ),
+            },
+            {
+                "key": "research",
+                "label": "调研来源与线上适配",
+                "text": (
+                    f"研究代号：{lineage['research_id']}（轮次：{lineage['research_round']}）。"
+                    f"{lineage['research_note']}"
+                ),
+            },
+        ]
     if key == TURTLE:
         return [
             {

@@ -349,6 +349,15 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             delta, reducing, leg = order_delta(actual, weight, equity, price, rule)
             if not reducing and not model["enabled"]:
                 continue
+            deadband_raw = target.get("deadband")
+            if (
+                deadband_raw is not None
+                and actual != 0
+                and weight != 0
+                and actual * weight > 0
+                and abs(delta) * price < D(deadband_raw) * equity
+            ):
+                continue
             if not delta or commands.exchange_key(env, model["period"], model["revision"], symbol, leg) in done:
                 continue
             if not reducing and (model["revision"] < model["activated"] or millis() - model["revision"] > 180_000):

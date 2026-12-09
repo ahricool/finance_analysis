@@ -12,9 +12,10 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.service import key, read_strategy_minutes
-from finance_analysis.crypto_strategy import turtle
+from finance_analysis.crypto_strategy import dual_alpha_beta, turtle
 from finance_analysis.crypto_strategy.catalog import (
     CORR_SWING,
+    DUAL_ALPHA_BETA,
     INTERVAL_SECONDS,
     SIMULATION_CATALOG,
     SYMBOL,
@@ -24,6 +25,7 @@ from finance_analysis.crypto_strategy.catalog import (
     strategy_metadata,
     strategy_rules,
 )
+from finance_analysis.integrations.crypto.binance import BinanceClient
 from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.notification import simulation as alerts
@@ -54,6 +56,7 @@ _UNIVERSE_EXPIRES_AT: float = 0.0
 _LAST_GOOD_ELIGIBLE: tuple[float, set[str]] = (0.0, set())
 _LAST_GOOD_TTL_SECONDS = 900.0
 _DAILY_CACHE: dict[str, tuple[int, list[dict]]] = {}
+_HOURLY_CACHE: dict[str, tuple[int, int, list[dict], list[dict]]] = {}
 _QUOTE_WATERMARKS: dict[tuple[int, str, int], dict[str, int]] = {}
 
 
@@ -264,6 +267,36 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         turtle.advance(session, account, snapshots, valid_quotes, {t.symbol: t for t in open_trades},
                        equity, now, _contract_tradable_in_db)
         session.flush()
+        return
+    if strategy == DUAL_ALPHA_BETA:
+        dual_alpha_beta.advance(
+            session,
+            account,
+            snapshots,
+            valid_quotes,
+            open_trades,
+            INITIAL_EQUITY,
+            now,
+            _contract_tradable_in_db,
+        )
+        session.flush()
+        surviving_dab = list(session.scalars(
+            select(SimulationTrade)
+            .where(SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None))
+            .order_by(SimulationTrade.id)
+        ))
+        rem_fl = sum((t.quantity * (_trade_mark_price(t) - t.entry) for t in surviving_dab), D(0))
+        if account.realized <= -max_loss or (
+            surviving_dab and min(rem_fl, account.realized + rem_fl) <= -max_loss
+        ):
+            _liquidate_for_max_loss(account, surviving_dab, valid_quotes, now, end)
+            if isinstance(account.signal_state, dict) and isinstance(account.signal_state.get("sleeves"), dict):
+                cleared = {
+                    k: {**v, "positions": {}}
+                    for k, v in account.signal_state["sleeves"].items()
+                }
+                account.signal_state = {**account.signal_state, "sleeves": cleared}
+            session.flush()
         return
 
     state = dict(account.signal_state) if isinstance(account.signal_state, dict) else {}
@@ -721,7 +754,7 @@ def publish_allocation(session, strategy, now):
     )))
     old = account.allocation or {}
     quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
-    window_changed = strategy != TURTLE and old.get("decision") != account.decision
+    window_changed = strategy not in (TURTLE, DUAL_ALPHA_BETA) and old.get("decision") != account.decision
     qty_changed = not old or quantities != old.get("quantities")
     stops_changed = bool(old) and not qty_changed and not window_changed and _stops_tightened(old.get("targets") or {}, rows)
     if not qty_changed and not window_changed and not stops_changed:
@@ -750,6 +783,9 @@ def publish_allocation(session, strategy, now):
         stop = (row.profile or {}).get("stop_price")
         if stop is not None:
             target["stop_price"] = str(stop)
+        deadband = (row.profile or {}).get("deadband")
+        if deadband is not None:
+            target["deadband"] = str(deadband)
         targets[row.symbol] = target
     # On upgrade, existing holdings are valuable history, not fresh entry instructions.
     revision = now if old or account.started == now else (account.decision or account.started)
@@ -879,7 +915,76 @@ async def _daily_bars_cached(symbols: list[str], now: int) -> dict[str, list[dic
     return {s: _DAILY_CACHE[s][1] for s in symbols}
 
 
-async def load_market_snapshots(redis, symbols: list[str], now: int, *, include_daily: bool = True) -> dict[str, dict]:
+async def _hourly_funding_cached(
+    symbols: list[str],
+    now: int,
+) -> dict[str, tuple[int, list[dict], list[dict]]]:
+    """Incrementally cache 1,000 closed 1h klines (incl. taker buy volume) + funding settlements for DualAlphaBeta.
+
+    Bounded to at most 4 symbols per 5s tick and refreshes only on cold bootstrap or 4h/8h/12h decision boundaries
+    (00/08/12/16 UTC) so the 5s stop-monitoring loop never stalls.
+    """
+    native_syms = [s for s in symbols if s not in fa_core.WRAPPER_MULT]
+    for sym in _HOURLY_CACHE.keys() - set(native_syms):
+        del _HOURLY_CACHE[sym]
+
+    hour_end = (now // fa_core.HOUR) * fa_core.HOUR
+    # Next scheduled evaluation hour among {00, 08, 12, 16} UTC
+    utc_hour = (hour_end // fa_core.HOUR) % 24
+    next_eval_h = next((h for h in (0, 8, 12, 16, 24) if h > utc_hour), 24)
+    next_expire = hour_end + (next_eval_h - utc_hour) * fa_core.HOUR
+
+    due = [s for s in native_syms if _HOURLY_CACHE.get(s, (0, 0, [], []))[0] <= now][:4]
+    if due:
+        client = BinanceClient()
+        try:
+            for sym in due:
+                _prev_exp, prev_sync, prev_h, prev_f = _HOURLY_CACHE.get(sym, (0, 0, [], []))
+                try:
+                    if prev_h and len(prev_h) >= 800:
+                        tail_start = max(hour_end - 48 * fa_core.HOUR, int(prev_h[-1]["timestamp"]))
+                        fresh_h = await client.hourly_klines(sym, tail_start, limit=60, end=hour_end - 1)
+                        merged_h = {b["timestamp"]: b for b in prev_h}
+                        for b in fresh_h:
+                            merged_h[b["timestamp"]] = b
+                        cutoff = hour_end - 1020 * fa_core.HOUR
+                        hourly_rows = [merged_h[ts] for ts in sorted(merged_h) if cutoff <= ts < hour_end]
+                    else:
+                        start_h = hour_end - 1000 * fa_core.HOUR
+                        hourly_rows = await client.hourly_klines(sym, start_h, limit=1000, end=hour_end - 1)
+
+                    fund_start = hour_end - 14 * fa_core.DAY
+                    fresh_f = await client.funding_history(sym, start=fund_start, limit=120, end=hour_end)
+                    merged_f = {r["timestamp"]: r for r in prev_f if int(r["timestamp"]) >= fund_start}
+                    for r in fresh_f:
+                        merged_f[r["timestamp"]] = r
+                    funding_rows = [merged_f[ts] for ts in sorted(merged_f)]
+                    _HOURLY_CACHE[sym] = (next_expire, hour_end, hourly_rows, funding_rows)
+                except Exception:
+                    logger.warning("DualAlphaBeta hourly/funding fetch failed for %s", sym, exc_info=True)
+                    _HOURLY_CACHE[sym] = (now + 2 * MINUTE, prev_sync, prev_h, prev_f)
+        finally:
+            await client.close()
+    return {
+        s: (
+            _HOURLY_CACHE[s][1],
+            _HOURLY_CACHE[s][2],
+            _HOURLY_CACHE[s][3],
+        )
+        if s in _HOURLY_CACHE
+        else (0, [], [])
+        for s in symbols
+    }
+
+
+async def load_market_snapshots(
+    redis,
+    symbols: list[str],
+    now: int,
+    *,
+    include_daily: bool = True,
+    include_hourly: bool = False,
+) -> dict[str, dict]:
     pipe = redis.pipeline(transaction=False)
     for sym in symbols:
         pipe.get(key(sym, "quote"))
@@ -888,6 +993,7 @@ async def load_market_snapshots(redis, symbols: list[str], now: int, *, include_
     raw = await pipe.execute()
     minutes_all = await asyncio.gather(*(read_strategy_minutes(redis, sym, now) for sym in symbols))
     daily_map = await _daily_bars_cached(symbols, now) if include_daily else {}
+    hourly_map = await _hourly_funding_cached(symbols, now) if include_hourly else {}
 
     snapshots: dict[str, dict] = {}
     for idx, sym in enumerate(symbols):
@@ -907,11 +1013,15 @@ async def load_market_snapshots(redis, symbols: list[str], now: int, *, include_
         buy_share = ((metrics or {}).get("list_metrics", {}).get("buy_share") or {}).get("value")
         if buy_share is None and isinstance(metrics, dict):
             buy_share = metrics.get("buy_share")
+        synced_at, h_rows, f_rows = hourly_map.get(sym, (None, [], []))
         snapshots[sym] = {
             "symbol": sym,
             "quote": quote if isinstance(quote, dict) else None,
             "bars": confirmed(minutes_all[idx], now),
             "daily": daily_map.get(sym, []),
+            "hourly": h_rows,
+            "hourly_synced_at": synced_at if include_hourly else None,
+            "funding_history": f_rows,
             "buy_share": buy_share,
             "funding_rate": quote.get("funding_rate") if isinstance(quote, dict) else None,
             "spread_bps": book.get("spread_bps") if isinstance(book, dict) else None,
@@ -925,7 +1035,7 @@ async def run(redis, stop):
         try:
             symbols, eligible = await _shared_symbols()
             now = time.time_ns() // 1_000_000
-            snapshots = await load_market_snapshots(redis, symbols, now)
+            snapshots = await load_market_snapshots(redis, symbols, now, include_hourly=True)
             tasks = [
                 asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible)
                 for strategy in SIMULATION_CATALOG

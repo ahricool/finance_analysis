@@ -139,3 +139,45 @@ class BinanceClient:
                 raise ValueError("Invalid Binance candle boundary")
             result[timestamp] = bar
         return [result[key] for key in sorted(result)]
+
+    async def hourly_klines(self, symbol, start, limit=1000, end=None):
+        """Fetch validated 1h USD-M klines including taker buy quote volume (`row[10]`)."""
+        params = {"symbol": symbol, "interval": "1h", "startTime": start, "limit": limit}
+        if end is not None:
+            params["endTime"] = end
+        rows = await self._get("/fapi/v1/klines", params)
+        period = 3_600_000
+        result = {}
+        for row in rows:
+            bar = parse_bar(row)
+            timestamp = bar["timestamp"]
+            if (timestamp % period or int(row[6]) != timestamp + period - 1 or timestamp < start
+                    or (end is not None and timestamp > end)):
+                raise ValueError("Invalid Binance candle boundary")
+            tbq = number(row[10]) if len(row) > 10 else 0.0
+            if tbq < 0:
+                raise ValueError("Invalid taker buy volume")
+            result[timestamp] = {**bar, "taker_buy_turnover": min(tbq, bar["turnover"]) if bar["turnover"] > 0 else 0.0}
+        return [result[key] for key in sorted(result)]
+
+    async def funding_history(self, symbol, start=None, limit=100, end=None):
+        """Fetch validated public USD-M historical funding rate settlements."""
+        params = {"symbol": symbol, "limit": limit}
+        if start is not None:
+            params["startTime"] = start
+        if end is not None:
+            params["endTime"] = end
+        rows = await self._get("/fapi/v1/fundingRate", params)
+        result = {}
+        for row in rows:
+            try:
+                ts = int(row["fundingTime"])
+                rate = number(row["fundingRate"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if start is not None and ts < start:
+                continue
+            if end is not None and ts > end:
+                continue
+            result[ts] = {"timestamp": ts, "rate": rate}
+        return [result[key] for key in sorted(result)]

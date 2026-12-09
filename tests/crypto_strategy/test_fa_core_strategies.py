@@ -43,8 +43,8 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
     return bars
 
 
-def test_all_five_presets_share_unlevered_allocations():
-    assert len(CATALOG) == 5
+def test_all_presets_share_unlevered_allocations():
+    assert len(CATALOG) == 6
     for key in CATALOG:
         cfg = config(key)
         assert cfg["strategy_type"] == key and cfg["portfolio"]
