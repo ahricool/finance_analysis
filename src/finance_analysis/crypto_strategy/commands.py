@@ -2,7 +2,7 @@
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import Numeric, func, or_, select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
 from finance_analysis.database.models.contracts import FuturesContract
@@ -202,15 +202,19 @@ def execution_state(env, period, revision):
 def filled_revisions(env, period):
     """Latest fully FILLED MARKET revision per symbol in this period (for untouched-symbol anti-drift)."""
     with scope(env) as session:
-        latest = {}
-        for row in fills(session, env, period):
-            if row.action != "MARKET" or row.revision is None or row.status != "FILLED":
-                continue
-            if Decimal(row.payload.get("filled", "0")) > 0:
-                prev = latest.get(row.symbol, 0)
-                if row.revision > prev:
-                    latest[row.symbol] = row.revision
-        return latest
+        rows = session.execute(
+            select(Command.symbol, func.max(Command.revision))
+            .where(
+                Command.environment == env,
+                Command.period_id == period,
+                Command.action == "MARKET",
+                Command.status == "FILLED",
+                Command.revision.is_not(None),
+                Command.payload["filled"].as_string().cast(Numeric) > 0,
+            )
+            .group_by(Command.symbol)
+        )
+        return dict(rows.all())
 
 
 def claim_order(env, model, symbol, leg, payload, *, protection=False):

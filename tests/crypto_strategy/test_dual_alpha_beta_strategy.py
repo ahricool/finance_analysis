@@ -1818,7 +1818,3 @@ def test_pending_funding_claim_survives_over_2h_restart_until_cache_covers_windo
         assert acct.signal_state["sleeves"]["alpha"]["pending_funding"] == []
         assert abs(acct.realized - Decimal("-0.24")) < Decimal("1e-9")
         _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps_warm["BTCUSDT"]["quote"]})
-
-
-
-

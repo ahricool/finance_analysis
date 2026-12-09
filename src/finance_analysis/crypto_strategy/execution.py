@@ -306,7 +306,6 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     if config.get("dualSidePosition") is not False or config.get("canTrade") is not True:
         return False
     owned, done, frozen_equity = await asyncio.to_thread(commands.execution_state, env, model["period"], model["revision"])
-    sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
     if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
         return False
     for symbol in sorted(set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}):
@@ -316,6 +315,9 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         except (ValueError, ArithmeticError, KeyError) as exc:
             logger.warning("Portfolio stop unavailable: %s %s %s", env, symbol, exc)
     targets = model["targets"]
+    sym_filled_rev = {}
+    if owned and any("qty_revision" in target for target in targets.values()):
+        sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
     equity = D(frozen_equity or view["account"]["totalMarginBalance"])
     if equity <= 0:
         return False
