@@ -87,6 +87,10 @@ def transition(env, key, status, reason=None, result=None, *, expected=None):
         row = session.get(Command, key, with_for_update=True)
         if not row or row.environment != env or row.status not in TRACKED or (expected and row.status != expected):
             return
+        # Detached exchange receipts survive retirement only until a terminal result.
+        if row.payload.get("reconcile_only") and status not in TRACKED:
+            session.delete(row)
+            return
         row.status, row.reason, row.updated_at = status, reason, utc_now()
         if result:
             row.payload = {**row.payload, **result}
@@ -152,7 +156,7 @@ def fills(session, env, period=None):
 
 def label_exchange_records(env, view, orders, trades):
     with scope(env) as session:
-        rows = fills(session, env)
+        rows = [row for row in fills(session, env) if not row.payload.get("reconcile_only")]
         liq_rows = list(session.scalars(select(Command).where(Command.environment == env, Command.action == "LIQUIDATE")))
         period = selection(session, env) if rows else None
         quantities = owned_quantities(r for r in rows if period and r.period_id == period.id)

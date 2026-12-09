@@ -22,11 +22,11 @@ test('admin Demo page has independent status, strategy selection and no exchange
       loggedIn: true, user: { uid: 1, username: 'Tester', email: 'test@example.com', role: 'admin' },
     } });
     if (url.pathname === '/api/v1/crypto/strategy/backtests') return route.fulfill({ json: { items: [
-      { key: 'fa_core_elite_1x', name: 'FA 核心精选', description: 'Top-3', research: null, backtest: 429.97 },
+      { key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', description: 'Alpha / Beta', research: null, backtest: 956 },
     ] } });
     if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
       selected: { paper: selected, live: null }, interval_seconds: 5,
-      items: [{ key: 'fa_core_elite_1x', name: 'FA 核心精选 1x', periods: [], paper: null, live: null, backtest: null }],
+      items: [{ key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', periods: [], paper: null, live: null, backtest: null }],
     } });
     if (url.pathname === '/api/v1/crypto/strategy/paper') {
       selected = route.request().postDataJSON().strategy;
@@ -78,8 +78,8 @@ test('admin Demo page has independent status, strategy selection and no exchange
   const strategyBox = await strategy.boundingBox();
   expect(strategyBox!.y).toBeGreaterThanOrEqual(toggleBox!.y + toggleBox!.height);
   await strategy.click();
-  await page.getByRole('option', { name: 'FA 核心精选 1x' }).click();
-  await expect.poll(() => selected).toBe('fa_core_elite_1x');
+  await page.getByRole('option', { name: 'FA 正交双引擎 1×' }).click();
+  await expect.poll(() => selected).toBe('fa_dual_alpha_beta_1x');
   expect(writes).toHaveLength(0);
   await expect(page.getByRole('button', { name: '撤单', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '平仓', exact: true })).toHaveCount(0);
@@ -89,7 +89,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.goto('/crypto/strategy');
-  await expect(page.getByRole('heading', { name: 'FA 核心精选' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'FA 正交双引擎 1×' })).toBeVisible();
   await expect(page.getByText('回测净收益', { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
   expect(requests.some(url => /binance\.(com|vision)/.test(url))).toBe(false);

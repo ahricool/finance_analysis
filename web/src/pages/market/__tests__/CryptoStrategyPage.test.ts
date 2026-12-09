@@ -35,7 +35,7 @@ it('renders code-owned historical results, detail metadata, and structured rules
         { key: 'take_profit', label: '止盈与锁盈条件', text: '3.50R 锁盈 0.30R，5.00R 追踪 2.80R。' },
       ],
     },
-    { key: 'growth', name: 'FA 核心进取', description: 'Top-3', research: null, backtest: null },
+    { key: 'missing', name: '回测数据缺失', description: '', research: null, backtest: null },
   ]});
   const wrapper = mount(CryptoStrategyPage, { global: { stubs: { DialogPortal: { template: '<div><slot /></div>' } } } });
   await flushPromises();

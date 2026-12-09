@@ -11,32 +11,32 @@ vi.mock('@/api/cryptoStrategy', async (original) => ({
 it('displays active and waiting portfolio accounts, open positions, polling and abort on unmount', async () => {
   vi.useFakeTimers();
   const waitingItem = {
-    strategy: 'fa_core_growth_155x', name: 'FA 核心进取 1.55x', status: 'WAITING_QUOTE', symbol: '14原生 Top-3 (1.55x)', portfolio: true,
+    strategy: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', status: 'WAITING_QUOTE', symbol: '原生合约 · 正交双引擎 50/50', portfolio: true,
     started: 1000, evaluated: 1000, quote_time: null, price: null, realized: 0, unrealized: 0,
     equity: 1000, trades: [],
   };
   const portfolioItem = {
-    strategy: 'fa_core_elite_1x',
-    name: 'FA 核心精选 1x',
-    symbol: '多合约 Top-3 (1.0x)',
+    strategy: 'fa_corr_swing_12h_1x',
+    name: 'FA 相关性波段 12h',
+    symbol: '多合约 Top-4 (1.0x)',
     portfolio: true,
     metadata: {
-      strategy_key: 'fa_core_elite_1x',
-      name: 'FA 核心精选 1x',
-      research_id: 'C4_FACore_Top3_Elite_Tiered_1x',
-      research_round: '2026-11-28-contract-1m-breakout-continuation',
+      strategy_key: 'fa_corr_swing_12h_1x',
+      name: 'FA 相关性波段 12h',
+      research_id: 'M02_RealizedCorr_Only',
+      research_round: '2026-11-30-futures-review-opt',
       category: '多尺度跨资产趋势多因子',
       direction: '多空双向（单向净仓）',
-      cadence: '每 4 小时整点评估选仓 · 每 5 秒止损/棘轮盯市',
-      universe: '全 19 共同可交易合约分层 · Top-3',
+      cadence: '每 12 小时整点评估选仓 · 每 5 秒止损/棘轮盯市',
+      universe: '全 19 共同可交易合约分层 · Top-4',
       exposure: '总敞口上限 1.00×',
-      summary: '对应 2026-11-28 合约研究主冠军 C4。',
+      summary: '12 小时相关性风险预算波段。',
     },
     rules: [
-      { key: 'entry', label: '进场条件', text: '4h 评估窗口 entry_score >= 0.30。' },
-      { key: 'stop_loss', label: '止损条件', text: '初始硬止损 2.30R。' },
+      { key: 'entry', label: '进场条件', text: '12h 评估窗口 entry_score >= 0.28。' },
+      { key: 'stop_loss', label: '止损条件', text: '初始硬止损 3.20R。' },
     ],
-    research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '全池' },
+    research: { cagr_pct: 133.10, max_dd_pct: 11.39, sharpe: 3.16, calmar: 11.69, eval_minutes: 720, scope: '全池' },
     status: 'RUNNING',
     started: 1000,
     evaluated: 2000,
@@ -56,17 +56,15 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
   vi.mocked(loadSimulation).mockResolvedValue({
     initial_equity: 1000,
     items: [portfolioItem, waitingItem, {
-      ...waitingItem, strategy: 'fa_corr_swing_12h_1x', name: 'FA 相关性波段 12h · 1x',
-    }, {
       ...portfolioItem, strategy: 'turtle_border_pyramid_1x', name: '海龟边界金字塔 · 1x',
       open_positions: [{ ...portfolioItem.open_positions[0], units: 2, stop_price: '90750' }],
       trades: [{ ...portfolioItem.trades[0], reason: 'CHANNEL_STOP' }],
-    }, { ...waitingItem, strategy: 'fa_strict_trigger_1h', name: 'FA 顺势突破 1h', symbol: '多合约 Top-4 (1h突破)' }],
+    }],
   });
   const wrapper = mount(CryptoSimulationPage, { global: { plugins: [createPinia()], stubs: { DialogPortal: { template: '<div><slot /></div>' }, TradeAlertSwitch: true } } });
   try {
     await flushPromises();
-    expect(wrapper.findAll('article')).toHaveLength(5);
+    expect(wrapper.findAll('article')).toHaveLength(3);
     await wrapper.get('[data-testid="sim-card-turtle_border_pyramid_1x"] button').trigger('click');
     await flushPromises();
     const tab = async (label: string) => {
@@ -81,17 +79,17 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     await tab('最近交易');
     expect(wrapper.text()).toContain('海龟保护止损');
     await wrapper.get('[data-slot="dialog-close"]').trigger('click');
-    await wrapper.get('[data-testid="sim-card-fa_core_elite_1x"] button').trigger('click');
+    await wrapper.get('[data-testid="sim-card-fa_corr_swing_12h_1x"] button').trigger('click');
     await flushPromises();
-    expect(wrapper.text()).toContain('FA 核心精选 1x');
-    expect(wrapper.text()).toContain('C4_FACore_Top3_Elite_Tiered_1x');
+    expect(wrapper.text()).toContain('FA 相关性波段 12h');
+    expect(wrapper.text()).toContain('M02_RealizedCorr_Only');
     await tab('策略规则');
     expect(wrapper.get('[data-testid="strategy-rules-panel"]').text()).toContain('进场条件');
-    expect(wrapper.get('[data-testid="strategy-rules-panel"]').text()).toContain('初始硬止损 2.30R');
+    expect(wrapper.get('[data-testid="strategy-rules-panel"]').text()).toContain('初始硬止损 3.20R');
     await tab('提醒设置');
     expect(wrapper.text()).toContain('消息通知');
     await tab('历史回测');
-    expect(wrapper.text()).toContain('+48.35%');
+    expect(wrapper.text()).toContain('+133.10%');
     await tab('当前持仓');
     expect(wrapper.text()).toContain('BTCUSDT');
     expect(wrapper.text()).toContain('1档锁盈');

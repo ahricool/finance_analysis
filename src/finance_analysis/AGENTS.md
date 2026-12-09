@@ -334,7 +334,7 @@ LLM允许web_search，但只能建议已有position；BUY为加仓，数量不�
 `paper_trade/` 在独立 Trader leader 下同步账户、普通和 Algo 订单、成交、流水并写入 `paper_exchange_record` / `paper_account_snapshot`。
 迁移 `0113_contract_risk_state` 已删除旧单合约 `paper_strategy` / `paper_intent` 表与历史持仓保护逻辑（若旧表存在记录，迁移自动关闭 `paper_trade_control` 并置 `contract_risk_state('paper', liquidating=True)` 交由 Trader 强制清仓）。
 单向持仓；策略计算使用 Redis 闭合分钟线，Paper 与 Live 共用 `crypto_strategy/execution.py` 与 `crypto_strategy/risk.py`（空仓开启校验、既有清仓恢复；开平仓及止损跟随同一策略模型）。
-`paper_trade/strategies/fa_core_multiscale.py` 提供三个 FA 预设共用的多尺度信号和两档 ATR 棘轮。
+`paper_trade/strategies/fa_core_multiscale.py` 提供相关性波段的多尺度信号，以及其他预设复用的行情处理与 ATR 棘轮。
 `/api/v1/crypto/paper-trade` 全部管理员权限，GET 只读；仅提供自动交易总开关与杠杆调整，不提供手动开平仓或撤单接口。
 详见 `docs/binance-paper-trade.md`。
 

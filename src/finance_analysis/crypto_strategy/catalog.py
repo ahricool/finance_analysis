@@ -3,46 +3,11 @@
 INTERVAL_SECONDS = 5
 SYMBOL = "ETHUSDT"
 
-CATALOG = {
-    "fa_core_elite_1x": {
-        "name": "FA 核心精选",
-        "description": "全池分层 Top-3 · 4h 多尺度 Q̃(S,Ẽ,M,D) + 回踩/压缩突破 + 主动买盘/门控费率 + 24h-ATR 棘轮",
-        "backtest": 429.97,
-        "research": {
-            "cagr_pct": 48.35,
-            "max_dd_pct": 10.57,
-            "sharpe": 2.07,
-            "calmar": 4.57,
-            "eval_minutes": 240,
-            "scope": "全池 19 合约分层 Top-3（1.0× 无杠杆）",
-        },
-    },
-    "fa_core_growth_155x": {
-        "name": "FA 核心进取",
-        "description": "共同可交易原生合约 Top-3 · 4h 多尺度 Q̃ + 回踩/压缩突破 + 主动买盘/门控费率 + 24h-ATR 棘轮",
-        "backtest": None,
-        "research": None,
-    },
-    "fa_strict_trigger_1h": {
-        "name": "FA 顺势突破 1h",
-        "description": "全池分层 Top-4 · 1h 评估 · 宏观 Q̃ 同向下强制要求受控回踩恢复或波动压缩/测试边界突破触发",
-        "backtest": 302.50,
-        "research": {
-            "cagr_pct": 33.73,
-            "max_dd_pct": 9.48,
-            "sharpe": 1.67,
-            "calmar": 3.56,
-            "eval_minutes": 60,
-            "scope": "全池 19 合约分层 Top-4（1.0× 超低回撤）",
-        },
-    },
-}
-
 CORR_SWING = "fa_corr_swing_12h_1x"
 TURTLE = "turtle_border_pyramid_1x"
 DUAL_ALPHA_BETA = "fa_dual_alpha_beta_1x"
 
-CATALOG.update({
+CATALOG = {
     DUAL_ALPHA_BETA: {
         "name": "FA 正交双引擎 1×",
         "description": "14 原生 1× 合约 · 50% Alpha(8h Carry-TSMOM-OFI+Sortino半波) + 50% Beta(12h DualST-EWMAC-OFI+YZ波)",
@@ -74,7 +39,7 @@ CATALOG.update({
             "eval_minutes": 1, "scope": "原生合约 20 日边界试仓",
         },
     },
-})
+}
 
 SIMULATION_CATALOG = CATALOG
 
@@ -116,102 +81,6 @@ _PRESET_OVERRIDES = {
         "portfolio": True, "scope_symbol": "原生合约 · 最多 3 单元",
         "eval_minutes": 1, "max_loss": "1000",
     },
-    "fa_core_elite_1x": {
-        "portfolio": True,
-        "scope_symbol": "多合约 Top-3",
-        "eval_minutes": 240,
-        "universe_policy": "all19_tiered",
-        "top_k": 3,
-        "cluster_cap": 2,
-        "w_macro": 0.45,
-        "w_meso": 0.35,
-        "w_cont": 0.24,
-        "w_brk": 0.16,
-        "w_flow": 0.10,
-        "w_carry": 0.16,
-        "entry_th": 0.30,
-        "hold_th": -0.08,
-        "incumbent_bonus": 0.16,
-        "max_gross_weight": 1.00,
-        "max_slot_weight": 0.42,
-        "target_port_vol": 0.28,
-        "sl_r": "2.30",
-        "t1_trig_r": "2.15",
-        "t1_lock_r": "0.35",
-        "t2_trig_r": "3.65",
-        "trail_r": "1.55",
-        "max_ext_atr": 2.40,
-        "max_spread_bps": 10.0,
-        "open_close_only": True,
-        "cooldown_minutes": 180,
-        "require_trigger": False,
-        "stop_pct": "8",
-        "max_loss": "250",
-    },
-    "fa_core_growth_155x": {
-        "portfolio": True,
-        "scope_symbol": "原生合约 Top-3",
-        "eval_minutes": 240,
-        "universe_policy": "primary14_1x",
-        "top_k": 3,
-        "cluster_cap": 2,
-        "w_macro": 0.45,
-        "w_meso": 0.35,
-        "w_cont": 0.24,
-        "w_brk": 0.16,
-        "w_flow": 0.10,
-        "w_carry": 0.16,
-        "entry_th": 0.30,
-        "hold_th": -0.08,
-        "incumbent_bonus": 0.16,
-        "max_gross_weight": 1.0,
-        "max_slot_weight": 0.55,
-        "target_port_vol": 0.38,
-        "sl_r": "2.30",
-        "t1_trig_r": "2.15",
-        "t1_lock_r": "0.35",
-        "t2_trig_r": "3.65",
-        "trail_r": "1.55",
-        "max_ext_atr": 2.40,
-        "max_spread_bps": 10.0,
-        "open_close_only": True,
-        "cooldown_minutes": 180,
-        "require_trigger": False,
-        "stop_pct": "8",
-        "max_loss": "300",
-    },
-    "fa_strict_trigger_1h": {
-        "portfolio": True,
-        "scope_symbol": "多合约 Top-4 (1h突破)",
-        "eval_minutes": 60,
-        "universe_policy": "all19_tiered",
-        "top_k": 4,
-        "cluster_cap": 2,
-        "w_macro": 0.50,
-        "w_meso": 0.35,
-        "w_cont": 0.25,
-        "w_brk": 0.25,
-        "w_flow": 0.0,
-        "w_carry": 0.0,
-        "entry_th": 0.30,
-        "hold_th": -0.08,
-        "incumbent_bonus": 0.16,
-        "max_gross_weight": 1.00,
-        "max_slot_weight": 0.45,
-        "target_port_vol": 0.30,
-        "sl_r": "2.30",
-        "t1_trig_r": "2.15",
-        "t1_lock_r": "0.35",
-        "t2_trig_r": "3.65",
-        "trail_r": "1.55",
-        "max_ext_atr": 2.40,
-        "max_spread_bps": 10.0,
-        "open_close_only": True,
-        "cooldown_minutes": 180,
-        "require_trigger": True,
-        "stop_pct": "8",
-        "max_loss": "250",
-    },
 }
 
 
@@ -225,48 +94,6 @@ def config(key):
 
 
 _RESEARCH_LINEAGE = {
-    "fa_core_elite_1x": {
-        "research_id": "C4_FACore_Top3_Elite_Tiered_1x",
-        "research_round": "2026-11-28-contract-1m-breakout-continuation",
-        "research_url": "https://data.ahri.cool/research/2026-11-28-contract-1m-breakout-continuation/",
-        "category": "多尺度跨资产趋势多因子",
-        "summary": (
-            "对应 2026-11-28 合约研究主冠军 C4（全 19 合约分层 1.0× 无杠杆）："
-            "保留 FA 趋势质量算子并做 √N 路径效率修正，融合宏观/中观趋势、受控回踩与压缩突破、主动买盘和趋势门控资金费率，配 24h-ATR 两档棘轮止盈止损。"
-        ),
-        "research_note": (
-            "离线研究 C4 全年净年化 +48.35%、最大回撤 10.57%、Sharpe 2.07、Calmar 4.57（单边 5bp + 历史资金费 + 1m 双向悲观棘轮）。"
-            "线上模拟盘采用零手续费/零滑点盯市，Paper/Live 实盘受真实盘口点差、资金费与交易所最小名义约束。"
-        ),
-    },
-    "fa_core_growth_155x": {
-        "research_id": "D10_Top3_HighCalmar_Primary14_1.55x（线上收敛 1.0×）",
-        "research_round": "2026-11-28-contract-1m-breakout-continuation",
-        "research_url": "https://data.ahri.cool/research/2026-11-28-contract-1m-breakout-continuation/",
-        "category": "原生合约多尺度趋势多因子",
-        "summary": (
-            "源自 2026-11-28 合约研究 D10（14 只原生 1× 合约执行版，排除 2×/3× 日度重置杠杆 ETF）；"
-            "线上部署按无杠杆总敞口上限 1.00× 收敛，保留更高单槽上限与目标波动预算以聚焦强势原生趋势。"
-        ),
-        "research_note": (
-            "原研究 D10（1.55×）全年净年化 +54.53%、最大回撤 15.09%、Calmar 3.61；因上线后已将总名义敞口上限收敛至 1.00× 无杠杆，"
-            "旧 1.55× 研究回测净值不直接沿用，以实际前瞻模拟与 Paper/Live 表现为准。"
-        ),
-    },
-    "fa_strict_trigger_1h": {
-        "research_id": "B4_Macro_StrictTriggerOnly_1h",
-        "research_round": "2026-11-28-contract-1m-breakout-continuation",
-        "research_url": "https://data.ahri.cool/research/2026-11-28-contract-1m-breakout-continuation/",
-        "category": "1h 严格形态触发顺势突破",
-        "summary": (
-            "对应 2026-11-28 合约研究超低回撤变体 B4：每 1 小时评估全池分层 Top-4，关闭资金流与费率因子，"
-            "强制要求宏观同向下出现受控回踩恢复或波动压缩/边界突破触发才允许开仓，杜绝纯平滑漂移入场。"
-        ),
-        "research_note": (
-            "离线研究 B4 全年净年化 +33.73%、最大回撤 9.48%、Sharpe 1.67、Calmar 3.56（10–11 月暴跌期回撤仅 4.8%）。"
-            "适合追求更严入场纪律与更低回撤的观察场景。"
-        ),
-    },
     CORR_SWING: {
         "research_id": "M02_RealizedCorr_Only（基于 B1_AGY_Swing 12h 波段）",
         "research_round": "2026-11-30-futures-review-opt",
@@ -331,11 +158,8 @@ def _universe_label(key: str, cfg: dict) -> str:
         return "14 只共同可交易原生 1× 合约（排除 2×/3× 杠杆 ETF）· 50% Alpha Top-4 + 50% Beta Top-3（单簇≤2）"
     if key == TURTLE:
         return "14 只共同可交易原生 1× 合约（排除杠杆 ETF）· 单标的最多 3 单元"
-    policy = cfg.get("universe_policy", "all19_tiered")
     top_k = cfg.get("top_k", 3)
     cluster_cap = cfg.get("cluster_cap", 2)
-    if policy == "primary14_1x":
-        return f"14 只共同可交易原生 1× 合约（排除 2×/3× 杠杆 ETF）· Top-{top_k}（单簇≤{cluster_cap}）"
     return f"全 19 共同可交易合约分层（5 只 2×/3× 杠杆 ETF 降权）· Top-{top_k}（单簇≤{cluster_cap}）"
 
 
@@ -528,7 +352,6 @@ def strategy_rules(key: str) -> list[dict]:
     max_ext = float(cfg.get("max_ext_atr", 2.40))
     max_spread = float(cfg.get("max_spread_bps", 10.0))
     cooldown = int(cfg.get("cooldown_minutes", 0))
-    req_trig = bool(cfg.get("require_trigger", False))
     top_k = int(cfg.get("top_k", 3))
     cluster_cap = int(cfg.get("cluster_cap", 2))
     max_gross = float(cfg.get("max_gross_weight", 1.0))
@@ -539,44 +362,15 @@ def strategy_rules(key: str) -> list[dict]:
     t1_lock = cfg.get("t1_lock_r", "0.35")
     t2_trig = cfg.get("t2_trig_r", "3.65")
     trail_r = cfg.get("trail_r", "1.55")
-    stop_pct = cfg.get("stop_pct")
-    max_loss = cfg.get("max_loss", "250")
-    policy = cfg.get("universe_policy", "all19_tiered")
-    is_swing = key == CORR_SWING
-
-    flow_desc = (
-        "关闭资金流与资金费率项（w_flow=0, w_carry=0），专注价格趋势与形态触发"
-        if (w_flw == 0 and w_cry == 0)
-        else f"含主动买盘权重 {w_flw:.2f} 与双向趋势门控资金费率权重 {w_cry:.2f}（强趋势下过滤逆势费率陷阱）"
-    )
-    if req_trig:
-        trigger_desc = (
-            "强制要求受控回踩恢复或压缩/边界突破同向触发（aligned_cont > 0.03 或 aligned_brk > 0.03），纯平滑漂移禁止入场；"
-        )
-    elif is_swing:
-        trigger_desc = f"回踩恢复（权重 {w_cnt:.2f}，带符号直接计入入场分）与同向压缩突破（权重 {w_brk:.2f}）作为触发项；"
-    else:
-        trigger_desc = f"回踩恢复（权重 {w_cnt:.2f}）与压缩突破（权重 {w_brk:.2f}）作为同向加分项；"
-    cooldown_desc = f"单标的止损平仓后冷却 {cooldown} 分钟内不重开；" if cooldown > 0 else "同一评估窗口内触发保护止损的标的本窗不再重进；"
-    wrapper_desc = (
-        "仅限 14 只原生 1× 合约，禁用 5 只 2×/3× 杠杆 ETF；"
-        if policy == "primary14_1x"
-        else "全 19 合约分层：5 只 2×/3× 杠杆 ETF 入场扣分 −0.14、持仓方向性扣分 −0.10（加速劣势退出）、仓位与单槽上限按倍数降权且配对标的互斥；"
-    )
-    stop_cap_desc = f"，并以单笔最大止损比例 {stop_pct}% 作为止损价硬上限（模拟盘与交易所保护单统一收紧至两者更紧者）" if stop_pct else ""
-    open_close_desc = (
-        "采用仅开平仓模式（持有期内不因权重小幅波动频繁加减仓，大幅降低换手磨损）；"
-        if is_swing or cfg.get("open_close_only")
-        else "评估窗内若目标仓位偏离超过阈值则自动调仓加减仓（REBALANCE_TRIM / ADD）；"
-    )
+    max_loss = cfg["max_loss"]
+    flow_desc = f"含主动买盘权重 {w_flw:.2f} 与双向趋势门控资金费率权重 {w_cry:.2f}（强趋势下过滤逆势费率陷阱）"
+    trigger_desc = f"回踩恢复（权重 {w_cnt:.2f}，带符号直接计入入场分）与同向压缩突破（权重 {w_brk:.2f}）作为触发项；"
+    cooldown_desc = f"单标的止损平仓后冷却 {cooldown} 分钟内不重开；"
+    wrapper_desc = "全 19 合约分层：5 只 2×/3× 杠杆 ETF 入场扣分 −0.14、持仓方向性扣分 −0.10（加速劣势退出）、仓位与单槽上限按倍数降权且配对标的互斥；"
+    open_close_desc = "采用仅开平仓模式（持有期内不因权重小幅波动频繁加减仓，大幅降低换手磨损）；"
     corr_sizing_desc = (
         "使用 Man AHL 14 日实测有符号小时收益率相关性矩阵动态估算组合波动（φ ∈ [0.35, 0.98] 并与先验融合），"
         "当策略回撤 > 4% 时线性缩减目标波动（最低至 35%），市场强信号占比 < 15% 时额外压降总敞口至 65%。"
-        if is_swing
-        else (
-            "采用反波动率风险平价（按 24h 风险单位与 0.55×独立+0.45×同向相关性先验）分配权重，"
-            "当策略回撤 > 4% 时线性缩减目标波动（最低至 35%），市场强信号占比 < 15% 或强信号合约不足 2 个（全池 ≥ 4 标的）时总敞口压降至 65%。"
-        )
     )
 
     return [
@@ -609,7 +403,7 @@ def strategy_rules(key: str) -> list[dict]:
             "label": "止损条件",
             "text": (
                 f"以开仓时 24h 混合波动单位 R（1h-ATR×√24 与 14 日日线真实波幅 50/50 混合并截断至 [1.2%, 12%]）为基准，"
-                f"设置初始硬止损为 {sl_r} × R（INITIAL_STOP）{stop_cap_desc}。"
+                f"设置初始硬止损为 {sl_r} × R（INITIAL_STOP）。"
                 "每 5 秒按实时报价盯市检查，触价立即平仓；Paper/Live 同步在交易所挂单维护独立 reduce-only STOP_MARKET 保护单，并在止损收紧 ≥ 0.2% 且距标记价安全缓冲 ≥ 0.15% 时自动撤旧挂新。"
             ),
         },

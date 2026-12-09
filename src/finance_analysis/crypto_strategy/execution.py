@@ -259,7 +259,11 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         return False
     if guard["liquidating"] or guard["acted"]:
         return guard["acted"]
-    locked = {r["symbol"] for r in pending if r["status"] != "WORKING"}
+    # A receipt from a retired period can only be reconciled. Keep its symbol
+    # unavailable to any active model until the exchange reports a terminal result.
+    reconciling = {r["symbol"] for r in pending if r["payload"].get("reconcile_only")}
+    pending = [r for r in pending if not r["payload"].get("reconcile_only")]
+    locked = reconciling | {r["symbol"] for r in pending if r["status"] != "WORKING"}
     ours = {r["id"] for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
     other_algos = [a for a in view["open_algos"] if a.get("clientAlgoId") not in ours]
 
@@ -285,7 +289,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     owned, done, frozen_equity = await asyncio.to_thread(commands.execution_state, env, model["period"], model["revision"])
     if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
         return False
-    for symbol in sorted(set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}):
+    protect = set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}
+    for symbol in sorted(protect - reconciling):
         try:
             if await maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):
                 return True

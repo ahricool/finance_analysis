@@ -206,7 +206,7 @@ async def test_account_drawdown_still_executes_shared_strategy_target(risk_db, e
         assert (command.action, command.status) == ("MARKET", "FILLED")
 
 
-def test_wrapper_score_penalty_applies_to_fa_core_elite_1x():
+def test_wrapper_score_penalty_applies_to_fa_corr_swing_12h_1x():
     feat_native = {
         "symbol": "SKHYNIXUSDT",
         "raw_close": 100.0,
@@ -227,34 +227,33 @@ def test_wrapper_score_penalty_applies_to_fa_core_elite_1x():
         "opp_alert95": 0.0,
     }
     feat_wrapper = {**feat_native, "symbol": "KORUUSDT"}
-    scored = fa_core.score_universe([feat_native, feat_wrapper], config("fa_core_elite_1x"))
+    scored = fa_core.score_universe([feat_native, feat_wrapper], config(sim.CORR_SWING))
     # KORUUSDT (3x wrapper) must be penalized by -0.14 entry_score under all19_tiered,
     # while holding penalty (-0.10) is applied directionally in select_portfolio.
     assert scored["SKHYNIXUSDT"]["entry_score"] - scored["KORUUSDT"]["entry_score"] >= 0.139
     assert scored["KORUUSDT"]["wrapper_mult"] == 3.0
 
 
-def test_open_close_only_and_stop_pct_cap_and_universe_exit(monkeypatch):
+def test_open_close_only_and_universe_exit(monkeypatch):
     engine = create_engine("sqlite://")
-    for model in (FuturesContract, SimulationAccount, SimulationTrade):
+    from finance_analysis.database.models.contracts import FuturesMetricSample
+    for model in (FuturesContract, FuturesMetricSample, SimulationAccount, SimulationTrade):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
-    end0 = 25_000 * 240 * sim.MINUTE
+    end0 = 25_000 * 720 * sim.MINUTE
     now0 = end0 + 20_000
     with factory.begin() as s:
         s.add_all([FuturesContract(symbol="BTCUSDT", category="COIN"), FuturesContract(symbol="SKHYUSDT", category="ETF")])
-        s.add(SimulationAccount(strategy="fa_core_elite_1x", started=now0 - 1000, evaluated=now0 - 1000, realized=D(0), status="RUNNING"))
+        s.add(SimulationAccount(strategy=sim.CORR_SWING, started=now0 - 1000, evaluated=now0 - 1000, realized=D(0), status="RUNNING"))
         # Existing BTCUSDT long (eligible) and SKHYUSDT long (removed from eligible!)
-        btc_prof = fa_core.exit_profile(0.10, config("fa_core_elite_1x"), D("100"), entry_time=now0 - 1000, signed_quantity=D("2"), apply_stop_cap=True)
-        # Verify stop_pct=8% cap is respected (0.10 * 2.30 = 23% capped to 8% -> stop_price = 92)
-        assert D(btc_prof["stop_price"]) == D("92")
+        btc_prof = fa_core.exit_profile(0.10, config(sim.CORR_SWING), D("100"), entry_time=now0 - 1000, signed_quantity=D("2"))
         s.add(SimulationTrade(
-            strategy="fa_core_elite_1x", symbol="BTCUSDT", opened=now0 - 1000, entry=D("100"), quantity=D("2"),
+            strategy=sim.CORR_SWING, symbol="BTCUSDT", opened=now0 - 1000, entry=D("100"), quantity=D("2"),
             stage=0, profile={**btc_prof, "mark_price": "100", "mark_time": now0 - 1000},
         ))
         s.add(SimulationTrade(
-            strategy="fa_core_elite_1x", symbol="SKHYUSDT", opened=now0 - 1000, entry=D("100"), quantity=D("1"),
+            strategy=sim.CORR_SWING, symbol="SKHYUSDT", opened=now0 - 1000, entry=D("100"), quantity=D("1"),
             stage=0, profile={**btc_prof, "mark_price": "100", "mark_time": now0 - 1000},
         ))
 
@@ -274,7 +273,7 @@ def test_open_close_only_and_stop_pct_cap_and_universe_exit(monkeypatch):
     }
     with factory.begin() as s:
         s.info["eligible_symbols"] = {"BTCUSDT"}  # SKHYUSDT dropped from venue directory!
-        sim.advance_portfolio(s, "fa_core_elite_1x", snaps, now0)
+        sim.advance_portfolio(s, sim.CORR_SWING, snaps, now0)
 
     with factory() as s:
         btc = s.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "BTCUSDT", SimulationTrade.closed.is_(None)))
@@ -291,26 +290,26 @@ async def test_publish_allocation_and_maintain_stop_tighten_exchange_stop_on_rat
     stamp = int(now.timestamp() * 1000)
     with risk_db() as s:
         s.add(LiveTradeControl(id=1, enabled=True, updated_at=now - timedelta(seconds=5)))
-        s.add(CryptoStrategyPeriod(environment="live", strategy="fa_core_elite_1x", actor_id=1,
+        s.add(CryptoStrategyPeriod(environment="live", strategy=sim.CORR_SWING, actor_id=1,
                                    started_at=now - timedelta(seconds=5), start_equity=1000))
-        s.add(SimulationAccount(strategy="fa_core_elite_1x", started=stamp, evaluated=stamp, realized=0, status="RUNNING"))
+        s.add(SimulationAccount(strategy=sim.CORR_SWING, started=stamp, evaluated=stamp, realized=0, status="RUNNING"))
         s.flush()
         s.add(SimulationTrade(
-            strategy="fa_core_elite_1x", symbol="BTCUSDT", opened=stamp, entry=D("100"), quantity=D("2"),
+            strategy=sim.CORR_SWING, symbol="BTCUSDT", opened=stamp, entry=D("100"), quantity=D("2"),
             stage=0, profile={"mark_price": "100", "stop_price": "92"},
         ))
-        sim.publish_allocation(s, "fa_core_elite_1x", stamp)
-        first_rev = s.get(SimulationAccount, "fa_core_elite_1x").allocation["revision"]
+        sim.publish_allocation(s, sim.CORR_SWING, stamp)
+        first_rev = s.get(SimulationAccount, sim.CORR_SWING).allocation["revision"]
 
     # Ratchet tightens stop from 92 -> 105 without changing quantity or decision -> revision preserved, stop updated!
     with risk_db() as s:
-        acct = s.get(SimulationAccount, "fa_core_elite_1x")
+        acct = s.get(SimulationAccount, sim.CORR_SWING)
         acct.evaluated = stamp + 5000
         tr = s.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "BTCUSDT"))
         tr.stage = 2
         tr.profile = {**tr.profile, "mark_price": "115", "stop_price": "105"}
-        sim.publish_allocation(s, "fa_core_elite_1x", stamp + 5000)
-        alloc = s.get(SimulationAccount, "fa_core_elite_1x").allocation
+        sim.publish_allocation(s, sim.CORR_SWING, stamp + 5000)
+        alloc = s.get(SimulationAccount, sim.CORR_SWING).allocation
         assert alloc["revision"] == first_rev
         assert alloc["targets"]["BTCUSDT"]["stop_price"] == "105"
 
@@ -324,13 +323,13 @@ async def test_publish_allocation_and_maintain_stop_tighten_exchange_stop_on_rat
     with risk_db() as s:
         s.add(ContractExecution(
             id="fill-1", environment="live", period_id=1, revision=first_rev, symbol="BTCUSDT",
-            action="MARKET", status="FILLED", payload={"filled": "2", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            action="MARKET", status="FILLED", payload={"filled": "2", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
         s.add(ContractExecution(
             id="old-stop", environment="live", period_id=1, revision=first_rev, symbol="BTCUSDT",
             action="STOP", status="WORKING",
-            payload={"exchange_id": "555", "order": {"side": "SELL", "quantity": "2", "triggerPrice": "92.00"}, "strategy": "fa_core_elite_1x"},
+            payload={"exchange_id": "555", "order": {"side": "SELL", "quantity": "2", "triggerPrice": "92.00"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
     model = commands.model_state("live")
@@ -416,14 +415,14 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
     risk.set_trading_control("live", True, actor_id=1)
     with risk_db() as s:
         s.add(CryptoStrategyPeriod(
-            environment="live", strategy="fa_core_elite_1x", actor_id=1, started_at=now, start_equity=D("1000"),
+            environment="live", strategy=sim.CORR_SWING, actor_id=1, started_at=now, start_equity=D("1000"),
         ))
         s.flush()
         period = commands.selection(s, "live")
         s.add(ContractExecution(
             id="strat-fill-1", environment="live", period_id=period.id, revision=1, symbol="BTCUSDT",
             action="MARKET", status="FILLED",
-            payload={"filled": "1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
 
@@ -615,7 +614,7 @@ async def test_maintain_stop_requires_mark_buffer_before_canceling_working_stop(
     with risk_db() as s:
         s.add(LiveTradeControl(id=1, enabled=True, updated_at=now))
         s.add(SimulationAccount(
-            strategy="fa_core_elite_1x", started=rev, evaluated=rev, decision=rev,
+            strategy=sim.CORR_SWING, started=rev, evaluated=rev, decision=rev,
             status="RUNNING", realized=D(0),
             allocation={
                 "revision": rev, "decision": rev, "quantities": {"BTCUSDT": "2"},
@@ -623,17 +622,17 @@ async def test_maintain_stop_requires_mark_buffer_before_canceling_working_stop(
             },
         ))
         s.add(CryptoStrategyPeriod(
-            environment="live", strategy="fa_core_elite_1x", actor_id=1, started_at=now, start_equity=D("1000"),
+            environment="live", strategy=sim.CORR_SWING, actor_id=1, started_at=now, start_equity=D("1000"),
         ))
         s.add(ContractExecution(
             id="f1", environment="live", period_id=1, revision=rev, symbol="BTCUSDT",
-            action="MARKET", status="FILLED", payload={"filled": "2", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            action="MARKET", status="FILLED", payload={"filled": "2", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
         s.add(ContractExecution(
             id="s1", environment="live", period_id=1, revision=rev, symbol="BTCUSDT",
             action="STOP", status="WORKING",
-            payload={"exchange_id": "888", "order": {"side": "SELL", "quantity": "2", "triggerPrice": "92.00"}, "strategy": "fa_core_elite_1x"},
+            payload={"exchange_id": "888", "order": {"side": "SELL", "quantity": "2", "triggerPrice": "92.00"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
     model = commands.model_state("live")
@@ -692,7 +691,7 @@ def test_round2_guards_working_stop_switch_block_and_hedge_cooldown_isolation(ri
     with risk_db() as s:
         s.add(ContractRiskState(environment="live", liquidating=True, updated_at=now))
     with pytest.raises(ValueError, match="清仓"):
-        service.switch("live", "fa_core_elite_1x", 1)
+        service.switch("live", sim.CORR_SWING, 1)
 
     # R2-M4: failed LONG liquidation cooldown does NOT block SHORT liquidation on the same symbol
     trigger_tag = int(now.timestamp() * 1000)
@@ -869,7 +868,7 @@ async def test_round1_fixes_leverage_no_deadlock_stop_pending_guard_switch_flat_
     risk.set_trading_control("paper", True, actor_id=1)
     with risk_db() as s:
         s.add(CryptoStrategyPeriod(
-            environment="paper", strategy="fa_core_elite_1x", actor_id=1, started_at=now, start_equity=D("1000"),
+            environment="paper", strategy=sim.CORR_SWING, actor_id=1, started_at=now, start_equity=D("1000"),
         ))
         s.flush()
         old_period_id = commands.selection(s, "paper").id
@@ -880,7 +879,7 @@ async def test_round1_fixes_leverage_no_deadlock_stop_pending_guard_switch_flat_
         ))
         s.add(ContractExecution(
             id="fill-pre-1", environment="paper", period_id=old_period_id, revision=1, symbol="BTCUSDT",
-            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
 
@@ -959,17 +958,17 @@ async def test_round1_fixes_leverage_no_deadlock_stop_pending_guard_switch_flat_
             },
         ))
     with pytest.raises(ValueError, match="非空仓"):
-        service.switch("paper", "fa_corr_swing_12h_1x", 1)
+        service.switch("paper", "turtle_border_pyramid_1x", 1)
     with risk_db() as s:
         snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
         snap.payload = {**snap.payload, "positions": [], "open_orders": [{"symbol": "ETHUSDT", "orderId": 1}]}
     with pytest.raises(ValueError, match="未成交挂单"):
-        service.switch("paper", "fa_corr_swing_12h_1x", 1)
+        service.switch("paper", "turtle_border_pyramid_1x", 1)
     with risk_db() as s:
         snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
         snap.payload = {**snap.payload, "open_orders": []}
     # Succeeds even though observed_at is 120s old because synced_at is fresh!
-    service.switch("paper", "fa_corr_swing_12h_1x", 1)
+    service.switch("paper", "turtle_border_pyramid_1x", 1)
 
     # M3: 0113 triggers Paper liquidation if latest paper_account_snapshot has exposure even when legacy tables are empty
     path_0097 = Path(__file__).parents[2] / "alembic" / "versions" / "0097_paper_trade.py"
@@ -1010,13 +1009,13 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
     risk.set_trading_control("live", True, actor_id=1)
     with risk_db() as s:
         s.add(CryptoStrategyPeriod(
-            environment="live", strategy="fa_core_elite_1x", actor_id=1, started_at=now, start_equity=D("1000"),
+            environment="live", strategy=sim.CORR_SWING, actor_id=1, started_at=now, start_equity=D("1000"),
         ))
         s.flush()
         p1 = commands.selection(s, "live")
         s.add(ContractExecution(
             id="m1-fill", environment="live", period_id=p1.id, revision=1, symbol="BTCUSDT",
-            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
             created_at=now, updated_at=now,
         ))
     # Complete the previously recorded liquidation at 800 (rolls over Period #1 -> empty Period #2)
@@ -1035,14 +1034,14 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
         assert periods[0].end_equity - periods[0].start_equity == D("-200")
         assert periods[1].ended_at is None and periods[1].start_equity == D("1000")
     ov = service.overview()
-    elite = next(i for i in ov["items"] if i["key"] == "fa_core_elite_1x")
-    assert elite["live"] == D("-200")
+    swing = next(i for i in ov["items"] if i["key"] == sim.CORR_SWING)
+    assert swing["live"] == D("-200")
 
     # L1: Protective STOP retries stop once STOP_MAX_RETRIES failed attempts exist for the same revision
     rev = int(now.timestamp() * 1000)
     with risk_db() as s:
         s.add(SimulationAccount(
-            strategy="fa_core_elite_1x", started=rev, evaluated=rev, decision=rev,
+            strategy=sim.CORR_SWING, started=rev, evaluated=rev, decision=rev,
             status="RUNNING", realized=D(0),
             allocation={"revision": rev, "decision": rev, "quantities": {}, "targets": {}},
         ))

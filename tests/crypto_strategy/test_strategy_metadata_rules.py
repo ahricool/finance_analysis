@@ -50,9 +50,6 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
     assert "M02_RealizedCorr_Only" in by_key[CORR_SWING]["metadata"]["research_id"]
     assert "2026-11-30-futures-review-opt" in by_key[CORR_SWING]["metadata"]["research_round"]
     assert "B2_Channel_Pyramid" in by_key[TURTLE]["metadata"]["research_id"]
-    assert "C4_FACore_Top3_Elite_Tiered_1x" in by_key["fa_core_elite_1x"]["metadata"]["research_id"]
-    assert "D10_Top3_HighCalmar_Primary14" in by_key["fa_core_growth_155x"]["metadata"]["research_id"]
-    assert "B4_Macro_StrictTriggerOnly_1h" in by_key["fa_strict_trigger_1h"]["metadata"]["research_id"]
 
 
 def test_all_stock_strategies_expose_complete_metadata_and_standardized_rules():

@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from finance_analysis.crypto_strategy import simulation as sim
-from finance_analysis.database.models.contracts import FuturesContract
+from finance_analysis.database.models.contracts import FuturesContract, FuturesMetricSample
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa
 
@@ -52,28 +52,28 @@ def test_reload_with_equivalent_decimal_scale_preserves_tightened_stop():
 @pytest.mark.parametrize("qty,stage,price", [("4.52", 0, 100), ("1", 2, 110)])
 def test_rebalance_respects_hard_slot_cap_and_confirmed_peak(monkeypatch, qty, stage, price):
     engine = create_engine("sqlite://")
-    for model in (FuturesContract, SimulationAccount, SimulationTrade):
+    for model in (FuturesContract, FuturesMetricSample, SimulationAccount, SimulationTrade):
         model.__table__.create(engine)
     now = 100 * fa.DAY + 30_000
     symbol = "ETHUSDT"
-    base_cfg = sim.config(fa.ELITE_1X)
+    base_cfg = sim.config(sim.CORR_SWING)
     settings = {**base_cfg, "open_close_only": False, "max_slot_weight": 0.45}
-    monkeypatch.setattr(sim, "config", lambda key: settings if key == fa.ELITE_1X else base_cfg)
+    monkeypatch.setattr(sim, "config", lambda key: settings if key == sim.CORR_SWING else base_cfg)
     opened = now - fa.HOUR
     profile = fa.exit_profile(0.02, settings, 100, entry_time=opened, signed_quantity=1)
     old_peak = 108 if stage == 2 else 100
     profile.update(peak_price=str(old_peak), peak_bar=str(opened // fa.MINUTE * fa.MINUTE))
     with Session(engine) as session, session.begin():
         session.add(FuturesContract(symbol=symbol, category="test"))
-        session.add(SimulationAccount(strategy=fa.ELITE_1X, started=opened, evaluated=opened, realized=0, status="RUNNING"))
-        session.add(SimulationTrade(strategy=fa.ELITE_1X, symbol=symbol, opened=opened,
+        session.add(SimulationAccount(strategy=sim.CORR_SWING, started=opened, evaluated=opened, realized=0, status="RUNNING"))
+        session.add(SimulationTrade(strategy=sim.CORR_SWING, symbol=symbol, opened=opened,
                                     entry=100, quantity=Decimal(qty), stage=stage, profile=profile))
     features = {"symbol": symbol, "r_unit": 0.02}
     monkeypatch.setattr(fa, "contract_features", lambda *a, **kw: features)
     monkeypatch.setattr(fa, "score_universe", lambda *a, **kw: {symbol: features})
     monkeypatch.setattr(fa, "select_portfolio", lambda *a, **kw: {symbol: 0.45})
     with Session(engine, autoflush=False) as session, session.begin():
-        sim.advance_portfolio(session, fa.ELITE_1X, {symbol: {"quote": {"price": price, "timestamp": now}}}, now)
+        sim.advance_portfolio(session, sim.CORR_SWING, {symbol: {"quote": {"price": price, "timestamp": now}}}, now)
     equity = Decimal(1000) + Decimal(qty) * (price - 100)
     with Session(engine) as session:
         position = session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_(None))).one()

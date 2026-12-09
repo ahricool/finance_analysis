@@ -5,13 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 import math
 
-from finance_analysis.crypto_strategy.catalog import CORR_SWING
 from finance_analysis.crypto_strategy import swing_risk
-
-ELITE_1X = "fa_core_elite_1x"
-GROWTH_155X = "fa_core_growth_155x"
-STRICT_BRK_1H = "fa_strict_trigger_1h"
-FA_CORE_TYPES = frozenset({ELITE_1X, GROWTH_155X, STRICT_BRK_1H})
 
 MINUTE = 60_000
 STEP_15M = 15 * MINUTE
@@ -591,9 +585,7 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
     max_ext = float(settings.get("max_ext_atr", 2.40))
     max_spread = float(settings.get("max_spread_bps", 10.0))
     policy = settings.get("universe_policy", "all19_tiered")
-    req_trig = bool(settings.get("require_trigger", False))
 
-    is_swing = settings.get("strategy_type") == CORR_SWING
     w_slow_den = max(w_mac + w_mes + w_flw + w_cry, 1e-6)
     n_feat = len(features_list)
     mac_mean = sum(f["macro_raw"] for f in features_list) / n_feat if n_feat >= 3 else 0.0
@@ -640,22 +632,16 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
                 cry = 0.0
 
         hold_sc = (w_mac * mac + w_mes * mes + w_flw * flw + w_cry * cry) / w_slow_den
-        h_sign = 1.0 if hold_sc > 0.04 else (-1.0 if hold_sc < -0.04 else 0.0)
 
         cont_trig = _clip(
             0.65 * (f["meso_pb_resume"] / 100.0) + 0.25 * f["opp_rec"] + 0.10 * f["opp_cont"],
             -1.0,
             1.0,
         )
-        aligned_cont = cont_trig if cont_trig * h_sign > 0.0 else 0.0
 
         brk_trig = _clip(0.70 * (f["comp_brk"] / 100.0) + 0.30 * f["opp_alert95"], -1.0, 1.0)
-        aligned_brk = brk_trig if brk_trig * h_sign > 0.0 else 0.0
 
-        if is_swing:
-            entry_sc = hold_sc + w_cnt * cont_trig + w_brk * (brk_trig if brk_trig * hold_sc > 0 else 0.0)
-        else:
-            entry_sc = hold_sc + w_cnt * aligned_cont + w_brk * aligned_brk
+        entry_sc = hold_sc + w_cnt * cont_trig + w_brk * (brk_trig if brk_trig * hold_sc > 0 else 0.0)
 
         is_wrap = sym in WRAPPER_MULT
         # Penalize 2x/3x leveraged ETF wrappers on entry under `all19_tiered` across ALL presets;
@@ -669,8 +655,6 @@ def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]
         if f["meso_ext"] >= max_ext or f["micro_ext"] >= max_ext + 0.4:
             allow = False
         if f.get("spread_bps") is not None and f["spread_bps"] > max_spread:
-            allow = False
-        if req_trig and not (aligned_cont * h_sign > 0.03 or aligned_brk * h_sign > 0.03):
             allow = False
 
         scored[sym] = {
@@ -714,9 +698,7 @@ def select_portfolio(
     if pick_limit <= 0:
         return {}
     cluster_cap = int(settings.get("cluster_cap", 2))
-    max_gross = float(settings.get("max_gross_weight", 1.00))
     max_slot = float(settings.get("max_slot_weight", 0.45))
-    target_vol = float(settings.get("target_port_vol", 0.30))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
     long_only = settings.get("direction", "BOTH") == "LONG"
     blocked = blocked_symbols or set()
@@ -782,34 +764,15 @@ def select_portfolio(
     w_sum = sum(raw_w)
     norm_w = [w / w_sum for w in raw_w]
 
-    if settings.get("strategy_type") == CORR_SWING:
-        gross = swing_risk.gross_target(
-            chosen, norm_w, hourly_closes or {}, end, drawdown, strong_cnt, len(scored), settings,
-        )
-    else:
-        var_s = 0.0
-        for i, (_, _, _, item_i) in enumerate(chosen):
-            vi = norm_w[i] * max(item_i["r_unit"], 0.012) * math.sqrt(365.0)
-            var_s += vi * vi
-            for k in range(i + 1, len(chosen)):
-                vk = norm_w[k] * max(chosen[k][3]["r_unit"], 0.012) * math.sqrt(365.0)
-                var_s += 2.0 * 0.45 * vi * vk
-        est_vol = math.sqrt(max(var_s, 1e-8))
-        eff_target_vol = target_vol
-        if drawdown > 0.04:
-            dd_mult = max(0.35, 1.0 - (drawdown - 0.04) / 0.18)
-            eff_target_vol *= dd_mult
-        slot_cap_g = max_gross * min(1.0, float(len(chosen)) / max(2.0, float(top_k) * 0.65))
-        if len(scored) >= 4 and (float(strong_cnt) / float(len(scored)) < 0.15 or strong_cnt < 2):
-            slot_cap_g *= 0.65
-        gross = min(max_gross, slot_cap_g, eff_target_vol / est_vol) if eff_target_vol > 0.0 else min(max_gross, slot_cap_g)
+    gross = swing_risk.gross_target(
+        chosen, norm_w, hourly_closes or {}, end, drawdown, strong_cnt, len(scored), settings,
+    )
 
     targets: dict[str, float] = {}
     for idx, (sym, side, _, item) in enumerate(chosen):
         slot_cap = max_slot / item["wrapper_mult"] if tiered else max_slot
         w_mag = min(norm_w[idx] * gross, slot_cap)
-        if w_mag >= 0.02 or settings.get("strategy_type") == CORR_SWING:
-            targets[sym] = side * w_mag
+        targets[sym] = side * w_mag
     return targets
 
 
@@ -868,7 +831,6 @@ def exit_profile(
     *,
     entry_time: int | None = None,
     signed_quantity: Decimal | float | None = None,
-    apply_stop_cap: bool = False,
 ) -> dict[str, str]:
     ru = decimal(f"{_clip(float(r_unit), 0.012, 0.12):.8f}")
     sl_r = decimal(settings.get("sl_r", "2.30"))
@@ -877,8 +839,6 @@ def exit_profile(
     t2_trig = decimal(settings.get("t2_trig_r", "3.65"))
     trail_r = decimal(settings.get("trail_r", "1.55"))
     init_stop = ru * sl_r
-    if apply_stop_cap and settings.get("stop_pct") is not None:
-        init_stop = min(init_stop, decimal(settings["stop_pct"]) / Decimal(100))
     ep = decimal(entry_price)
     prof = {
         "r_unit": str(ru),
@@ -963,7 +923,7 @@ def anchor_fill_profile(
     return cur
 
 
-def valid_profile(profile: dict | None, stop_pct: str | Decimal | None = None) -> bool:
+def valid_profile(profile: dict | None) -> bool:
     if not isinstance(profile, dict):
         return False
     required = ("r_unit", "initial_stop", "tier1_trigger", "tier1_lock", "tier2_trigger", "trail_dist")
@@ -972,8 +932,6 @@ def valid_profile(profile: dict | None, stop_pct: str | Decimal | None = None) -
         if not (Decimal("0.01") <= vals["r_unit"] <= Decimal("0.15")):
             return False
         if any(v <= 0 for v in vals.values()):
-            return False
-        if stop_pct is not None and vals["initial_stop"] > decimal(stop_pct) / Decimal(100):
             return False
         return True
     except (KeyError, ValueError, ArithmeticError):
