@@ -1,7 +1,14 @@
 """Tests verifying complete code-owned metadata and structured rules across all crypto and stock strategies."""
 from __future__ import annotations
 
-from finance_analysis.crypto_strategy.catalog import CATALOG, CORR_SWING, TURTLE, strategy_metadata, strategy_rules
+from finance_analysis.crypto_strategy.catalog import (
+    CATALOG,
+    CORR_SWING,
+    DUAL_ALPHA_BETA,
+    TURTLE,
+    strategy_metadata,
+    strategy_rules,
+)
 from finance_analysis.interfaces.api.v1.endpoints.crypto_strategy import backtests
 from finance_analysis.stock_strategies.registry import STRATEGIES
 
@@ -38,6 +45,8 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
         assert by_key[key]["metadata"] == meta
         assert by_key[key]["rules"] == rules
 
+    assert "S1_DualAlphaBeta_50_50" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_id"]
+    assert "2026-12-09-fa19-high-cagr-1x" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
     assert "M02_RealizedCorr_Only" in by_key[CORR_SWING]["metadata"]["research_id"]
     assert "2026-11-30-futures-review-opt" in by_key[CORR_SWING]["metadata"]["research_round"]
     assert "B2_Channel_Pyramid" in by_key[TURTLE]["metadata"]["research_id"]

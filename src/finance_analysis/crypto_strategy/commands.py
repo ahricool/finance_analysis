@@ -2,7 +2,7 @@
 from decimal import Decimal
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import Numeric, func, or_, select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
 from finance_analysis.database.models.contracts import FuturesContract
@@ -199,6 +199,24 @@ def execution_state(env, period, revision):
         return owned_quantities(rows), done, reference_equity
 
 
+def filled_revisions(env, period):
+    """Latest fully FILLED MARKET revision per symbol in this period (for untouched-symbol anti-drift)."""
+    with scope(env) as session:
+        rows = session.execute(
+            select(Command.symbol, func.max(Command.revision))
+            .where(
+                Command.environment == env,
+                Command.period_id == period,
+                Command.action == "MARKET",
+                Command.status == "FILLED",
+                Command.revision.is_not(None),
+                Command.payload["filled"].as_string().cast(Numeric) > 0,
+            )
+            .group_by(Command.symbol)
+        )
+        return dict(rows.all())
+
+
 def claim_order(env, model, symbol, leg, payload, *, protection=False):
     """Serialize against account switch, risk state, strategy selection and concurrent claims."""
     with scope(env) as session:
@@ -214,10 +232,12 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
             return None
         now = utc_now()
         if not payload["reduce_only"]:
+            target = (account.allocation or {}).get("targets", {}).get(symbol) or {}
+            effective_rev = int(target.get("qty_revision") or model["revision"])
             allowed_since = max(coerce_aware_utc(period.started_at), coerce_aware_utc(switch.updated_at))
-            if not switch.enabled or model["revision"] < int(allowed_since.timestamp() * 1000):
+            if not switch.enabled or effective_rev < int(allowed_since.timestamp() * 1000):
                 return None
-            if (now.timestamp() * 1000 - model["revision"]) > 180_000:
+            if (now.timestamp() * 1000 - effective_rev) > 180_000:
                 return None
         if env == "live" and not switch.enabled:
             return None

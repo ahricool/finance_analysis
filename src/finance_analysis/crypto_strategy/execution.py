@@ -315,6 +315,9 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         except (ValueError, ArithmeticError, KeyError) as exc:
             logger.warning("Portfolio stop unavailable: %s %s %s", env, symbol, exc)
     targets = model["targets"]
+    sym_filled_rev = {}
+    if owned and any("qty_revision" in target for target in targets.values()):
+        sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
     equity = D(frozen_equity or view["account"]["totalMarginBalance"])
     if equity <= 0:
         return False
@@ -349,9 +352,20 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             delta, reducing, leg = order_delta(actual, weight, equity, price, rule)
             if not reducing and not model["enabled"]:
                 continue
+            qty_rev = target.get("qty_revision")
+            if (
+                qty_rev is not None
+                and actual != 0
+                and weight != 0
+                and actual * weight > 0
+                and sym_filled_rev.get(symbol, 0) >= int(qty_rev)
+            ):
+                # Model quantity for this symbol did not change since our last fill; skip pure price/funding drift.
+                continue
             if not delta or commands.exchange_key(env, model["period"], model["revision"], symbol, leg) in done:
                 continue
-            if not reducing and (model["revision"] < model["activated"] or millis() - model["revision"] > 180_000):
+            effective_rev = int(qty_rev) if qty_rev is not None else model["revision"]
+            if not reducing and (effective_rev < model["activated"] or millis() - effective_rev > 180_000):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "等待策略下一次决策")
                 continue
             if not reducing and abs(price / D(target["price"]) - 1) > D(".02"):
