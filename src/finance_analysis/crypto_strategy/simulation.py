@@ -25,7 +25,6 @@ from finance_analysis.crypto_strategy.catalog import (
     strategy_metadata,
     strategy_rules,
 )
-from finance_analysis.integrations.crypto.binance import BinanceClient
 from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.notification import simulation as alerts
@@ -56,7 +55,7 @@ _UNIVERSE_EXPIRES_AT: float = 0.0
 _LAST_GOOD_ELIGIBLE: tuple[float, set[str]] = (0.0, set())
 _LAST_GOOD_TTL_SECONDS = 900.0
 _DAILY_CACHE: dict[str, tuple[int, list[dict]]] = {}
-_HOURLY_CACHE: dict[str, tuple[int, int, list[dict], list[dict]]] = {}
+_HOURLY_CACHE = dual_alpha_beta.HourlyFundingCache()
 _QUOTE_WATERMARKS: dict[tuple[int, str, int], dict[str, int]] = {}
 
 
@@ -137,6 +136,17 @@ def _has_pending_max_loss(open_trades: list[SimulationTrade]) -> bool:
         isinstance(t.profile, dict) and t.profile.get("pending_exit_reason") == "MAX_LOSS"
         for t in open_trades
     )
+
+
+def _clear_dab_sleeves_if_needed(account: SimulationAccount) -> None:
+    if account.strategy != DUAL_ALPHA_BETA:
+        return
+    if isinstance(account.signal_state, dict) and isinstance(account.signal_state.get("sleeves"), dict):
+        cleared = {
+            k: {**v, "positions": {}}
+            for k, v in account.signal_state["sleeves"].items()
+        }
+        account.signal_state = {**account.signal_state, "sleeves": cleared}
 
 
 def _liquidate_for_max_loss(
@@ -259,6 +269,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     # 2. Portfolio max-loss circuit breaker & 5s 2-tier 24h-ATR ratchet check
     if in_max_loss or (open_trades and min(total_floating, account.realized + total_floating) <= -max_loss):
         _liquidate_for_max_loss(account, open_trades, valid_quotes, now, end)
+        _clear_dab_sleeves_if_needed(account)
         session.flush()
         return
 
@@ -290,12 +301,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             surviving_dab and min(rem_fl, account.realized + rem_fl) <= -max_loss
         ):
             _liquidate_for_max_loss(account, surviving_dab, valid_quotes, now, end)
-            if isinstance(account.signal_state, dict) and isinstance(account.signal_state.get("sleeves"), dict):
-                cleared = {
-                    k: {**v, "positions": {}}
-                    for k, v in account.signal_state["sleeves"].items()
-                }
-                account.signal_state = {**account.signal_state, "sleeves": cleared}
+            _clear_dab_sleeves_if_needed(account)
             session.flush()
         return
 
@@ -772,6 +778,11 @@ def publish_allocation(session, strategy, now):
         if changed:
             account.allocation = {**old, "targets": updated_targets}
         return
+    # On upgrade, existing holdings are valuable history, not fresh entry instructions.
+    revision = now if old or account.started == now else (account.decision or account.started)
+    old_quantities = old.get("quantities") or {}
+    old_targets = old.get("targets") or {}
+    old_rev = int(old.get("revision") or 0)
     equity = INITIAL_EQUITY + account.realized + sum((r.quantity * (_trade_mark_price(r) - r.entry) for r in rows), D(0))
     targets = {}
     eligible = session.info.get("eligible_symbols", quantities) or old.get("targets", {})
@@ -783,12 +794,14 @@ def publish_allocation(session, strategy, now):
         stop = (row.profile or {}).get("stop_price")
         if stop is not None:
             target["stop_price"] = str(stop)
-        deadband = (row.profile or {}).get("deadband")
-        if deadband is not None:
-            target["deadband"] = str(deadband)
+        if strategy == DUAL_ALPHA_BETA:
+            sym_changed = (not old) or (old_quantities.get(row.symbol) != quantities[row.symbol])
+            if sym_changed:
+                target["qty_revision"] = revision
+            else:
+                prev_qrev = (old_targets.get(row.symbol) or {}).get("qty_revision")
+                target["qty_revision"] = int(prev_qrev) if prev_qrev is not None else (old_rev or revision)
         targets[row.symbol] = target
-    # On upgrade, existing holdings are valuable history, not fresh entry instructions.
-    revision = now if old or account.started == now else (account.decision or account.started)
     account.allocation = {"revision": revision, "decision": account.decision, "quantities": quantities, "targets": targets}
 
 
@@ -915,68 +928,6 @@ async def _daily_bars_cached(symbols: list[str], now: int) -> dict[str, list[dic
     return {s: _DAILY_CACHE[s][1] for s in symbols}
 
 
-async def _hourly_funding_cached(
-    symbols: list[str],
-    now: int,
-) -> dict[str, tuple[int, list[dict], list[dict]]]:
-    """Incrementally cache 1,000 closed 1h klines (incl. taker buy volume) + funding settlements for DualAlphaBeta.
-
-    Bounded to at most 4 symbols per 5s tick and refreshes only on cold bootstrap or 4h/8h/12h decision boundaries
-    (00/08/12/16 UTC) so the 5s stop-monitoring loop never stalls.
-    """
-    native_syms = [s for s in symbols if s not in fa_core.WRAPPER_MULT]
-    for sym in _HOURLY_CACHE.keys() - set(native_syms):
-        del _HOURLY_CACHE[sym]
-
-    hour_end = (now // fa_core.HOUR) * fa_core.HOUR
-    # Next scheduled evaluation hour among {00, 08, 12, 16} UTC
-    utc_hour = (hour_end // fa_core.HOUR) % 24
-    next_eval_h = next((h for h in (0, 8, 12, 16, 24) if h > utc_hour), 24)
-    next_expire = hour_end + (next_eval_h - utc_hour) * fa_core.HOUR
-
-    due = [s for s in native_syms if _HOURLY_CACHE.get(s, (0, 0, [], []))[0] <= now][:4]
-    if due:
-        client = BinanceClient()
-        try:
-            for sym in due:
-                _prev_exp, prev_sync, prev_h, prev_f = _HOURLY_CACHE.get(sym, (0, 0, [], []))
-                try:
-                    if prev_h and len(prev_h) >= 800:
-                        tail_start = max(hour_end - 48 * fa_core.HOUR, int(prev_h[-1]["timestamp"]))
-                        fresh_h = await client.hourly_klines(sym, tail_start, limit=60, end=hour_end - 1)
-                        merged_h = {b["timestamp"]: b for b in prev_h}
-                        for b in fresh_h:
-                            merged_h[b["timestamp"]] = b
-                        cutoff = hour_end - 1020 * fa_core.HOUR
-                        hourly_rows = [merged_h[ts] for ts in sorted(merged_h) if cutoff <= ts < hour_end]
-                    else:
-                        start_h = hour_end - 1000 * fa_core.HOUR
-                        hourly_rows = await client.hourly_klines(sym, start_h, limit=1000, end=hour_end - 1)
-
-                    fund_start = hour_end - 14 * fa_core.DAY
-                    fresh_f = await client.funding_history(sym, start=fund_start, limit=120, end=hour_end)
-                    merged_f = {r["timestamp"]: r for r in prev_f if int(r["timestamp"]) >= fund_start}
-                    for r in fresh_f:
-                        merged_f[r["timestamp"]] = r
-                    funding_rows = [merged_f[ts] for ts in sorted(merged_f)]
-                    _HOURLY_CACHE[sym] = (next_expire, hour_end, hourly_rows, funding_rows)
-                except Exception:
-                    logger.warning("DualAlphaBeta hourly/funding fetch failed for %s", sym, exc_info=True)
-                    _HOURLY_CACHE[sym] = (now + 2 * MINUTE, prev_sync, prev_h, prev_f)
-        finally:
-            await client.close()
-    return {
-        s: (
-            _HOURLY_CACHE[s][1],
-            _HOURLY_CACHE[s][2],
-            _HOURLY_CACHE[s][3],
-        )
-        if s in _HOURLY_CACHE
-        else (0, [], [])
-        for s in symbols
-    }
-
-
 async def load_market_snapshots(
     redis,
     symbols: list[str],
@@ -993,7 +944,9 @@ async def load_market_snapshots(
     raw = await pipe.execute()
     minutes_all = await asyncio.gather(*(read_strategy_minutes(redis, sym, now) for sym in symbols))
     daily_map = await _daily_bars_cached(symbols, now) if include_daily else {}
-    hourly_map = await _hourly_funding_cached(symbols, now) if include_hourly else {}
+    if include_hourly:
+        # O(1) non-blocking read; background `HourlyFundingCache.run()` handles all REST fetches & retries.
+        _HOURLY_CACHE.set_symbols(symbols)
 
     snapshots: dict[str, dict] = {}
     for idx, sym in enumerate(symbols):
@@ -1013,7 +966,10 @@ async def load_market_snapshots(
         buy_share = ((metrics or {}).get("list_metrics", {}).get("buy_share") or {}).get("value")
         if buy_share is None and isinstance(metrics, dict):
             buy_share = metrics.get("buy_share")
-        synced_at, h_rows, f_rows = hourly_map.get(sym, (None, [], []))
+        if include_hourly:
+            synced_at, h_rows, f_rows = _HOURLY_CACHE.get(sym)
+        else:
+            synced_at, h_rows, f_rows = None, [], []
         snapshots[sym] = {
             "symbol": sym,
             "quote": quote if isinstance(quote, dict) else None,
@@ -1030,26 +986,32 @@ async def load_market_snapshots(
 
 
 async def run(redis, stop):
-    while not stop.is_set():
-        start = time.monotonic()
-        try:
-            symbols, eligible = await _shared_symbols()
-            now = time.time_ns() // 1_000_000
-            snapshots = await load_market_snapshots(redis, symbols, now, include_hourly=True)
-            tasks = [
-                asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible)
-                for strategy in SIMULATION_CATALOG
-            ]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for strategy, result in zip(SIMULATION_CATALOG, results):
-                if isinstance(result, Exception):
-                    logger.error("Contract simulation %s failed", strategy, exc_info=result)
-        except Exception:
-            logger.exception("Contract simulation cycle failed")
-        try:
-            await asyncio.wait_for(stop.wait(), max(0, INTERVAL_SECONDS - (time.monotonic() - start)))
-        except TimeoutError:
-            pass
+    refresher = asyncio.create_task(_HOURLY_CACHE.run(stop))
+    try:
+        while not stop.is_set():
+            start = time.monotonic()
+            try:
+                symbols, eligible = await _shared_symbols()
+                _HOURLY_CACHE.set_symbols(symbols)
+                now = time.time_ns() // 1_000_000
+                snapshots = await load_market_snapshots(redis, symbols, now, include_hourly=True)
+                tasks = [
+                    asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible)
+                    for strategy in SIMULATION_CATALOG
+                ]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                for strategy, result in zip(SIMULATION_CATALOG, results):
+                    if isinstance(result, Exception):
+                        logger.error("Contract simulation %s failed", strategy, exc_info=result)
+            except Exception:
+                logger.exception("Contract simulation cycle failed")
+            try:
+                await asyncio.wait_for(stop.wait(), max(0, INTERVAL_SECONDS - (time.monotonic() - start)))
+            except TimeoutError:
+                pass
+    finally:
+        refresher.cancel()
+        await asyncio.gather(refresher, return_exceptions=True)
 
 
 def overview():

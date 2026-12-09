@@ -161,7 +161,7 @@ class BinanceClient:
         return [result[key] for key in sorted(result)]
 
     async def funding_history(self, symbol, start=None, limit=100, end=None):
-        """Fetch validated public USD-M historical funding rate settlements."""
+        """Fetch validated public USD-M historical funding rate settlements (including markPrice)."""
         params = {"symbol": symbol, "limit": limit}
         if start is not None:
             params["startTime"] = start
@@ -175,9 +175,18 @@ class BinanceClient:
                 rate = number(row["fundingRate"])
             except (KeyError, TypeError, ValueError):
                 continue
+            mark_price = None
+            raw_mp = row.get("markPrice")
+            if raw_mp not in (None, ""):
+                try:
+                    mp_val = number(raw_mp)
+                    if mp_val > 0:
+                        mark_price = mp_val
+                except (TypeError, ValueError):
+                    mark_price = None
             if start is not None and ts < start:
                 continue
             if end is not None and ts > end:
                 continue
-            result[ts] = {"timestamp": ts, "rate": rate}
+            result[ts] = {"timestamp": ts, "rate": rate, "mark_price": mark_price}
         return [result[key] for key in sorted(result)]

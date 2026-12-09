@@ -306,6 +306,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     if config.get("dualSidePosition") is not False or config.get("canTrade") is not True:
         return False
     owned, done, frozen_equity = await asyncio.to_thread(commands.execution_state, env, model["period"], model["revision"])
+    sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
     if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
         return False
     for symbol in sorted(set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}):
@@ -349,18 +350,20 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             delta, reducing, leg = order_delta(actual, weight, equity, price, rule)
             if not reducing and not model["enabled"]:
                 continue
-            deadband_raw = target.get("deadband")
+            qty_rev = target.get("qty_revision")
             if (
-                deadband_raw is not None
+                qty_rev is not None
                 and actual != 0
                 and weight != 0
                 and actual * weight > 0
-                and abs(delta) * price < D(deadband_raw) * equity
+                and sym_filled_rev.get(symbol, 0) >= int(qty_rev)
             ):
+                # Model quantity for this symbol did not change since our last fill; skip pure price/funding drift.
                 continue
             if not delta or commands.exchange_key(env, model["period"], model["revision"], symbol, leg) in done:
                 continue
-            if not reducing and (model["revision"] < model["activated"] or millis() - model["revision"] > 180_000):
+            effective_rev = int(qty_rev) if qty_rev is not None else model["revision"]
+            if not reducing and (effective_rev < model["activated"] or millis() - effective_rev > 180_000):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "等待策略下一次决策")
                 continue
             if not reducing and abs(price / D(target["price"]) - 1) > D(".02"):

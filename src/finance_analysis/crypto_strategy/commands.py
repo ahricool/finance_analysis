@@ -199,6 +199,20 @@ def execution_state(env, period, revision):
         return owned_quantities(rows), done, reference_equity
 
 
+def filled_revisions(env, period):
+    """Latest filled MARKET revision per symbol in this period (for untouched-symbol anti-drift)."""
+    with scope(env) as session:
+        latest = {}
+        for row in fills(session, env, period):
+            if row.action != "MARKET" or row.revision is None:
+                continue
+            if Decimal(row.payload.get("filled", "0")) > 0:
+                prev = latest.get(row.symbol, 0)
+                if row.revision > prev:
+                    latest[row.symbol] = row.revision
+        return latest
+
+
 def claim_order(env, model, symbol, leg, payload, *, protection=False):
     """Serialize against account switch, risk state, strategy selection and concurrent claims."""
     with scope(env) as session:
@@ -214,10 +228,12 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
             return None
         now = utc_now()
         if not payload["reduce_only"]:
+            target = (account.allocation or {}).get("targets", {}).get(symbol) or {}
+            effective_rev = int(target.get("qty_revision") or model["revision"])
             allowed_since = max(coerce_aware_utc(period.started_at), coerce_aware_utc(switch.updated_at))
-            if not switch.enabled or model["revision"] < int(allowed_since.timestamp() * 1000):
+            if not switch.enabled or effective_rev < int(allowed_since.timestamp() * 1000):
                 return None
-            if (now.timestamp() * 1000 - model["revision"]) > 180_000:
+            if (now.timestamp() * 1000 - effective_rev) > 180_000:
                 return None
         if env == "live" and not switch.enabled:
             return None
