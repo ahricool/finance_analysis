@@ -28,7 +28,8 @@ EMA_ALPHAS = tuple(2.0 / (span + 1.0) for span in EMA_SPANS)
 ST_MULTS = (2.0, 2.8, 3.5)
 MIN_HOURLY_BARS = 168
 PORTFOLIO_WINDOW_MS = 180_000
-MIN_TRADE_NOTIONAL = D(10)
+# Research ignores simulated fills below 5 USDT in a 100,000 USDT sleeve.
+MIN_FILL_FRACTION_OF_INITIAL_CAPITAL = D(5) / D(100_000)
 
 # Research-audited FA Paper Trade taker fee (bps) & slippage (bps)
 DEFAULT_FEE_BPS = D("4.0")
@@ -36,12 +37,13 @@ FA_PAPER_FEE_BPS = {"NVDAUSDT": D("2.5")}
 SLIP_BPS = D("1.5")
 SLIP_RATE = SLIP_BPS / D("10000")
 
-# Exact research native-14 whitelist (`data_loader.py::FA19_SYMBOLS` minus `LEVERAGED_WRAPPERS`)
-PRIMARY_14_SYMBOLS = frozenset({
+# Exact research native-14 whitelist & fill order (`data_loader.py::FA19_SYMBOLS` minus `LEVERAGED_WRAPPERS`)
+RESEARCH_FILL_ORDER = (
     "BTCUSDT", "ETHUSDT", "SOLUSDT", "ZECUSDT",
     "XAUUSDT", "XAGUSDT", "CLUSDT",
     "NVDAUSDT", "MUUSDT", "SNDKUSDT", "QQQUSDT", "SKHYNIXUSDT", "SPCXUSDT", "ANTUSDT",
-})
+)
+PRIMARY_14_SYMBOLS = frozenset(RESEARCH_FILL_ORDER)
 
 # Exact research cluster map (`data_loader.py::SYMBOL_CLUSTER`)
 SYMBOL_CLUSTER = {
@@ -1288,13 +1290,37 @@ def _record_pending_funding_claim(
     s_state["pending_funding"] = claims[-64:]
 
 
+def _is_proven_closed_at_boundary(
+    snap: dict,
+    closed_bars: list[tuple[int, float, float, float, float, float, float]],
+    end_s: int,
+    now: int,
+) -> bool:
+    """True only when explicit market evidence proves `end_s` is untraded/closed (never masks missing data)."""
+    for bts, _bo, _bh, _blo, _bc, _bv, bq in closed_bars:
+        if bts == end_s:
+            return bq <= 0.0
+    if _floor_min(now) == end_s:
+        cur = _current_minute_bar(snap, end_s)
+        if cur is not None and cur[6] <= 0.0:
+            # Confirm prior closed hour was also zero-turnover before declaring market closed mid-minute.
+            for h_row in reversed(snap.get("hourly") or []):
+                if int(h_row.get("timestamp", 0) or 0) == end_s - HOUR:
+                    return float(h_row.get("turnover", 0.0) or 0.0) <= 0.0
+    return False
+
+
 def _settle_pending_funding_claims(
     s_state: dict,
     snapshots: dict[str, dict],
     now: int,
     account,
 ) -> None:
-    """Idempotently settle delayed funding for recently closed positions across ticks/restarts."""
+    """Idempotently settle delayed funding for recently closed positions across ticks/restarts.
+
+    Never drops an unsettled claim due to `expires` until a cache fetch covering `end_min` has succeeded
+    (bounded by 14d retention), preventing lost funding after >2h restarts with a cold cache.
+    """
     claims = s_state.get("pending_funding")
     if not claims:
         return
@@ -1318,8 +1344,15 @@ def _settle_pending_funding_claims(
             s_state["realized"] = str(D(s_state["realized"]) + fpnl)
             account.realized += fpnl
             start_min = f_min
-        if start_min < end_min and now <= expires:
-            remaining.append({**raw_c, "start_min": start_min})
+        if start_min < end_min and now <= end_min + 14 * DAY:
+            synced_at = snap.get("hourly_synced_at")
+            latest_f_min = max((_floor_min(int(r["timestamp"])) for r in funding_rows if "timestamp" in r), default=0)
+            covered_by_fetch = (
+                (synced_at is not None and int(synced_at) >= end_min + MINUTE)
+                or latest_f_min >= end_min
+            )
+            if (not covered_by_fetch) or (now <= expires):
+                remaining.append({**raw_c, "start_min": start_min})
     s_state["pending_funding"] = remaining
 
 
@@ -1758,13 +1791,13 @@ def advance(
 
     boundary_px_by_end: dict[int, dict[str, Decimal]] = {}
     feats_by_end: dict[int, dict[str, dict]] = {}
+    closed_1m_by_sym = {sym: _parse_closed_1m_bars(snap) for sym, snap in snapshots.items()}
 
     def _get_boundary_px(end_s: int) -> dict[str, Decimal]:
         if end_s not in boundary_px_by_end:
             bmap: dict[str, Decimal] = {}
             for sym, snap in snapshots.items():
-                closed_1m = _parse_closed_1m_bars(snap)
-                open_px = _boundary_traded_open(snap, closed_1m, end_s, now)
+                open_px = _boundary_traded_open(snap, closed_1m_by_sym[sym], end_s, now)
                 if open_px is not None:
                     bmap[sym] = open_px
             boundary_px_by_end[end_s] = bmap
@@ -1805,6 +1838,7 @@ def advance(
 
     account.status = "RUNNING"
     last_audit = dict(state.get("last_decision") or {})
+    audit_updated = False
     any_boundary_attempted = False
     any_boundary_computed = False
 
@@ -1831,7 +1865,42 @@ def advance(
                 _emit(ev)
             continue
 
-        # Phase 1: Advance ONLY strictly pre-boundary bars (`< end_s`) & funding up to `end_s` (settlement precedes open).
+        # Exclude symbols explicitly proven closed at `end_s` from blocking active symbols' freshness/readiness.
+        proven_closed = {
+            s for s in native_in_snaps
+            if _is_proven_closed_at_boundary(snapshots[s], closed_1m_by_sym[s], end_s, now)
+        }
+        active_native = [s for s in native_in_snaps if s not in proven_closed]
+        bpx = _get_boundary_px(end_s)
+        all_fresh = (
+            bool(active_native)
+            and all(_hourly_is_fresh_for(snapshots[s], end_s) for s in active_native)
+        )
+        boundary_ready = (now >= end_s + MINUTE) or all(s in bpx for s in active_native)
+
+        if not all_fresh or not boundary_ready:
+            # Wait for fresh signals, NEVER delay protection: keep monitoring held positions forward in time.
+            # If a protective exit fires post-boundary, mark this boundary skipped to prevent time-travel/double-exit.
+            eq_s = _sleeve_equity(s_state, valid_quotes)
+            pk_s = D(s_state.get("peak_equity", s_state["initial_cap"]))
+            if eq_s > pk_s:
+                s_state["peak_equity"] = str(eq_s)
+            wait_fills = _advance_sleeve_stops_and_funding(
+                s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
+            )
+            for ev in wait_fills:
+                _emit(ev)
+            if wait_fills:
+                s_state["decision"] = end_s
+                last_audit[spec.key] = {
+                    "end": end_s,
+                    "skipped": "POST_BOUNDARY_PROTECTIVE_FILL",
+                    "wait_reason": "STALE_HOURLY" if not all_fresh else "BOUNDARY_BAR_UNREADY",
+                }
+                audit_updated = True
+            continue
+
+        # Phase 1: Advance strictly pre-boundary bars (`< end_s`) & funding up to `end_s` (settlement precedes open).
         for ev in _advance_sleeve_stops_and_funding(
             s_state,
             spec,
@@ -1845,17 +1914,6 @@ def advance(
             funding_cutoff_min=end_s,
         ):
             _emit(ev)
-
-        all_fresh = all(_hourly_is_fresh_for(snapshots[s], end_s) for s in native_in_snaps)
-        if not all_fresh:
-            # Freeze cleanly at `< end_s` inside window until fresh closed hourly data arrives (no time travel).
-            continue
-
-        bpx = _get_boundary_px(end_s)
-        boundary_ready = (now >= end_s + MINUTE) or all(s in bpx for s in native_in_snaps)
-        if not boundary_ready:
-            # Inside opening minute `end_s`: wait until all active symbols trade or minute `end_s` closes.
-            continue
 
         any_boundary_attempted = True
 
@@ -1950,8 +2008,11 @@ def advance(
                         reason=rsn, event_time=end_s, quote_time=end_s,
                     ))
 
-            # Open new positions (`open_close_only=True`) within post-fee <= 1.00x sleeve cap
-            for sym, w in targets.items():
+            # Open new positions (`open_close_only=True`) in research symbol order within post-fee <= 1.00x sleeve cap
+            for sym in RESEARCH_FILL_ORDER:
+                if sym not in targets:
+                    continue
+                w = targets[sym]
                 if len(s_state["positions"]) >= spec.top_k:
                     break
                 if sym in s_state["positions"] or sym in blocked_new or sym not in bpx:
@@ -1959,7 +2020,7 @@ def advance(
                 if not tradable_fn(session, sym):
                     continue
                 eq_cur = _sleeve_equity(s_state, eq_quotes)
-                if eq_cur <= D(25):
+                if eq_cur <= 0:
                     break
                 used_g = sum(
                     (
@@ -1973,7 +2034,7 @@ def advance(
                 rem_not = max(D(0), max_g * eq_cur - used_g) / (D(1) + max_g * (f_rate + SLIP_RATE))
                 req_not = min(D(str(f"{abs(w):.8f}")), D(str(spec.max_slot_lev))) * eq_cur
                 notional = min(req_not, rem_not)
-                if notional < MIN_TRADE_NOTIONAL:
+                if notional < D(s_state["initial_cap"]) * MIN_FILL_FRACTION_OF_INITIAL_CAPITAL:
                     continue
 
                 raw_px = bpx[sym]
@@ -2025,6 +2086,7 @@ def advance(
                 "targets": {sym: round(w, 5) for sym, w in targets.items()},
                 "top": sorted(audit.items(), key=lambda kv: -abs(kv[1]["entry"]))[:5],
             }
+            audit_updated = True
             account.decision = max(int(account.decision or 0), end_s)
 
         # Phase 3: Monitor opening minute `end_s` and all subsequent bars/quotes up to `now`.
@@ -2034,7 +2096,7 @@ def advance(
         ):
             _emit(ev)
 
-    if any_boundary_computed:
+    if any_boundary_computed or audit_updated:
         state["last_decision"] = last_audit
     elif (any_boundary_attempted or all(int(sleeves[k].get("decision", 0)) == 0 for k in ("alpha", "beta"))) and (
         not open_trades and not any(sleeves[k]["positions"] for k in ("alpha", "beta"))
