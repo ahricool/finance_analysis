@@ -44,7 +44,7 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
 
 
 def test_all_presets_share_unlevered_allocations():
-    assert len(CATALOG) == 6
+    assert set(CATALOG) == {"fa_corr_swing_12h_1x", "turtle_border_pyramid_1x", "fa_dual_alpha_beta_1x"}
     for key in CATALOG:
         cfg = config(key)
         assert cfg["strategy_type"] == key and cfg["portfolio"]
@@ -74,8 +74,8 @@ def test_sqrt_n_scaled_window_q_and_split_normalization():
     assert q_post is not None and q_post[0] > 50.0
 
 
-def test_trend_gated_funding_blocks_crash_long_trap_and_strict_trigger():
-    end = 25_000 * fa_core.HOUR
+def test_trend_gated_funding_blocks_crash_long_trap():
+    end = 25_000 * 12 * fa_core.HOUR
     # Build downtrending contract with positive retail funding rate
     bars_down = []
     start = end - 1440 * fa_core.MINUTE
@@ -104,17 +104,13 @@ def test_trend_gated_funding_blocks_crash_long_trap_and_strict_trigger():
     feat_zero_fr = fa_core.contract_features(
         "ETHUSDT", bars_down, daily_down, end, buy_share=0.45, funding_rate=0.0,
     )
-    cfg_elite = config("fa_core_elite_1x")
-    sc_pos = fa_core.score_universe([feat_pos_fr], cfg_elite)["ETHUSDT"]
-    sc_zero = fa_core.score_universe([feat_zero_fr], cfg_elite)["ETHUSDT"]
+    cfg = config("fa_corr_swing_12h_1x")
+    sc_pos = fa_core.score_universe([feat_pos_fr], cfg)["ETHUSDT"]
+    sc_zero = fa_core.score_universe([feat_zero_fr], cfg)["ETHUSDT"]
     # Positive funding during strong macro downtrend is gated to 0, so it cannot weaken the bearish score
     assert sc_pos["hold_score"] < -0.20
     assert math.isclose(sc_pos["hold_score"], sc_zero["hold_score"], abs_tol=1e-6)
 
-    # Strict trigger preset blocks pure smooth drift when neither pullback-resume nor compression breakout fired
-    cfg_strict = config("fa_strict_trigger_1h")
-    sc_strict = fa_core.score_universe([feat_zero_fr], cfg_strict)["ETHUSDT"]
-    assert sc_strict["allow_entry"] is False
 
 
 @pytest.mark.asyncio
@@ -151,10 +147,10 @@ async def test_paper_switch_and_live_observe(monkeypatch):
     with repo.session_scope() as s:
         s.add(LiveAccountSnapshot(payload=view, observed_at=datetime.now(timezone.utc)))
 
-    switch("paper", "fa_core_elite_1x", 1)
-    switch("live", "fa_strict_trigger_1h", 1)
+    switch("paper", "fa_corr_swing_12h_1x", 1)
+    switch("live", "turtle_border_pyramid_1x", 1)
     cat = overview()
-    assert cat["selected"] == {"paper": "fa_core_elite_1x", "live": "fa_strict_trigger_1h"}
+    assert cat["selected"] == {"paper": "fa_corr_swing_12h_1x", "live": "turtle_border_pyramid_1x"}
 
     end = (int(datetime.now(timezone.utc).timestamp() * 1000) // (240 * 60_000) + 2) * (240 * 60_000)
     stamp = end + 30_000
@@ -185,14 +181,14 @@ async def test_paper_switch_and_live_observe(monkeypatch):
     # Verify portfolio scoring produces bullish target for uptrending ETHUSDT
     feat = fa_core.contract_features("ETHUSDT", bars_up, daily_up, end, now=stamp, buy_share=0.57, funding_rate=0.0001)
     assert feat is not None
-    scored = fa_core.score_universe([feat], config("fa_core_elite_1x"))
+    scored = fa_core.score_universe([feat], config("fa_corr_swing_12h_1x"))
     assert scored["ETHUSDT"]["hold_score"] > 0.14
     assert scored["ETHUSDT"]["entry_score"] > 0.0
     engine.dispose()
 
 
 def test_unconfirmed_bars_rejected_and_malformed_peer_quotes_isolated():
-    end = 25_000 * fa_core.HOUR
+    end = 25_000 * 12 * fa_core.HOUR
     start = end - 300 * fa_core.MINUTE
     unconfirmed = [
         {
@@ -219,8 +215,8 @@ def test_unconfirmed_bars_rejected_and_malformed_peer_quotes_isolated():
         "ETHUSDT": {"symbol": "ETHUSDT", "quote": {"price": 2000.0, "timestamp": now}, "bars": [], "daily": []},
     }
     with sessionmaker(engine, autoflush=False).begin() as s:
-        sim.advance_portfolio(s, "fa_core_elite_1x", snaps, now)
-        acct = s.get(SimulationAccount, "fa_core_elite_1x")
+        sim.advance_portfolio(s, "fa_corr_swing_12h_1x", snaps, now)
+        acct = s.get(SimulationAccount, "fa_corr_swing_12h_1x")
         assert acct is not None and acct.status == "WAITING_BARS"
     engine.dispose()
 

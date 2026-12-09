@@ -4,7 +4,7 @@ import { dashboardResponse } from '../tests/fixtures/dashboard';
 for (const view of ['simulation', 'strategy']) {
   test(`${view} shows comparable account performance in full-width strategy rows`, async ({ page }, testInfo) => {
     const start = Date.UTC(2025, 11, 1);
-    const items = ['FA 核心精选', 'FA 核心进取', 'FA 顺势突破 1h', 'FA 相关性波段 12h', '海龟边界金字塔'].map((name, i) => ({
+    const items = ['FA 正交双引擎 1×', 'FA 相关性波段 12h', '海龟边界金字塔'].map((name, i) => ({
       key: 'preset' + i, strategy: 'preset' + i, name, symbol: '原生合约 Top-3', status: 'RUNNING',
       started: start, evaluated: start + 365 * 86_400_000, quote_time: null, price: null,
       equity: 1100 - i * 45, realized: 40 - i * 45, unrealized: 60, trades: [], open_positions: [],
@@ -42,7 +42,7 @@ for (const view of ['simulation', 'strategy']) {
     });
     await page.goto('/crypto/' + view);
     const rows = page.locator('article').filter({ has: page.getByText(view === 'strategy' ? '年化收益率' : '累计年化收益率', { exact: true }) });
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(3);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 960 });
       await expect(rows.first().getByText(view === 'strategy' ? '+48.35%' : '+10.00%', { exact: true })).toHaveCount(view === 'strategy' ? 1 : 2);

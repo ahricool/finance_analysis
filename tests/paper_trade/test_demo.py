@@ -415,9 +415,9 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     repo.save_snapshot(view)
     with repo.session_scope() as s:
         s.add(LiveAccountSnapshot(payload=view))
-    switch("paper", "fa_core_elite_1x", 1)
-    switch("paper", "fa_core_elite_1x", 2)
-    switch("live", "fa_strict_trigger_1h", 2)
+    switch("paper", "fa_dual_alpha_beta_1x", 1)
+    switch("paper", "fa_dual_alpha_beta_1x", 2)
+    switch("live", "turtle_border_pyramid_1x", 2)
     with repo.session_scope() as s:
         period = s.scalar(
             select(CryptoStrategyPeriod).where(
@@ -434,21 +434,21 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
                 symbol="ETHUSDT",
                 action="MARKET",
                 status="FILLED",
-                payload={"filled": "0.1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
+                payload={"filled": "0.1", "order": {"side": "BUY"}, "strategy": "fa_dual_alpha_beta_1x"},
                 created_at=now,
                 updated_at=now,
             )
         )
     repo.save_snapshot({**view, "positions": [{"symbol": "ETHUSDT", "positionAmt": "0.1"}]})
     with pytest.raises(ValueError, match="空仓|持仓"):
-        switch("paper", "fa_strict_trigger_1h", 1)
+        switch("paper", "turtle_border_pyramid_1x", 1)
     repo.save_snapshot({**view, "account": {"totalMarginBalance": "99.99"}, "positions": []})
-    switch("paper", "fa_strict_trigger_1h", 1)
+    switch("paper", "turtle_border_pyramid_1x", 1)
     result = overview()
-    assert result["selected"] == {"paper": "fa_strict_trigger_1h", "live": "fa_strict_trigger_1h"}
-    elite = next(item for item in result["items"] if item["key"] == "fa_core_elite_1x")
-    assert elite["paper"] == D("-0.135")
-    assert elite["live"] is None and elite["backtest"] is not None and len(elite["periods"]) == 1
+    assert result["selected"] == {"paper": "turtle_border_pyramid_1x", "live": "turtle_border_pyramid_1x"}
+    dual = next(item for item in result["items"] if item["key"] == "fa_dual_alpha_beta_1x")
+    assert dual["paper"] == D("-0.135")
+    assert dual["live"] is None and dual["backtest"] is not None and len(dual["periods"]) == 1
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()

@@ -31,7 +31,7 @@ test('live account switch requires confirmation and is persisted through the FA 
       loggedIn: true, user: { uid: 5, username: 'Admin', email: 'test@example.com', role: 'admin' },
     } });
     if (path === '/api/v1/crypto/strategy') return route.fulfill({ json: {
-      items: [{ key: 'fa_core_elite_1x', name: 'FA 核心精选 1x' }], selected: { live: selected, paper: null },
+      items: [{ key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×' }], selected: { live: selected, paper: null },
     } });
     if (path === '/api/v1/crypto/strategy/live') {
       selected = route.request().postDataJSON().strategy;
@@ -59,8 +59,8 @@ test('live account switch requires confirmation and is persisted through the FA 
   const strategyBox = await strategy.boundingBox();
   expect(strategyBox!.y).toBeGreaterThanOrEqual(toggleBox!.y + toggleBox!.height);
   await strategy.click();
-  await page.getByRole('option', { name: 'FA 核心精选 1x' }).click();
-  await expect.poll(() => selected).toBe('fa_core_elite_1x');
+  await page.getByRole('option', { name: 'FA 正交双引擎 1×' }).click();
+  await expect.poll(() => selected).toBe('fa_dual_alpha_beta_1x');
   const toggle = page.getByRole('switch', { name: '自动交易' });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   await expect(page.locator('figure canvas')).toBeVisible();

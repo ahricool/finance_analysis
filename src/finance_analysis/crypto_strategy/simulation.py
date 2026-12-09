@@ -322,20 +322,14 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         q_ts = int(q["timestamp"])
         fl = t.quantity * (m_px - t.entry)
         prof = dict(t.profile or {})
-        r_triggered = False
-        r_rsn = None
-        if fa_core.valid_profile(prof):
-            climax = float(prof.get("meso_ext", 0.0) or 0.0) >= 3.2
-            t.stage, r_triggered, r_rsn, prof = fa_core.ratchet_check(
-                prof, t.stage, t.entry, m_px, t.quantity, climax=climax,
-            )
-            t.profile = prof
-        reason = None
-        if "stop_pct" in settings and fl <= -abs(t.quantity) * t.entry * D(settings["stop_pct"]) / D(100):
-            reason = "STOP_LOSS"
-        elif r_triggered:
-            reason = r_rsn
-        if reason:
+        if not fa_core.valid_profile(prof):
+            continue
+        climax = float(prof.get("meso_ext", 0.0) or 0.0) >= 3.2
+        t.stage, triggered, reason, prof = fa_core.ratchet_check(
+            prof, t.stage, t.entry, m_px, t.quantity, climax=climax,
+        )
+        t.profile = prof
+        if triggered:
             prof.update({"mark_price": str(m_px), "mark_time": q_ts, "exit_quote_time": q_ts})
             t.profile = prof
             t.closed, t.exit, t.reason, t.profit = now, m_px, reason, fl
@@ -454,10 +448,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         if (sym not in eligible)
         or (sym not in rebalanceable and (sym not in valid_quotes or sym in stopped_this_window))
     }
-    risk_inputs: dict = {"drawdown": drawdown}
-    if strategy == CORR_SWING:
-        closes = contracts.hourly_closes(session, list(scored), end - 21 * fa_core.DAY, end)
-        risk_inputs.update({"hourly_closes": closes, "end": end})
+    closes = contracts.hourly_closes(session, list(scored), end - 21 * fa_core.DAY, end)
     targets = fa_core.select_portfolio(
         scored,
         incumbents,
@@ -466,7 +457,9 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         initial_clusters=frozen_clusters,
         initial_pair_groups=frozen_pgs,
         blocked_symbols=frozen_syms | unexecutable_new,
-        **risk_inputs,
+        hourly_closes=closes,
+        end=end,
+        drawdown=drawdown,
     )
     if has_explicit_eligible and eligible:
         targets = {sym: w for sym, w in targets.items() if sym in eligible}
@@ -640,7 +633,6 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 new_entry,
                 entry_time=int(t.opened),
                 signed_quantity=new_qty,
-                apply_stop_cap="stop_pct" in settings,
             )
             new_prof["lock_entry"] = lock_entry
             new_prof["peak_price"] = str(old_peak)
@@ -704,7 +696,6 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 px,
                 entry_time=now,
                 signed_quantity=signed_qty,
-                apply_stop_cap="stop_pct" in settings,
             )
             prof["mark_price"] = str(px)
             prof["mark_time"] = q_ts
@@ -760,7 +751,7 @@ def publish_allocation(session, strategy, now):
     )))
     old = account.allocation or {}
     quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
-    window_changed = strategy not in (TURTLE, DUAL_ALPHA_BETA) and old.get("decision") != account.decision
+    window_changed = strategy == CORR_SWING and old.get("decision") != account.decision
     qty_changed = not old or quantities != old.get("quantities")
     stops_changed = bool(old) and not qty_changed and not window_changed and _stops_tightened(old.get("targets") or {}, rows)
     if not qty_changed and not window_changed and not stops_changed:

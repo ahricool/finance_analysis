@@ -140,7 +140,7 @@ async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_ea
 @pytest.mark.asyncio
 @pytest.mark.parametrize("env", ["paper", "live"])
 async def test_tradfi_orders_follow_contract_status_without_an_underlying_session(db, env):
-    seed(db, "fa_core_elite_1x", holdings=(("SPCXUSDT", 1), ("SOXSUSDT", 1)))
+    seed(db, "fa_corr_swing_12h_1x", holdings=(("SPCXUSDT", 1), ("SOXSUSDT", 1)))
     rules = [
         {**rule("SPCXUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "PREMARKET"},
         {**rule("SOXSUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "EQUITY", "status": "TRADING_HALT"},
@@ -164,7 +164,7 @@ async def test_tradfi_orders_follow_contract_status_without_an_underlying_sessio
 
 @pytest.mark.asyncio
 async def test_unknown_order_reconciled_only_once_and_external_position_left_alone(db):
-    seed(db, "fa_core_elite_1x")
+    seed(db, "fa_corr_swing_12h_1x")
     client = Exchange(500, 10)
     client.held["SOLUSDT"] = Decimal(2)
     client.timeout = True
@@ -220,10 +220,32 @@ async def test_leverage_request_uses_environment_credentials(env, host):
 
 
 @pytest.mark.asyncio
-async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db):
-    seed(db, "fa_core_elite_1x")
+async def test_reconciled_only_stop_is_not_adopted_or_replaced(db):
+    seed(db, "fa_corr_swing_12h_1x", holdings=(("BTCUSDT", 2),))
+    now = utc_now()
     with db() as session:
-        acct = session.get(SimulationAccount, "fa_core_elite_1x")
+        session.add(ContractExecution(
+            id="retired-stop", environment="live", symbol="BTCUSDT", action="STOP", status="WORKING",
+            payload={"order": {"side": "SELL", "quantity": "1"}, "reconcile_only": True},
+            created_at=now, updated_at=now,
+        ))
+    exchange = Exchange(1000, 1)
+    view = await exchange.view()
+    view["open_algos"] = [{"symbol": "BTCUSDT", "clientAlgoId": "retired-stop", "algoId": "8"}]
+    exchange.cancel_stop = AsyncMock()
+    exchange.protect = AsyncMock()
+    acted = await execution.run_cycle("live", exchange, AsyncMock(), view, [rule("BTCUSDT")])
+    assert not acted and not exchange.orders
+    exchange.cancel_stop.assert_not_awaited()
+    exchange.protect.assert_not_awaited()
+    assert commands.active_commands("live")[0]["status"] == "WORKING"
+
+
+@pytest.mark.asyncio
+async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db):
+    seed(db, "fa_corr_swing_12h_1x")
+    with db() as session:
+        acct = session.get(SimulationAccount, "fa_corr_swing_12h_1x")
         plan = dict(acct.allocation)
         plan["targets"] = {"BTCUSDT": {**plan["targets"]["BTCUSDT"], "stop_price": "95"}}
         acct.allocation = plan
@@ -258,7 +280,7 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
 
 @pytest.mark.asyncio
 async def test_switch_and_model_revision_rechecked_at_durable_claim(db):
-    seed(db, "fa_core_elite_1x")
+    seed(db, "fa_corr_swing_12h_1x")
     client = Exchange(500, 20)
     async def pause():
         with db() as session:
@@ -272,7 +294,7 @@ async def test_switch_and_model_revision_rechecked_at_durable_claim(db):
 
 @pytest.mark.asyncio
 async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat_diagnostic(db):
-    preset = "fa_core_elite_1x"
+    preset = "fa_corr_swing_12h_1x"
     seed(db, preset)
     with db() as session:
         acct = session.get(SimulationAccount, preset)
@@ -291,7 +313,7 @@ async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat
 
 @pytest.mark.asyncio
 async def test_blocked_reduction_cannot_finance_opening_with_exchange_leverage(db):
-    preset = "fa_core_elite_1x"
+    preset = "fa_corr_swing_12h_1x"
     seed(db, preset)
     client = Exchange(500, 20)
     await cycle("paper", client)
