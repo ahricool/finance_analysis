@@ -34,15 +34,14 @@ defineEmits<{ change: [enabled: boolean] }>();
       <span :class="['size-2 shrink-0 rounded-full', enabled ? 'bg-brand' : 'bg-muted-foreground/50']" />
       {{ status }}
     </p>
-    <slot name="alert" />
     <StrategySelect :environment="environment" />
     <details class="mt-auto border-t pt-3 text-xs text-muted-foreground">
       <summary class="cursor-pointer font-medium">
         控制说明
       </summary>
-      <div class="mt-2 space-y-1 leading-relaxed">
-        <slot />
-      </div>
+      <p class="mt-2 leading-relaxed">
+        开启前须空仓且无挂单。开仓、减仓和保护止损跟随所选策略模型。
+      </p>
     </details>
   </section>
 </template>

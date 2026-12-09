@@ -15,29 +15,6 @@ EXCHANGE_ERRORS = (DemoError, LiveReadError)
 STOP_REPLACE_MIN_DIFF = D("0.002")
 STOP_REPLACE_MARK_BUFFER = D("0.0015")
 MISSING_ORDER_GRACE_MS = 60_000
-_BG_ALERT_TASKS: set[asyncio.Task] = set()
-
-
-def _dispatch_drawdown_alerts(alerts: list[tuple[int, str, str, str]]) -> None:
-    """Send Telegram alert without blocking emergency liquidation on external I/O."""
-    if not alerts:
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        risk.push_drawdown_alerts(alerts)
-        return
-    task = loop.create_task(asyncio.to_thread(risk.push_drawdown_alerts, alerts))
-    _BG_ALERT_TASKS.add(task)
-
-    def _done(done_task: asyncio.Task) -> None:
-        _BG_ALERT_TASKS.discard(done_task)
-        if not done_task.cancelled():
-            exc = done_task.exception()
-            if exc is not None:
-                logger.warning("Drawdown alert background task failed: %s", exc)
-
-    task.add_done_callback(_done)
 
 
 def millis():
@@ -255,7 +232,7 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
 
 
 async def run_risk_guard(env, client, leader, view, rules):
-    """Reconcile active commands, evaluate the 15% drawdown breaker, and execute emergency liquidation if active."""
+    """Reconcile exchange commands and finish any liquidation already recorded before the upgrade."""
     if millis() - view.get("sync_started", millis()) > 90_000:
         return {"liquidating": False, "acted": False, "pending": None}
     pending = await asyncio.to_thread(commands.active_commands, env)
@@ -264,9 +241,9 @@ async def run_risk_guard(env, client, leader, view, rules):
             await reconcile(env, client, row, view)
     # Refresh active commands after reconciliation so finished orders/cancels don't stall liquidation or trading.
     pending = await asyncio.to_thread(commands.active_commands, env)
-    risk_state, alerts = await asyncio.to_thread(risk.evaluate_drawdown, env, view)
-    if alerts:
-        _dispatch_drawdown_alerts(alerts)
+    if view.get("complete") is False:
+        return {"liquidating": False, "acted": False, "pending": None}
+    risk_state = await asyncio.to_thread(risk.risk_summary, env)
     if risk_state.get("liquidating"):
         acted = await liquidate_account(env, client, leader, view, rules, pending, risk_state)
         still_liquidating = bool((await asyncio.to_thread(risk.risk_summary, env)).get("liquidating"))

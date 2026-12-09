@@ -1,7 +1,6 @@
-"""Tests for 15% drawdown circuit breaker, empty-position enable gate, and crypto strategy/system fixes."""
+"""Shared venue controls, legacy liquidation recovery and crypto strategy regression tests."""
 from __future__ import annotations
 
-import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
@@ -109,7 +108,7 @@ def _flat_snapshot(equity: str = "5000.00", positions: list[dict] | None = None,
 
 
 @pytest.mark.parametrize("env", ["paper", "live"])
-def test_enable_requires_empty_positions_and_resets_peak(risk_db, env, monkeypatch):
+def test_enable_requires_empty_positions(risk_db, env, monkeypatch):
     app = FastAPI()
     ep = paper_ep if env == "paper" else live_ep
     path = f"/api/v1/crypto/{env}-trade"
@@ -135,13 +134,13 @@ def test_enable_requires_empty_positions_and_resets_peak(risk_db, env, monkeypat
         assert "非空仓" in blocked.json()["detail"]
         assert "NVDAUSDT" in blocked.json()["detail"]
 
-        # 3. Flat & fresh -> enabled (200) and initializes peak_equity to current equity
+        # 3. Flat & fresh -> enabled (200) without creating an account drawdown policy
         snap_repo.save_snapshot(_flat_snapshot("4800.00", positions=[]))
         enabled = client.put(f"{path}/control", json={"enabled": True})
         assert enabled.status_code == 200
         body = enabled.json()
         assert body["enabled"] is True
-        assert D(body["peak_equity"]) == D("4800.00")
+        assert "drawdown_limit_pct" not in body and "peak_equity" not in body
         assert body["liquidating"] is False
 
         # 4. Turning off works even if positions exist
@@ -155,153 +154,56 @@ def test_enable_requires_empty_positions_and_resets_peak(risk_db, env, monkeypat
         assert disabled.status_code == 200 and disabled.json()["enabled"] is False
 
 
-class _BreakerExchange:
-    def __init__(self, equity: str, positions: list[dict], open_orders=None, open_algos=None):
-        self.equity = equity
-        self.held = [dict(p) for p in positions]
-        self.open_orders_list = list(open_orders or [])
-        self.open_algos_list = list(open_algos or [])
-        self.submitted = []
-        self.canceled_stops = []
-        self.canceled_orders = []
-        self.by_id = {}
-
-    async def view(self):
-        return {
-            "complete": True,
-            "sync_started": execution.millis(),
-            "configuration": {"dualSidePosition": False, "canTrade": True},
-            "account": {"totalMarginBalance": self.equity},
-            "positions": [dict(p) for p in self.held if D(p["positionAmt"]) != 0],
-            "open_orders": list(self.open_orders_list),
-            "open_algos": list(self.open_algos_list),
-            "symbol_config": [],
-        }
-
-    async def cancel_stop(self, algo_id):
-        self.canceled_stops.append(algo_id)
-        self.open_algos_list = [a for a in self.open_algos_list if str(a["algoId"]) != str(algo_id)]
-
-    async def cancel(self, symbol, order_id, algo=False):
-        self.canceled_orders.append((symbol, order_id, algo))
-        self.open_orders_list = [o for o in self.open_orders_list if str(o["orderId"]) != str(order_id)]
-
-    async def submit(self, order):
-        self.submitted.append(order)
-        sym = order["symbol"]
-        ps = order.get("positionSide", "BOTH")
-        qty = D(order["quantity"])
-        delta = qty if order["side"] == "BUY" else -qty
-        for p in self.held:
-            if p["symbol"] == sym and p.get("positionSide", "BOTH") == ps:
-                p["positionAmt"] = str(D(p["positionAmt"]) + delta)
-        row = {
-            "clientOrderId": order["newClientOrderId"],
-            "orderId": str(len(self.submitted)),
-            "symbol": sym,
-            "status": "FILLED",
-            "executedQty": str(qty),
-        }
-        self.by_id[row["clientOrderId"]] = row
-        return row
-
-    async def query(self, symbol, key):
-        return self.by_id[key]
+def _seed_legacy_liquidation(scope, env):
+    now = utc_now()
+    with scope() as session:
+        commands.control(session, env).enabled = False
+        session.add(ContractRiskState(environment=env, liquidating=True, triggered_at=now, updated_at=now))
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("env", ["paper", "live"])
-async def test_15pct_drawdown_breaker_liquidates_all_disables_notifies_and_resets_peak(risk_db, env, monkeypatch):
-    snap_repo = paper_repo if env == "paper" else live_repo
-    snap_repo.save_snapshot(_flat_snapshot("1000.00"))
+async def test_account_drawdown_still_executes_shared_strategy_target(risk_db, env):
+    repo = paper_repo if env == "paper" else live_repo
+    repo.save_snapshot(_flat_snapshot("1000"))
     risk.set_trading_control(env, True, actor_id=1)
-
-    pushed = []
-    monkeypatch.setattr(
-        risk.NotificationService,
-        "push_existing",
-        lambda self, content, **kw: pushed.append((content, kw)),
-    )
-
-    leader = AsyncMock()
-    leader.renew.return_value = True
-    rules = [_rule("BTCUSDT"), _rule("NVDAUSDT")]
-    exchange = _BreakerExchange(
-        equity="1200.00",
-        positions=[
-            {"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "-0.02", "entryPrice": "50000", "unRealizedProfit": "50"},
-            {"symbol": "NVDAUSDT", "positionSide": "BOTH", "positionAmt": "3.0", "entryPrice": "150", "unRealizedProfit": "-10"},
-        ],
-        open_orders=[{"symbol": "BTCUSDT", "orderId": "801"}],
-        open_algos=[{"symbol": "BTCUSDT", "algoId": "901", "clientAlgoId": "stop-1"}],
-    )
-
-    # 1. Equity rises to 1200 -> updates peak_equity, no trigger
-    await execution.run_cycle(env, exchange, leader, await exchange.view(), rules)
-    assert D(risk.risk_summary(env)["peak_equity"]) == D("1200.00")
-    assert not pushed and not exchange.submitted
-
-    # 2. Equity drops to exactly 1020.00 (exactly 15.00% drawdown -> NOT strictly > 15%)
-    exchange.equity = "1020.00"
-    await execution.run_cycle(env, exchange, leader, await exchange.view(), rules)
-    assert risk.risk_summary(env)["liquidating"] is False
-    assert not pushed and not exchange.submitted
-
-    # 3. Equity drops to 1019.00 (15.083% > 15%) -> trips circuit breaker!
-    exchange.equity = "1019.00"
-    assert await execution.run_cycle(env, exchange, leader, await exchange.view(), rules) is True
-    # Wait for non-blocking background alert dispatch task to finish.
-    if execution._BG_ALERT_TASKS:
-        await asyncio.gather(*list(execution._BG_ALERT_TASKS))
-    # Switch is immediately OFF, notification persisted & pushed ONCE
-    ctrl = paper_repo.trade_control() if env == "paper" else live_repo.control()
-    assert ctrl["enabled"] is False
-    assert risk.risk_summary(env)["liquidating"] is True
-    assert len(pushed) == 1
-    assert "回撤超 15%" in pushed[0][0]
-    with risk_db() as s:
-        notifs = list(s.scalars(select(Notification)))
-        assert len(notifs) == 1 and notifs[0].uid == 1 and notifs[0].severity == "error"
-        if env == "live":
-            evts = list(s.scalars(select(LiveTradeControlEvent).order_by(LiveTradeControlEvent.id)))
-            assert len(evts) == 2 and evts[-1].enabled is False and evts[-1].previous is True
-
-    # Manual re-enable MUST be rejected while liquidating / holding positions
-    snap_repo.save_snapshot(_flat_snapshot("1019.00", positions=[]))
-    with pytest.raises(ValueError, match="清仓"):
-        risk.set_trading_control(env, True, actor_id=1)
-
-    # Continue execution cycles until all orders canceled and all positions liquidated (even with switch OFF!)
-    for _ in range(6):
-        await execution.run_cycle(env, exchange, leader, await exchange.view(), rules)
-
-    assert exchange.canceled_stops == ["901"]
-    assert exchange.canceled_orders == [("BTCUSDT", "801", False)]
-    assert {o["symbol"] for o in exchange.submitted} == {"BTCUSDT", "NVDAUSDT"}
-    assert all(o["reduceOnly"] == "true" and o["type"] == "MARKET" for o in exchange.submitted)
-    assert not risk.non_zero_positions(exchange.held)
-    assert risk.risk_summary(env)["liquidating"] is False
-    # Still only 1 notification sent across all liquidation cycles
-    assert len(pushed) == 1
-
-    # 4. After flat, manually re-enable -> peak resets to 1019.00!
-    snap_repo.save_snapshot(_flat_snapshot("1019.00", positions=[]))
-    res = risk.set_trading_control(env, True, actor_id=1)
-    assert res["enabled"] is True and D(res["peak_equity"]) == D("1019.00") and res["triggered_at"] is None
-
-    # Drop to 900.00 (-11.68% from new peak 1019, even though -25% from old 1200) -> must NOT trip!
-    exchange.equity = "900.00"
-    await execution.run_cycle(env, exchange, leader, await exchange.view(), rules)
-    ctrl_after = paper_repo.trade_control() if env == "paper" else live_repo.control()
-    assert ctrl_after["enabled"] is True and len(pushed) == 1
-
-    # Drop to 860.00 (-15.60% from new peak 1019) -> trips again and sends a new notification!
-    exchange.equity = "860.00"
-    await execution.run_cycle(env, exchange, leader, await exchange.view(), rules)
-    if execution._BG_ALERT_TASKS:
-        await asyncio.gather(*list(execution._BG_ALERT_TASKS))
-    ctrl_final = paper_repo.trade_control() if env == "paper" else live_repo.control()
-    assert ctrl_final["enabled"] is False and len(pushed) == 2
+    now = utc_now()
+    rev = int(now.timestamp() * 1000)
+    with risk_db() as session:
+        assert session.get(ContractRiskState, env) is None
+        # A previous release may have recorded a high-water mark.
+        session.add(ContractRiskState(environment=env, peak_equity=D("1000"), liquidating=False, updated_at=now))
+        session.add(CryptoStrategyPeriod(
+            environment=env, strategy=sim.DUAL_ALPHA_BETA, actor_id=1, started_at=now, start_equity=D("1000"),
+        ))
+        session.add(SimulationAccount(
+            strategy=sim.DUAL_ALPHA_BETA, started=rev, evaluated=rev, decision=rev, status="RUNNING", realized=D(0),
+            allocation={"revision": rev, "targets": {"ETHUSDT": {"weight": "0.25", "price": "100", "qty_revision": rev}}},
+        ))
+    view = _flat_snapshot("800", [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "1"}])
+    view["open_orders"] = [{"symbol": "BTCUSDT", "orderId": "801"}]
+    view["open_algos"] = [{"symbol": "BTCUSDT", "algoId": "901", "clientAlgoId": "existing-stop"}]
+    exchange = AsyncMock()
+    exchange.positions.return_value = view["positions"]
+    exchange.quote.return_value = {"price": "100", "time": rev}
+    exchange.open_orders.side_effect = [view["open_orders"], view["open_algos"]]
+    exchange.submit.side_effect = lambda order: {
+        "symbol": order["symbol"], "clientOrderId": order["newClientOrderId"],
+        "orderId": "802", "status": "FILLED", "executedQty": order["quantity"],
+    }
+    leader = SimpleNamespace(renew=AsyncMock(return_value=True))
+    assert await execution.run_cycle(env, exchange, leader, view, [_rule("ETHUSDT")])
+    exchange.submit.assert_awaited_once()
+    order = exchange.submit.await_args.args[0]
+    assert (order["symbol"], order["side"], D(order["quantity"])) == ("ETHUSDT", "BUY", D("2"))
+    exchange.cancel.assert_not_awaited()
+    exchange.cancel_stop.assert_not_awaited()
+    assert risk.control_with_risk(env)["enabled"] is True
+    with risk_db() as session:
+        assert not session.get(ContractRiskState, env).liquidating
+        assert session.scalar(select(Notification.id)) is None
+        command = session.scalars(select(ContractExecution)).one()
+        assert (command.action, command.status) == ("MARKET", "FILLED")
 
 
 def test_wrapper_score_penalty_applies_to_fa_core_elite_1x():
@@ -509,7 +411,7 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
         await client_http.submit({"symbol": "BTCUSDT", "type": "MARKET", "side": "BUY", "positionSide": "LONG", "quantity": "1"})
     await client_http.close()
 
-    # 2. Seed Live account with an existing strategy period + strategy fill + external position, then trigger breaker.
+    # 2. Seed Live account with an existing strategy period + strategy fill + external position, then resume a pre-upgrade liquidation.
     live_repo.save_snapshot(_flat_snapshot("1000"))
     risk.set_trading_control("live", True, actor_id=1)
     with risk_db() as s:
@@ -525,7 +427,7 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
             created_at=now, updated_at=now,
         ))
 
-    # Drop equity > 15% with 150 qty (exceeds MARKET_LOT_SIZE maxQty=50 -> must chunk to 50)
+    # Existing liquidation with 150 qty (exceeds MARKET_LOT_SIZE maxQty=50 -> must chunk to 50)
     # First attempt fails with transient -1003; after cooldown retry succeeds!
     view = {
         "complete": True,
@@ -536,7 +438,7 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
         "open_orders": [],
         "open_algos": [],
     }
-    monkeypatch.setattr(risk, "push_drawdown_alerts", lambda msgs: None)
+    _seed_legacy_liquidation(risk_db, "live")
     monkeypatch.setattr(commands, "LIQUIDATION_RETRY_SECONDS", 0)
     rule_max50 = {
         **_rule("BTCUSDT"),
@@ -569,7 +471,7 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
         cancel=AsyncMock(),
     )
 
-    # Cycle 1: trips breaker, claims liquidation chunked to 50, fails with -1003 -> FAILED (not stuck!)
+    # Cycle 1: resumes liquidation, claims chunked to 50, fails with -1003 -> FAILED (not stuck!)
     acted1 = await execution.run_cycle("live", fake_client, leader, view, [rule_max50])
     assert acted1 is True
     assert D(calls[0]["quantity"]) == D("50")
@@ -605,7 +507,7 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
     # Manual re-enable rolls over CryptoStrategyPeriod so owned_quantities cleanly starts at {}!
     live_repo.save_snapshot(_flat_snapshot("800"))
     res = risk.set_trading_control("live", True, actor_id=1)
-    assert res["enabled"] is True and D(res["peak_equity"]) == D("800")
+    assert res["enabled"] is True
     with risk_db() as s:
         new_period = commands.selection(s, "live")
         assert new_period is not None and new_period.id != period_id
@@ -637,9 +539,9 @@ def test_enable_gate_synced_at_freshness_open_orders_and_idempotency(risk_db):
         snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
         snap.payload = {**snap.payload, "open_orders": []}
     res = risk.set_trading_control("paper", True)
-    assert res["enabled"] is True and res["peak_equity"] == "5000"
+    assert res["enabled"] is True
 
-    # Re-enabling while already enabled with open positions is idempotent (does not 409 or reset peak)
+    # Re-enabling while already enabled with open positions is idempotent (does not 409)
     with risk_db() as s:
         s.add(PaperAccountSnapshot(
             observed_at=now,
@@ -653,7 +555,7 @@ def test_enable_gate_synced_at_freshness_open_orders_and_idempotency(risk_db):
             },
         ))
     again = risk.set_trading_control("paper", True)
-    assert again["enabled"] is True and D(again["peak_equity"]) == D("5000")
+    assert again["enabled"] is True and again["updated_at"] == res["updated_at"]
 
 
 def test_wrapper_penalty_exits_losing_wrapper_faster_not_slower():
@@ -982,7 +884,7 @@ async def test_round1_fixes_leverage_no_deadlock_stop_pending_guard_switch_flat_
             created_at=now, updated_at=now,
         ))
 
-    monkeypatch.setattr(risk, "push_drawdown_alerts", lambda msgs: None)
+    _seed_legacy_liquidation(risk_db, "paper")
     submitted = []
 
     async def fake_submit(order):
@@ -1103,7 +1005,7 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
     from finance_analysis.crypto_strategy import service
 
     now = utc_now()
-    # M1: Start at 1000, fill a trade, trip drawdown breaker & liquidate at 800.
+    # M1: Start at 1000, fill a trade, resume a pre-upgrade liquidation at 800.
     live_repo.save_snapshot(_flat_snapshot("1000"))
     risk.set_trading_control("live", True, actor_id=1)
     with risk_db() as s:
@@ -1117,14 +1019,14 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
             action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": "fa_core_elite_1x"},
             created_at=now, updated_at=now,
         ))
-    # Trip breaker at 800 and complete liquidation at 800 (rolls over Period #1 -> empty Period #2)
-    risk.evaluate_drawdown("live", _flat_snapshot("800"))
+    # Complete the previously recorded liquidation at 800 (rolls over Period #1 -> empty Period #2)
+    _seed_legacy_liquidation(risk_db, "live")
     risk.complete_liquidation("live", D("800"))
 
     # While disabled, admin deposits 200 USDT (flat equity now 1000) and manually re-enables.
     live_repo.save_snapshot(_flat_snapshot("1000"))
     res = risk.set_trading_control("live", True, actor_id=1)
-    assert res["enabled"] is True and D(res["peak_equity"]) == D("1000")
+    assert res["enabled"] is True
 
     # Must have exactly 2 periods (not 3), Period #1 PnL remains -200 (not 0), active Period #2 starts at 1000.
     with risk_db() as s:

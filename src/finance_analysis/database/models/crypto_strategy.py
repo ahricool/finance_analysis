@@ -37,7 +37,7 @@ class ContractExecution(Base):
 
 
 class ContractRiskState(Base):
-    """Per-environment high-water mark & 15% drawdown circuit-breaker liquidation state."""
+    """Persisted legacy liquidation state and historical account drawdown observations."""
     __tablename__ = "contract_risk_state"
 
     environment = Column(String(8), primary_key=True)

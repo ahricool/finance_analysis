@@ -128,50 +128,9 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         heading="Demo 交易总开关"
         :enabled="globalEnabled"
         :disabled="busy || loading || !data || loadFailed || (!globalEnabled && (!connected || Boolean(data.trade_control.liquidating)))"
-        :status="!data || loadFailed ? '开关状态未知' : data.trade_control.liquidating ? (data.trade_control.triggered_at ? '回撤熔断清仓中' : '系统强制清仓中') : globalEnabled ? '新增仓位已启用' : '新增仓位已关闭'"
+        :status="!data || loadFailed ? '开关状态未知' : data.trade_control.liquidating ? '清仓核对中' : globalEnabled ? '新增仓位已启用' : '新增仓位已关闭'"
         @change="changeTradeControl"
-      >
-        <template #alert>
-          <div
-            v-if="data?.trade_control.liquidating || data?.trade_control.triggered_at"
-            class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            role="alert"
-            data-testid="paper-drawdown-alert"
-          >
-            <p class="font-medium">
-              {{
-                data.trade_control.liquidating
-                  ? (data.trade_control.triggered_at ? '回撤超 15% 熔断清仓中，清仓完成前禁止重开' : '系统清仓进行中（清理旧框架持仓与挂单），全部平仓完成前禁止开启')
-                  : '已触发回撤超 15% 熔断并关闭自动交易'
-              }}
-            </p>
-            <p
-              v-if="data.trade_control.peak_equity || data.trade_control.trigger_equity || data.trade_control.triggered_at"
-              class="mt-0.5 text-destructive/90"
-            >
-              <template v-if="data.trade_control.peak_equity">
-                最高 {{ Number(data.trade_control.peak_equity).toFixed(2) }} USDT
-              </template>
-              <template v-if="data.trade_control.trigger_equity">
-                → 触发 {{ Number(data.trade_control.trigger_equity).toFixed(2) }} USDT
-              </template>
-              <template v-if="data.trade_control.trigger_drawdown">
-                （-{{ (Number(data.trade_control.trigger_drawdown) * 100).toFixed(2) }}%）
-              </template>
-              <template v-if="data.trade_control.triggered_at">
-                · {{ formatFullDateTimeWithTimezone(data.trade_control.triggered_at) }}
-              </template>
-            </p>
-          </div>
-          <p
-            v-else-if="globalEnabled && data?.trade_control.peak_equity"
-            class="text-xs text-muted-foreground"
-          >
-            本轮最高权益：{{ Number(data.trade_control.peak_equity).toFixed(2) }} USDT（回撤超 {{ data.trade_control.drawdown_limit_pct ?? '15' }}% 熔断清仓）
-          </p>
-        </template>
-        <p>仅允许空仓且无挂单开启；运行期间权益较最高点回撤超过 15% 将自动全仓平仓、关闭开关并发送通知，手动重开后重新计算最高点。本站不提供手动开平仓或撤单操作。</p>
-      </TradeControlCard>
+      />
       <EquityChart
         :points="data?.equity ?? []"
         unit="USDT"
