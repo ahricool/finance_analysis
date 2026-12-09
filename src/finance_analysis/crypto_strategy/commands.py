@@ -277,7 +277,7 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
 
 
 def claim_liquidation_order(env, trigger_tag, symbol, leg, payload):
-    """Durably claim a reduce-only emergency liquidation order while drawdown circuit breaker is active."""
+    """Durably claim a reduce-only emergency liquidation order for a previously recorded liquidation."""
     with scope(env) as session:
         control(session, env)
         risk_row = session.get(ContractRiskState, env, with_for_update=True)

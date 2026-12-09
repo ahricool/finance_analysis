@@ -529,13 +529,13 @@ GET只读，全天六个滚动形态按确认质量排序，排除缺线、延�
 
 `paper_trade/` 独立管理员单账户模拟交易，固定官方 Demo REST/私有流；公开 contracts 行情不变。
 由独立 Trader leader 驱动，API GET 只读 DB/Redis。迁移 `0113_contract_risk_state` 已彻底退役旧单合约策略/意图执行框架（删除 `paper_strategy`、`paper_intent` 与历史持仓保护逻辑）；若旧表存在记录，迁移自动关闭 Paper 开关并触发强制全仓清仓，由 Trader 撤销全部挂单/保护单并市价平仓。
-Paper 与 Live 共用 `crypto_strategy/execution.py` 组合执行链与 `contract_risk_state` 强制风控：仅允许空仓且无挂单/待核对委托时开启自动交易并重置最高权益水位线；运行期间权益较最高点回撤超过 15% 自动全仓清仓、关闭开关并通知。
+Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目标仓位与止损。仅允许空仓且无挂单或待核对委托时开启自动交易。既有清仓流程完成后由管理员重新开启。
 管理员不在 FA 上进行任何手动开仓、平仓或撤单操作（已删除所有手动平仓/撤单接口与 UI 入口），仅保留自动交易总开关与 1–10 倍统一杠杆调整。
 合约策略共五套，模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
 
 ## Binance Live Trade
 
-`live_trade/` 使用独立正式账户密钥、REST 和私有流。Trader leader 读取统一组合目标，根据 Live 开关执行调仓、保护单与 `contract_risk_state`（0113）强风控（空仓开启门禁 + 15% 回撤熔断全仓清仓关开关通知）。
+`live_trade/` 使用独立正式账户密钥、REST 和私有流。Trader leader 读取统一组合目标，根据 Live 开关执行模型调仓与保护单，并与 Paper 共用空仓开启门禁。
 管理员在 FA 仅控制自动交易开关与 1–10 倍统一杠杆调整，不提供手动开平仓或撤单入口。详情见 `docs/binance-live-trade.md`。
 
 ## 迭代演进与破坏性重构原则

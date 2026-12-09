@@ -30,7 +30,7 @@ const connectionStatus = computed(() => failed.value ? '本站连接暂不可用
   snapshot.value ? statusLabels[snapshot.value.connection.status] ?? snapshot.value.connection.status : '加载中');
 const connected = computed(() => !failed.value && snapshot.value?.connection.status === 'CONNECTED' && Boolean(view.value?.complete));
 const switchStatus = computed(() => control.value == null ? '交易开关状态未知'
-  : control.value.liquidating ? (control.value.triggered_at ? '回撤熔断清仓中' : '系统强制清仓中')
+  : control.value.liquidating ? '清仓核对中'
   : control.value.enabled ? '策略自动交易已启用'
   : '自动交易已关闭 · ' + connectionStatus.value);
 const auditRows = computed(() => (snapshot.value?.control_events ?? []).map(row => ({
@@ -126,48 +126,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :disabled="loading || updating || control == null || (!control.enabled && (!connected || Boolean(control.liquidating)))"
         :status="switchStatus"
         @change="enabled => enabled ? (confirmingEnable = true) : changeControl(false)"
-      >
-        <template #alert>
-          <div
-            v-if="control?.liquidating || control?.triggered_at"
-            class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-            role="alert"
-            data-testid="live-drawdown-alert"
-          >
-            <p class="font-medium">
-              {{
-                control.liquidating
-                  ? (control.triggered_at ? '回撤超 15% 熔断清仓中，清仓完成前禁止重开' : '系统清仓进行中，全部平仓完成前禁止重开')
-                  : '已触发回撤超 15% 熔断并关闭自动交易'
-              }}
-            </p>
-            <p
-              v-if="control.peak_equity || control.trigger_equity || control.triggered_at"
-              class="mt-0.5 text-destructive/90"
-            >
-              <template v-if="control.peak_equity">
-                最高 {{ Number(control.peak_equity).toFixed(2) }} USDT
-              </template>
-              <template v-if="control.trigger_equity">
-                → 触发 {{ Number(control.trigger_equity).toFixed(2) }} USDT
-              </template>
-              <template v-if="control.trigger_drawdown">
-                （-{{ (Number(control.trigger_drawdown) * 100).toFixed(2) }}%）
-              </template>
-              <template v-if="control.triggered_at">
-                · {{ formatFullDateTimeWithTimezone(control.triggered_at) }}
-              </template>
-            </p>
-          </div>
-          <p
-            v-else-if="control?.enabled && control?.peak_equity"
-            class="text-xs text-muted-foreground"
-          >
-            本轮最高权益：{{ Number(control.peak_equity).toFixed(2) }} USDT（回撤超 {{ control.drawdown_limit_pct ?? '15' }}% 熔断清仓）
-          </p>
-        </template>
-        <p>仅允许空仓且无挂单开启；运行期间权益较最高点回撤超过 15% 将自动全仓平仓、关闭开关并发送通知，手动重开后重新计算最高点。本站不提供手动开平仓或撤单操作。</p>
-      </TradeControlCard>
+      />
       <EquityChart
         :points="snapshot?.equity ?? []"
         unit="USDT / USD"
