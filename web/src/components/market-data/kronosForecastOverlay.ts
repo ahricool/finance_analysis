@@ -8,12 +8,6 @@ let registered = false;
 const OVERLAY_NAME = 'kronos-forecast-candles';
 export const MINUTE_FORECAST_OVERLAY_ID = 'minute-forecast';
 export const DAILY_FORECAST_OVERLAY_ID = 'daily-forecast';
-// Forecasts are intentionally paler than the real candles; use theme-specific
-// concrete canvas colors so the thin hollow outlines remain visible.
-const FORECAST_COLORS = {
-  light: { up: '#bd8589', down: '#709e89' },
-  dark: { up: '#f0c4c7', down: '#b5ddcb' },
-} as const;
 
 export function forecastOverlay(
   id: string, label: string, future: ForecastCandle[], dark: boolean,
@@ -60,8 +54,7 @@ export function forecastOverlay(
       },
     });
   }
-  const { muted } = readMarketCanvasColors(dark);
-  const { up, down } = FORECAST_COLORS[dark ? 'dark' : 'light'];
+  const { up, down, muted } = readMarketCanvasColors(dark);
   return {
     name: OVERLAY_NAME,
     id,
@@ -69,6 +62,9 @@ export function forecastOverlay(
     hint: `${label} · 空心蜡烛为预测开高低收`,
     points: future.flatMap(({ timestamp, open, high, low, close }) =>
       [open, high, low, close].map(value => ({ timestamp, value }))),
-    extendData: { colors: future.map(bar => bar.close === bar.open ? muted : bar.close > bar.open ? up : down) },
+    extendData: { colors: future.map(bar => {
+      const color = bar.close === bar.open ? muted : bar.close > bar.open ? up : down;
+      return `color-mix(in srgb, ${color} 50%, transparent)`;
+    }) },
   };
 }
