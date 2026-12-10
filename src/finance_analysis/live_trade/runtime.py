@@ -283,7 +283,7 @@ class LiveMonitor:
         view = {
             **self.partial,
             "symbol_config": list(configs.values()),
-            "strategy_symbols": current_strategy_symbols(),
+            "strategy_symbols": await db(current_strategy_symbols, "live"),
             "tradable_symbols": sorted(usdt_perpetual_symbols(r for r in self.rules if r.get("status") == "TRADING")),
             "sync_started": sync_started,
             "reconcile_open_orders": [],

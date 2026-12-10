@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.service import key, read_strategy_minutes
-from finance_analysis.crypto_strategy import dual_alpha_beta, turtle
+from finance_analysis.crypto_strategy import dual_alpha_beta, soxl_history, soxl_micro_flag, soxl_simulation, turtle
 from finance_analysis.crypto_strategy.catalog import (
     CORR_SWING,
     DUAL_ALPHA_BETA,
@@ -180,6 +180,8 @@ def _liquidate_for_max_loss(
 
 def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: int):
     """Mark and protect one simulated portfolio, then act on its own closed-bar schedule."""
+    if strategy == soxl_micro_flag.KEY:
+        snapshots = {s: v for s, v in snapshots.items() if s == soxl_micro_flag.SYMBOL}
     account = session.get(SimulationAccount, strategy, with_for_update=True)
     is_new_account = account is None
     if account is None:
@@ -238,16 +240,18 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         or _has_pending_max_loss(open_trades)
     )
 
-    if not valid_quotes:
+    if not valid_quotes and (strategy != soxl_micro_flag.KEY or in_max_loss):
         account.status = "MAX_LOSS" if in_max_loss else "WAITING_QUOTE"
         session.flush()
         return
 
-    latest_q_ts = max(int(q["timestamp"]) for q in valid_quotes.values())
+    latest_q_ts = max((int(q["timestamp"]) for q in valid_quotes.values()), default=0)
     _record_quote_watermarks(session, strategy, account, valid_quotes)
-    if SYMBOL in valid_quotes:
+    if strategy == soxl_micro_flag.KEY and soxl_micro_flag.SYMBOL in valid_quotes:
+        account.price = D(valid_quotes[soxl_micro_flag.SYMBOL]["price"])
+    elif SYMBOL in valid_quotes:
         account.price = D(valid_quotes[SYMBOL]["price"])
-    elif account.price is None:
+    elif valid_quotes and account.price is None:
         anchor_q = next(iter(valid_quotes.values()))
         account.price = D(anchor_q["price"])
     account.quote_time = max(account.quote_time or 0, latest_q_ts)
@@ -274,6 +278,12 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         return
 
     equity = INITIAL_EQUITY + account.realized + total_floating
+    if strategy == soxl_micro_flag.KEY:
+        sym = soxl_micro_flag.SYMBOL
+        soxl_simulation.advance(session, account, snapshots.get(sym, {}), valid_quotes.get(sym),
+                                next(iter(open_trades), None), equity, now, _contract_tradable_in_db)
+        session.flush()
+        return
     if strategy == TURTLE:
         turtle.advance(session, account, snapshots, valid_quotes, {t.symbol: t for t in open_trades},
                        equity, now, _contract_tradable_in_db)
@@ -749,6 +759,10 @@ def publish_allocation(session, strategy, now):
     rows = list(session.scalars(select(SimulationTrade).where(
         SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None),
     )))
+    if strategy == soxl_micro_flag.KEY:
+        rows = [row for row in rows if row.symbol == soxl_micro_flag.SYMBOL]
+    if strategy == soxl_micro_flag.KEY and (account.signal_state or {}).get("pending_exit"):
+        rows = []  # Publish the flat target immediately, even while waiting for an executable EOD mark.
     old = account.allocation or {}
     quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
     window_changed = strategy == CORR_SWING and old.get("decision") != account.decision
@@ -782,6 +796,8 @@ def publish_allocation(session, strategy, now):
         if equity <= 0 or row.symbol not in eligible:
             continue
         target = {"weight": str(row.quantity * price / equity), "price": str(price)}
+        if strategy == soxl_micro_flag.KEY:
+            target["weight"] = "1" if row.quantity > 0 else "-1"
         stop = (row.profile or {}).get("stop_price")
         if stop is not None:
             target["stop_price"] = str(stop)
@@ -857,10 +873,18 @@ def _open_simulation_symbols() -> set[str]:
         ))
 
 
-def current_strategy_symbols():
+def current_strategy_symbols(environment=None):
     """Eligible directory from this Trader leader, excluding legacy positions retained only for marks."""
     checked, _, eligible = _UNIVERSE_CACHE
-    return sorted(eligible) if checked and time.monotonic() - checked < 90 else []
+    if not checked or time.monotonic() - checked >= 90:
+        return []
+    if environment:
+        from finance_analysis.crypto_strategy import commands
+        with commands.scope(environment) as session:
+            period = commands.selection(session, environment)
+            if period and period.strategy == soxl_micro_flag.KEY:
+                eligible = eligible.intersection({soxl_micro_flag.SYMBOL})
+    return sorted(eligible)
 
 
 async def _shared_symbols() -> tuple[list[str], set[str]]:
@@ -986,6 +1010,7 @@ async def load_market_snapshots(
 
 
 async def run(redis, stop):
+    history = soxl_history.HistoryCache()
     refresher = asyncio.create_task(_HOURLY_CACHE.run(stop))
     try:
         while not stop.is_set():
@@ -995,6 +1020,8 @@ async def run(redis, stop):
                 _HOURLY_CACHE.set_symbols(symbols)
                 now = time.time_ns() // 1_000_000
                 snapshots = await load_market_snapshots(redis, symbols, now, include_hourly=True)
+                if soxl_micro_flag.SYMBOL in snapshots:
+                    snapshots[soxl_micro_flag.SYMBOL]["rth_context"] = history.get(now)
                 tasks = [
                     asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible)
                     for strategy in SIMULATION_CATALOG
@@ -1010,6 +1037,7 @@ async def run(redis, stop):
             except TimeoutError:
                 pass
     finally:
+        await history.close()
         refresher.cancel()
         await asyncio.gather(refresher, return_exceptions=True)
 
