@@ -26,7 +26,7 @@
 | GET | /contracts/search?q= | 交易所正在交易的 USDT 本位永续搜索 |
 | POST | /contracts | 管理员添加标的 |
 | DELETE | /contracts/{symbol} | 管理员移除标的 |
-| GET | /contracts/{symbol}/bars?interval=1d 或 1m | 只读单标的 DB 日线或 Redis 分钟线。日线传 `include_current=true` 时附带有效的 UTC 当日预览 |
+| GET | /contracts/{symbol}/bars?interval=1d 或 1m | 只读单标的 DB 日线或 Redis 分钟线。传 `include_current=true` 时，分钟图保留缓存中等待收盘确认的实际 OHLC，日线附带有效的 UTC 当日预览。分钟图按交易所标记更新，面板均线仅计入已收盘数据 |
 | WS | /contracts/ws?symbol= | 共享行情与选中合约 K 线快照 |
 | GET SSE | /contracts/events?symbol= | 同结构回退数据流 |
 

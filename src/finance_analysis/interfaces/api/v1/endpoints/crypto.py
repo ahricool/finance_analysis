@@ -107,7 +107,7 @@ async def bars(symbol: str, interval: Literal["1m", "1d"] = "1d", include_curren
         return history
     store = realtime()
     try:
-        minutes, current = await cached_candles(store.redis, symbol, interval)
+        minutes, current = await cached_candles(store.redis, symbol, interval, include_pending_minutes=include_current)
         if interval == "1m":
             return minutes or []
         if current and (not history or current["timestamp"] > history[-1]["timestamp"]):
