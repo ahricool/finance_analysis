@@ -27,13 +27,25 @@ const emit = defineEmits<{ retry: [] }>();
 const now = useCurrentTime(5_000);
 const periodMs = computed(() => props.interval === '1m' ? 60_000 : 86_400_000);
 const newest = computed(() => props.current ?? props.bars.at(-1));
-const closed = computed(() => props.bars.filter(bar => bar.closed !== false && bar.timestamp + periodMs.value <= now.value.getTime()));
+function isClosed(bar: Candle) {
+  if (props.interval === '1m' && bar.closed != null) return bar.closed;
+  return bar.closed !== false && bar.timestamp + periodMs.value <= now.value.getTime();
+}
+const closed = computed(() => props.bars.filter(isClosed));
 const preview = computed(() => {
-  const last = props.current ?? props.bars.at(-1);
+  const last = newest.value;
+  if (!last) return null;
+  if (props.interval === '1m' && last.closed != null) return last.closed ? null : last;
   const stamp = now.value.getTime();
-  return last && last.timestamp <= stamp && last.timestamp + periodMs.value > stamp ? last : null;
+  return last.timestamp <= stamp && last.timestamp + periodMs.value > stamp ? last : null;
 });
-const chartBars = computed(() => closed.value.map(bar => ({ ...bar })));
+const chartBars = computed(() => {
+  // A new minute may arrive before the previous close. Keep its observed OHLC on the chart.
+  const bars = props.interval === '1m'
+    ? props.bars.filter(bar => bar.timestamp !== preview.value?.timestamp && (bar.closed === false || isClosed(bar)))
+    : closed.value;
+  return bars.map(bar => ({ ...bar }));
+});
 const chartCurrent = computed(() => preview.value ? { ...preview.value } : null);
 const { resolvedTheme } = useTheme();
 const selectedPattern = ref<DailyPatternEvent | null>(null);
@@ -85,7 +97,7 @@ const maPeriods = computed(() => props.interval === '1m' ? [20] : [5, 10, 20]);
     <div class="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_240px]">
       <div class="min-w-0">
         <MarketKLineChart
-          v-if="closed.length || preview"
+          v-if="chartBars.length || preview"
           :key="row.symbol + interval"
           :symbol="row.symbol"
           :period="interval"
@@ -171,7 +183,7 @@ const maPeriods = computed(() => props.interval === '1m' ? [20] : [5, 10, 20]);
         <div class="space-y-1 text-xs text-muted-foreground">
           <p>行情：{{ time(row.quote?.timestamp) }}</p>
           <p>K 线：{{ time(newest?.timestamp) }}</p>
-          <p>已采集 {{ closed.length + (preview ? 1 : 0) }} 根</p>
+          <p>已采集 {{ chartBars.length + (preview ? 1 : 0) }} 根</p>
         </div>
       </aside>
     </div>

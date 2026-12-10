@@ -49,13 +49,40 @@ describe('contract inline indicators', () => {
     expect(panel.text()).toContain('最新 K 线（预览）');
     panel.unmount();
   });
-  it('does not promote an unconfirmed source candle to historical data when its window expires', async () => {
-    const panel = render([...history, { ...candle(minute, 200), closed: false }]);
+  it('keeps the last minute visible until the snapshot confirms it and opens the next minute', async () => {
+    const forming = { ...candle(minute, 200), closed: false };
+    const panel = render([...history, forming]);
     const chart = panel.findComponent({ name: 'MarketKLineChart' });
-    expect(chart.props('current')).toMatchObject({ close: 200 });
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(chart.props('bars')).toHaveLength(20);
-    expect(chart.props('current')).toBeNull();
+    const ma20 = panel.findAll('dt').find(item => item.text() === 'MA20')!.element.nextElementSibling!;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(chart.props('current')).toEqual(forming);
+    await panel.setProps({ bars: [...history, { ...forming }] });
+    expect(chart.props('bars')).toEqual(history);
+    expect(chart.props('current')).toEqual(forming);
+    expect(ma20.textContent).toBe('100');
+
+    const final = { ...candle(minute, 220), closed: true };
+    const next = { ...candle(minute + 60_000, 230), closed: false };
+    await panel.setProps({ bars: [...history, forming, next] });
+    expect(chart.props('bars')).toEqual([...history, forming]);
+    expect(chart.props('current')).toEqual(next);
+    expect(ma20.textContent).toBe('100');
+    await panel.setProps({ bars: [...history, final, next] });
+    expect(chart.props('bars')).toEqual([...history, final]);
+    expect(chart.props('current')).toEqual(next);
+    expect(ma20.textContent).toBe('106');
+    panel.unmount();
+  });
+  it('renders a rollover snapshot arriving before the next display clock tick', async () => {
+    vi.setSystemTime(minute + 59_000);
+    const panel = render([{ ...candle(minute, 200), closed: false }]);
+    const chart = panel.findComponent({ name: 'MarketKLineChart' });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const final = { ...candle(minute, 205), closed: true };
+    const next = { ...candle(minute + 60_000, 210), closed: false };
+    await panel.setProps({ bars: [final, next] });
+    expect(chart.props('bars')).toEqual([final]);
+    expect(chart.props('current')).toEqual(next);
     panel.unmount();
   });
   it('does not fill a missing minute or absent quote with zero', () => {

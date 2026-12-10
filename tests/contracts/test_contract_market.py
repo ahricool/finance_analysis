@@ -296,3 +296,11 @@ async def test_inline_contract_bars_read_one_symbol_and_keep_closed_daily_histor
     assert await crypto.bars(symbol, "1m") == [bar(NOW)]
     redis.get.assert_awaited_with(service.key(symbol, "minute"))
     redis.mget.assert_not_called()
+
+    pending = {**bar(NOW - service.MINUTE), "closed": False}
+    forming = {**bar(NOW), "closed": False}
+    redis.get.return_value = json.dumps([pending])
+    assert await crypto.bars(symbol, "1m", include_current=True) == [pending]
+    redis.get.return_value = json.dumps([pending, forming])
+    assert await crypto.bars(symbol, "1m", include_current=True) == [pending, forming]
+    assert await crypto.bars(symbol, "1m") == [forming]

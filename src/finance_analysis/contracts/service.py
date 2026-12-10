@@ -67,12 +67,12 @@ def key(symbol, kind):
     return f"{PREFIX}:{symbol}:{kind}"
 
 
-async def read_json(redis, name, default):
+async def read_json(redis, name, default, *, include_pending_minutes=False):
     raw = await redis.get(name)
     if not raw:
         return default
     value = json.loads(raw)
-    if name.endswith(":minute"):
+    if name.endswith(":minute") and not include_pending_minutes:
         # Consumers must not mistake a missing WS close frame for a finalized
         # historical candle. Keep only the current forming minute.
         minute = minute_start(now_ms())
@@ -443,13 +443,14 @@ async def run_collector(redis):
         await client.close()
 
 
-async def cached_candles(redis, symbol, interval):
+async def cached_candles(redis, symbol, interval, *, include_pending_minutes=False):
     """Read just the requested symbol's UTC candle window from the stream cache."""
     bars = None
     current_daily = None
     try:
         if interval != "1d":
-            bars = merge_minutes([], await read_json(redis, key(symbol, "minute"), []), now_ms())
+            rows = await read_json(redis, key(symbol, "minute"), [], include_pending_minutes=include_pending_minutes)
+            bars = merge_minutes([], rows, now_ms())
         if interval != "1m":
             current_daily = await read_json(redis, key(symbol, "daily-current"), None)
             if current_daily and current_daily["timestamp"] != now_ms() // DAY * DAY:
