@@ -5,7 +5,7 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
-from finance_analysis.crypto_strategy import commands, risk
+from finance_analysis.crypto_strategy import commands, risk, soxl_micro_flag
 from finance_analysis.integrations.crypto.binance_demo import DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveReadError
 from finance_analysis.paper_trade.strategy import D, contract_rule, filters, sized_quantity, validate_order
@@ -472,8 +472,10 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
                         or (actual < 0 and desired_trigger > mark * (D(1) + STOP_REPLACE_MARK_BUFFER))
                     )
                 )
-                if tighter and safe_side and cur_trigger > 0 and abs(desired_trigger - cur_trigger) / cur_trigger >= STOP_REPLACE_MIN_DIFF:
-                    need_replace = True
+                if tighter and safe_side and cur_trigger > 0:
+                    # Honor each discrete P11 lock while retaining the mark buffer before cancellation.
+                    need_replace = (model.get("strategy") == soxl_micro_flag.KEY
+                                    or abs(desired_trigger - cur_trigger) / cur_trigger >= STOP_REPLACE_MIN_DIFF)
             except (ValueError, ArithmeticError, KeyError):
                 pass
         if not need_replace:

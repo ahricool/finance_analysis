@@ -1,5 +1,7 @@
 """Code-owned crypto strategy presets, shared by Simulation, Demo and Live execution."""
 
+from finance_analysis.crypto_strategy import soxl_micro_flag as micro_flag
+
 INTERVAL_SECONDS = 5
 SYMBOL = "ETHUSDT"
 
@@ -39,11 +41,20 @@ CATALOG = {
             "eval_minutes": 1, "scope": "原生合约 20 日边界试仓",
         },
     },
+    micro_flag.KEY: {
+        "name": "美股开盘锚定动量 / 微旗形突破",
+        "description": "SOXLUSDT · 纽约开盘脉冲后的微旗形突破，每日最多一笔",
+        "research": None, "backtest": None,
+    },
 }
 
 SIMULATION_CATALOG = CATALOG
 
 _PRESET_OVERRIDES = {
+    micro_flag.KEY: {
+        "portfolio": True, "scope_symbol": micro_flag.SYMBOL, "eval_minutes": 1,
+        "max_gross_weight": 1.0, "max_loss": "1000", "max_sl_pct": str(micro_flag.DEFAULT.max_sl_pct),
+    },
     DUAL_ALPHA_BETA: {
         "portfolio": True,
         "scope_symbol": "原生合约 · 正交双引擎 50/50",
@@ -94,6 +105,13 @@ def config(key):
 
 
 _RESEARCH_LINEAGE = {
+    micro_flag.KEY: {
+        "research_id": "P11_MicroFlag_0942_Lock06 · SOXLUSDT 双档棘轮适配",
+        "research_round": "2026-11-23-intraday-v8-winrate-return-survey",
+        "research_url": "https://data.ahri.cool/research/2026-11-23-intraday-v8-winrate-return-survey/",
+        "category": "开盘动量 / 微旗形突破",
+        "summary": "按纽约交易日确认开盘脉冲，回踩后突破前 3 根极值入场，以正盘 ATR 锁盈并在收盘前 10 分钟离场。",
+    },
     CORR_SWING: {
         "research_id": "M02_RealizedCorr_Only（基于 B1_AGY_Swing 12h 波段）",
         "research_round": "2026-11-30-futures-review-opt",
@@ -154,6 +172,8 @@ def _cadence_label(eval_minutes: int) -> str:
 
 
 def _universe_label(key: str, cfg: dict) -> str:
+    if key == micro_flag.KEY:
+        return micro_flag.SYMBOL
     if key == DUAL_ALPHA_BETA:
         return "14 只共同可交易原生 1× 合约（排除 2×/3× 杠杆 ETF）· 50% Alpha Top-4 + 50% Beta Top-3（单簇≤2）"
     if key == TURTLE:
@@ -168,7 +188,9 @@ def strategy_metadata(key: str) -> dict:
     preset = SIMULATION_CATALOG[key]
     cfg = config(key)
     lineage = _RESEARCH_LINEAGE[key]
-    if key == DUAL_ALPHA_BETA:
+    if key == micro_flag.KEY:
+        exposure = "单合约总敞口 1.00×，每日最多一笔"
+    elif key == DUAL_ALPHA_BETA:
         exposure = "总敞口上限 1.00×（双子账户各 50% 独立无杠杆）· Alpha 单槽≤48%/目标波 50% · Beta 单槽≤52%/目标波 46%"
     elif key == TURTLE:
         exposure = "总名义敞口上限 1.00×（无杠杆）· 单合约上限 35% · 每单元风险 0.75% 权益 / 2N"
@@ -201,6 +223,16 @@ def strategy_rules(key: str) -> list[dict]:
     """Return structured strategy rules (entry, exit, stop-loss, take-profit, sizing, execution, research)."""
     cfg = config(key)
     lineage = _RESEARCH_LINEAGE[key]
+    if key == micro_flag.KEY:
+        return [
+            {"key": "entry", "label": "进场条件", "text": "纽约 09:30 起 12 根连续分钟线涨跌幅绝对值 ≥1.5%，路径效率 ≥0.45，收盘在 VWAP 同侧，逆向跳空 ≤0.5%。09:44 至 11:00 前累计至少两根逆向实体，再以顺向实体收破前 3 根极值且保持在 VWAP 同侧。逆向穿越 VWAP 超过 0.5% 当日作废。"},
+            {"key": "exit", "label": "退出条件", "text": "纽约正盘收市前 10 分钟清仓（通常 15:50，半日市 12:50）。"},
+            {"key": "stop_loss", "label": "止损条件", "text": "入场止损距取 1.2 倍前 14 个正盘交易日 ATR 占昨收比例，最高 4%。"},
+            {"key": "take_profit", "label": "锁盈条件", "text": "有利波幅达到 0.5 / 1.2 倍 ATR 时分别锁定 0.08 / 0.60 倍 ATR；同一分钟先检查原止损。"},
+            {"key": "sizing", "label": "仓位", "text": "仅 SOXLUSDT，多空双向，按权益 1× 开仓，每个纽约交易日最多一笔。"},
+            {"key": "execution", "label": "执行口径", "text": "闭合分钟确认信号，下一分钟首个有效报价成交。模拟目标仓位和保护价同步至 Paper 与 Live。"},
+            {"key": "research", "label": "研究来源", "text": "源自 P11 美股微旗形研究，SOXLUSDT 单合约采用双档 ATR 锁盈。"},
+        ]
     if key == DUAL_ALPHA_BETA:
         return [
             {

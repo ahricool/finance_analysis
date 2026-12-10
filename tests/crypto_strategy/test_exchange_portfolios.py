@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from finance_analysis.core.time import utc_now
-from finance_analysis.crypto_strategy import commands, execution
+from finance_analysis.crypto_strategy import commands, execution, soxl_micro_flag
 from finance_analysis.crypto_strategy.catalog import CATALOG
 from finance_analysis.crypto_strategy.simulation import publish_allocation
 from finance_analysis.database.models.contracts import FuturesContract
@@ -108,33 +108,36 @@ def seed(db, preset, holdings=(("BTCUSDT", 2), ("SOLUSDT", -1))):
 async def cycle(env, exchange):
     leader = AsyncMock()
     leader.renew.return_value = True
-    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("SOLUSDT")])
+    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("SOLUSDT"), rule("SOXLUSDT")])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preset", CATALOG)
 async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_each_preset(db, preset):
-    stamp = seed(db, preset)
+    single = preset == soxl_micro_flag.KEY
+    holdings = (("SOXLUSDT", 10),) if single else (("BTCUSDT", 2), ("SOLUSDT", -1))
+    stamp = seed(db, preset, holdings)
+    exit_symbol = holdings[-1][0]
     venues = {"paper": Exchange(500, 20), "live": Exchange(2500, 7)}
     for env, client in venues.items():
         await cycle(env, client)
         await cycle(env, client)
         await cycle(env, client)
-        assert len(client.orders) == 2
+        assert len(client.orders) == len(holdings)
         assert {s: q * 100 / client.equity for s, q in client.held.items()} == {
-            "BTCUSDT": Decimal(".2"), "SOLUSDT": Decimal("-.1"),
+            symbol: Decimal(quantity) / 10 for symbol, quantity in holdings
         }
         client.set_leverage.assert_not_awaited()
     with db() as session:
         acct = session.get(SimulationAccount, preset)
         acct.evaluated = stamp + 1
-        trade = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "SOLUSDT"))
+        trade = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == exit_symbol))
         trade.closed, trade.exit, trade.profit = stamp + 1, 100, 0
         publish_allocation(session, preset, stamp + 1)
     for env, client in venues.items():
         await cycle(env, client)
         assert client.orders[-1]["reduceOnly"] == "true"
-        assert not client.held["SOLUSDT"]
+        assert not client.held[exit_symbol]
 
 
 @pytest.mark.asyncio

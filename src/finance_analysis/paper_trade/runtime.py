@@ -328,7 +328,7 @@ class PaperRuntime:
             "open_algos": algos,
             "synced_at": datetime.now(timezone.utc).isoformat(),
             "shared_symbols": [r["symbol"] for r in shared],
-            "strategy_symbols": current_strategy_symbols(),
+            "strategy_symbols": await db(current_strategy_symbols, "paper"),
             "demo_symbols": demo_symbols,
         }
         await db(repo.save_snapshot, self.view)

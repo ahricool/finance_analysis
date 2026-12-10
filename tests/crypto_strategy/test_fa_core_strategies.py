@@ -44,7 +44,7 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
 
 
 def test_all_presets_share_unlevered_allocations():
-    assert set(CATALOG) == {"fa_corr_swing_12h_1x", "turtle_border_pyramid_1x", "fa_dual_alpha_beta_1x"}
+    assert set(CATALOG) == {"fa_corr_swing_12h_1x", "turtle_border_pyramid_1x", "fa_dual_alpha_beta_1x", "soxl_us_open_micro_flag_1x"}
     for key in CATALOG:
         cfg = config(key)
         assert cfg["strategy_type"] == key and cfg["portfolio"]
