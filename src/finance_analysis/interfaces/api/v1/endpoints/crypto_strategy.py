@@ -29,6 +29,7 @@ def backtests():
                 "key": key,
                 "name": preset["name"],
                 "description": preset["description"],
+                "declared_symbols": preset["declared_symbols"],
                 "research": preset["research"],
                 "backtest": preset["backtest"],
                 "parameters": config(key),

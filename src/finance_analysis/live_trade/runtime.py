@@ -280,11 +280,12 @@ class LiveMonitor:
                 except LiveReadError as exc:
                     if exc.code not in {-2013, -2011}:
                         raise
+        tradable_symbols = sorted(usdt_perpetual_symbols(r for r in self.rules if r.get("status") == "TRADING"))
         view = {
             **self.partial,
             "symbol_config": list(configs.values()),
-            "strategy_symbols": await db(current_strategy_symbols, "live"),
-            "tradable_symbols": sorted(usdt_perpetual_symbols(r for r in self.rules if r.get("status") == "TRADING")),
+            "strategy_symbols": await db(current_strategy_symbols, "live", tradable_symbols),
+            "tradable_symbols": tradable_symbols,
             "sync_started": sync_started,
             "reconcile_open_orders": [],
             "complete": True,

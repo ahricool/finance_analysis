@@ -364,7 +364,7 @@ def test_global_control_migration_matches_schema():
         migration.upgrade()
         assert {c["name"] for c in inspect(conn).get_columns(PaperTradeControl.__tablename__)} == set(
             PaperTradeControl.__table__.columns.keys()
-        )
+        ) - {"leverage_mode"}
         migration.downgrade()
         assert not inspect(conn).has_table(PaperTradeControl.__tablename__)
     engine.dispose()
@@ -448,7 +448,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     assert result["selected"] == {"paper": "turtle_border_pyramid_1x", "live": "turtle_border_pyramid_1x"}
     dual = next(item for item in result["items"] if item["key"] == "fa_dual_alpha_beta_1x")
     assert dual["paper"] == D("-0.135")
-    assert dual["live"] is None and dual["backtest"] is not None and len(dual["periods"]) == 1
+    assert dual["live"] is None and dual["research"]["flexible_cagr_pct"] is not None and len(dual["periods"]) == 1
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()

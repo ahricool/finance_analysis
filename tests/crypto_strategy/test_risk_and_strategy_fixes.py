@@ -208,7 +208,7 @@ async def test_account_drawdown_still_executes_shared_strategy_target(risk_db, e
         assert (command.action, command.status) == ("MARKET", "FILLED")
 
 
-def test_wrapper_score_penalty_applies_to_fa_corr_swing_12h_1x():
+def test_wrapper_excluded_before_cross_section_scoring():
     feat_native = {
         "symbol": "SKHYNIXUSDT",
         "raw_close": 100.0,
@@ -230,10 +230,8 @@ def test_wrapper_score_penalty_applies_to_fa_corr_swing_12h_1x():
     }
     feat_wrapper = {**feat_native, "symbol": "KORUUSDT"}
     scored = fa_core.score_universe([feat_native, feat_wrapper], config(sim.CORR_SWING))
-    # KORUUSDT (3x wrapper) must be penalized by -0.14 entry_score under all19_tiered,
-    # while holding penalty (-0.10) is applied directionally in select_portfolio.
-    assert scored["SKHYNIXUSDT"]["entry_score"] - scored["KORUUSDT"]["entry_score"] >= 0.139
-    assert scored["KORUUSDT"]["wrapper_mult"] == 3.0
+    assert scored == fa_core.score_universe([feat_native], config(sim.CORR_SWING))
+    assert "KORUUSDT" not in scored
 
 
 def test_open_close_only_and_universe_exit(monkeypatch):
@@ -770,6 +768,7 @@ async def test_migration_0113_retires_legacy_paper_tables_and_liquidates_existin
         assert not inspect(conn).has_table("paper_strategy")
         assert not inspect(conn).has_table("paper_intent")
         assert conn.execute(text("SELECT enabled FROM paper_trade_control WHERE id = 1")).scalar_one() == 0
+        conn.execute(text("ALTER TABLE paper_trade_control ADD COLUMN leverage_mode VARCHAR(16) DEFAULT 'fixed' NOT NULL"))
         row = conn.execute(
             text("SELECT environment, liquidating, triggered_at FROM contract_risk_state WHERE environment = 'paper'")
         ).one()

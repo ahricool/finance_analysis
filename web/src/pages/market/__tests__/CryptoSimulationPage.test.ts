@@ -24,19 +24,20 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
       strategy_key: 'fa_corr_swing_12h_1x',
       name: 'FA 相关性波段 12h',
       research_id: 'M02_RealizedCorr_Only',
-      research_round: '2026-11-30-futures-review-opt',
+      research_round: '2026-12-11-codex-fa-1to20x-refactor/v2',
       category: '多尺度跨资产趋势多因子',
       direction: '多空双向（单向净仓）',
       cadence: '每 12 小时整点评估选仓 · 每 5 秒止损/棘轮盯市',
-      universe: '全 19 共同可交易合约分层 · Top-4',
+      universe: '15 个声明合约',
       exposure: '总敞口上限 1.00×',
       summary: '12 小时相关性风险预算波段。',
     },
     rules: [
-      { key: 'entry', label: '进场条件', text: '12h 评估窗口 entry_score >= 0.28。' },
+      { key: 'entry', label: '进场条件', text: '12h 评估窗口 entry_score >= 0.40。' },
       { key: 'stop_loss', label: '止损条件', text: '初始硬止损 3.20R。' },
     ],
-    research: { cagr_pct: 133.10, max_dd_pct: 11.39, sharpe: 3.16, calmar: 11.69, eval_minutes: 720, scope: '全池' },
+    declared_symbols: ['BTCUSDT', 'SPYUSDT'],
+      research: { fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 30.05, max_dd_pct: 32.56, sharpe: 3.16, calmar: 11.69, eval_minutes: 720, scope: '全池' },
     status: 'RUNNING',
     started: 1000,
     evaluated: 2000,
@@ -65,6 +66,8 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
   try {
     await flushPromises();
     expect(wrapper.findAll('article')).toHaveLength(3);
+    expect(wrapper.text()).toContain('声明标的池 · 2');
+    expect(wrapper.text()).toContain('灵活最大回撤');
     await wrapper.get('[data-testid="sim-card-turtle_border_pyramid_1x"] button').trigger('click');
     await flushPromises();
     const tab = async (label: string) => {
@@ -89,7 +92,7 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     await tab('提醒设置');
     expect(wrapper.text()).toContain('消息通知');
     await tab('历史回测');
-    expect(wrapper.text()).toContain('+133.10%');
+    expect(wrapper.text()).toContain('+30.05%');
     await tab('当前持仓');
     expect(wrapper.text()).toContain('BTCUSDT');
     expect(wrapper.text()).toContain('1档锁盈');

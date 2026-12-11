@@ -5,7 +5,9 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
-from finance_analysis.crypto_strategy import commands, risk, soxl_micro_flag
+from finance_analysis.crypto_strategy import commands, risk
+from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP
+from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, safety_ceiling, symbol_cap
 from finance_analysis.crypto_strategy.leverage import exchange_leverages
 from finance_analysis.integrations.crypto.binance_demo import DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveReadError
@@ -29,18 +31,44 @@ def position_amount(positions, symbol):
     return sum((D(p["positionAmt"]) for p in rows), D(0))
 
 
-def order_delta(actual, weight, equity, price, rule, leverage):
+def active_position(positions, symbol):
+    row = next((p for p in positions if p["symbol"] == symbol and D(p["positionAmt"]) != 0), None)
+    if row is None:
+        raise ValueError("等待同步非零持仓")
+    return row
+
+
+def order_delta(actual, weight, equity, price, rule, leverage, leverage_mode="fixed"):
     if actual * weight < 0:
         return -actual, True, "exit"
     target = D(0)
     if weight:
-        if leverage is None or not 1 <= leverage <= 10:
-            raise ValueError("请同步合约杠杆并确认倍数在 1 至 10 之间")
+        limit = 20 if leverage_mode == "flexible" else 10
+        if type(leverage) is not int or not 1 <= leverage <= limit:
+            raise ValueError(f"请同步合约杠杆并确认倍数在 1 至 {limit} 之间")
         target = sized_quantity(rule, abs(weight) * equity * leverage, price)
         if weight < 0:
             target = -target
     delta = target - actual
     return delta, actual * delta < 0, "target"
+
+
+def bracket_leverage(response, symbol, ceiling, base_notional, held_notional):
+    # The requested setting must support both the existing position and the post-fill notional.
+    rows = response if isinstance(response, list) else [response]
+    brackets = next((r["brackets"] for r in rows if r.get("symbol") == symbol), [])
+    for leverage in range(ceiling, 0, -1):
+        notional = max(base_notional * leverage, held_notional)
+        if any(D(b["notionalFloor"]) <= notional < D(b["notionalCap"]) and leverage <= int(b["initialLeverage"])
+               for b in brackets):
+            return leverage
+    raise ValueError("当前仓位缺少可用的交易所杠杆档位")
+
+
+def position_notional(row):
+    if row.get("notional") is not None:
+        return abs(D(row["notional"]))
+    return abs(D(row["positionAmt"]) * D(row["markPrice"]))
 
 
 def check_margin(account, equity, positions, owned, additional_margin):
@@ -116,7 +144,8 @@ async def manual_leverage(env, client, leader, row, symbols, current):
     try:
         response = await client.set_leverage(row["symbol"], row["payload"]["leverage"])
         ok = response.get("symbol") == row["symbol"] and response.get("leverage") == row["payload"]["leverage"]
-        await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED" if ok else "UNKNOWN")
+        status = "ACCEPTED" if row["payload"].get("automatic") else "CONFIRMED"
+        await asyncio.to_thread(commands.transition, env, row["id"], status if ok else "UNKNOWN")
     except EXCHANGE_ERRORS as exc:
         await asyncio.to_thread(commands.transition, env, row["id"], "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
 
@@ -281,6 +310,17 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     # unavailable to any active model until the exchange reports a terminal result.
     reconciling = {r["symbol"] for r in pending if r["payload"].get("reconcile_only")}
     pending = [r for r in pending if not r["payload"].get("reconcile_only")]
+    # An automatic write that was queued but never claimed must pass today's price, order and margin checks again.
+    automatic = {r["id"] for r in pending if r["action"] == "LEVERAGE" and r["status"] == "QUEUED"
+                 and r["payload"].get("automatic")}
+    for row in pending:
+        if row["id"] not in automatic:
+            continue
+        if exchange_leverages(view).get(row["symbol"]) == row["payload"]["leverage"]:
+            await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED", expected="QUEUED")
+        elif millis() - datetime.fromisoformat(row["created_at"]).timestamp() * 1000 > 120_000:
+            await asyncio.to_thread(commands.transition, env, row["id"], "EXPIRED", "策略杠杆请求已过期", expected="QUEUED")
+    pending = [r for r in pending if r["id"] not in automatic]
     locked = reconciling | {r["symbol"] for r in pending if r["status"] != "WORKING"}
     ours = {r["id"] for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
     other_algos = [a for a in view["open_algos"] if a.get("clientAlgoId") not in ours]
@@ -294,7 +334,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         for row in queued[:4]:
             if millis() - view.get("sync_started", millis()) > 90_000:
                 break
-            symbols = strategy_symbols if row["payload"].get("batch_id") else tradable
+            scoped = row["payload"].get("batch_id")
+            symbols = strategy_symbols if scoped else tradable
             await manual_leverage(env, client, leader, row, symbols, current)
         return True
 
@@ -314,7 +355,11 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 return True
         except (ValueError, ArithmeticError, KeyError) as exc:
             logger.warning("Portfolio stop unavailable: %s %s %s", env, symbol, exc)
-    targets = model["targets"]
+    mode = model.get("leverage_mode", "fixed")
+    pool = CATALOG[model["strategy"]]["declared_symbols"]
+    targets = {s: t for s, t in model["targets"].items() if s in pool}
+    cap = min(6, FLEX_GROSS_CAP[model["strategy"]])
+    weight_scale = flexible_weight_scale(targets, cap) if mode == "flexible" else D(1)
     sym_filled_rev = {}
     if owned and any("qty_revision" in target for target in targets.values()):
         sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
@@ -327,7 +372,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         weight = D(targets.get(symbol, {}).get("weight", 0))
         current = owned.get(symbol, D(0))
         ref = D(targets.get(symbol, {}).get("price", 0))
-        leverage = leverages.get(symbol)
+        leverage = targets.get(symbol, {}).get("leverage") if mode == "flexible" else leverages.get(symbol)
+        weight *= weight_scale
         trim = leverage is not None and abs(current * ref) > abs(weight * equity * leverage)
         return (0 if current and (current * weight <= 0 or trim) else 1, symbol)
 
@@ -336,7 +382,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             continue
         try:
             target = targets.get(symbol, {})
-            weight = D(target.get("weight", 0))
+            weight = D(target.get("weight", 0)) * weight_scale
             actual = position_amount(view["positions"], symbol)
             if actual != owned.get(symbol, D(0)):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所持仓与策略成交记录不一致")
@@ -353,10 +399,15 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             if price <= 0 or abs(millis() - int(quote["time"])) > 60_000:
                 continue
             leverage = leverages.get(symbol)
-            delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage)
+            if mode == "flexible" and weight and actual * weight >= 0:
+                level = target.get("leverage")
+                if type(level) is not int or not 1 <= level <= 20:
+                    raise ValueError("等待策略发布有效杠杆")
+                leverage = min(level, symbol_cap(symbol))
+            delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode)
             if not reducing and not model["enabled"]:
                 continue
-            qty_rev = target.get("qty_revision")
+            qty_rev = commands.quantity_revision(model, target)
             if (
                 qty_rev is not None
                 and actual != 0
@@ -375,6 +426,28 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             if not reducing and abs(price / D(target["price"]) - 1) > D(".02"):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所报价偏离模型参考价超过 2%")
                 continue
+            if mode == "flexible" and not reducing:
+                if not target.get("flexible_eligible", True) or not target.get("stop_price"):
+                    raise ValueError("策略保护距离不支持加仓")
+                stop = D(target["stop_price"])
+                direction = 1 if weight > 0 else -1
+                distance = direction * (price - stop) / price
+                ceiling = min(leverage, safety_ceiling(distance))
+                if actual:
+                    position = active_position(view["positions"], symbol)
+                    basis = D(position.get("entryPrice") or 0)
+                    if not basis.is_finite() or basis <= 0:
+                        raise ValueError("等待同步持仓开仓均价")
+                    basis_distance = direction * (basis - stop) / basis
+                    if basis_distance > 0:
+                        ceiling = min(ceiling, safety_ceiling(basis_distance))
+                if ceiling < 1:
+                    raise ValueError("策略保护距离不支持当前杠杆")
+                leverage = bracket_leverage(await client.leverage_brackets(symbol), symbol, ceiling,
+                                            abs(weight * equity), abs(actual * price))
+                delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode)
+                if not delta:
+                    continue
             order = {"symbol": symbol, "type": "MARKET", "side": "BUY" if delta > 0 else "SELL",
                      "positionSide": "BOTH", "quantity": format(abs(delta), "f"), "newOrderRespType": "RESULT"}
             if reducing:
@@ -384,12 +457,30 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             if position_amount(latest, symbol) != actual:
                 continue
             if not reducing:
-                check_margin(view["account"], equity, latest, owned, abs(delta) * price / leverage)
+                additional = abs(delta) * price / leverage
+                if mode == "flexible":
+                    equity_now = min(equity, D(view["account"]["totalMarginBalance"]))
+                    used = sum(position_notional(p) for p in latest if D(p["positionAmt"]))
+                    if used + abs(delta) * price > equity_now * cap:
+                        raise ValueError("组合毛敞口达到策略上限")
+                    # Repricing the existing position at a lower leverage consumes collateral too.
+                    if actual:
+                        held = active_position(latest, symbol)
+                        additional += max(D(0), abs(actual * price) / leverage - D(held["positionInitialMargin"]))
+                    check_margin(view["account"], equity_now, latest, {p["symbol"] for p in latest}, additional)
+                else:
+                    check_margin(view["account"], equity, latest, owned, additional)
             if any(r["symbol"] == symbol and r.get("clientAlgoId") not in ours
                    for r in await client.open_orders() + await client.open_orders(True)):
                 continue
             if not await leader.renew():
                 return False
+            if mode == "flexible" and not reducing and leverages.get(symbol) != leverage:
+                row = await asyncio.to_thread(commands.queue_auto_leverage, env, model, symbol, leverage)
+                if row:
+                    await manual_leverage(env, client, leader, row, set(pool), leverages)
+                    return True
+                continue
             payload = {"weight": str(weight), "equity": str(equity), "leverage": leverage,
                        "reduce_only": reducing, "order": order}
             key = await asyncio.to_thread(commands.claim_order, env, model, symbol, leg, payload)
@@ -492,9 +583,7 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
                     )
                 )
                 if tighter and safe_side and cur_trigger > 0:
-                    # Honor each discrete P11 lock while retaining the mark buffer before cancellation.
-                    need_replace = (model.get("strategy") == soxl_micro_flag.KEY
-                                    or abs(desired_trigger - cur_trigger) / cur_trigger >= STOP_REPLACE_MIN_DIFF)
+                    need_replace = abs(desired_trigger - cur_trigger) / cur_trigger >= STOP_REPLACE_MIN_DIFF
             except (ValueError, ArithmeticError, KeyError):
                 pass
         if not need_replace:

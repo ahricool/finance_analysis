@@ -1,6 +1,6 @@
 """Production implementation of S1_DualAlphaBeta_50_50 (1.00x unleveraged dual-sleeve CTA).
 
-Native-14 whitelist & research clusters; 50% Engine Alpha (8h) + 50% Engine Beta (12h) projected via
+Macro pool & research clusters; 50% Engine Alpha (8h) + 50% Engine Beta (12h) projected via
 chronological FillEvents onto SimulationTrade. Costs: 4.0bp (NVDA 2.5bp) + 1.5bp slip + floored-minute
 idempotent funding settlements. Note: unlike offline research's padded zero-log-price array on newly listed
 symbols, production only uses actual traded history (no synthetic pre-listing momentum).
@@ -14,6 +14,8 @@ import logging
 import math
 import time
 
+from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA
+from finance_analysis.crypto_strategy.flexible_leverage import CLUSTERS, flexible_leverage, realized_corr_mult as _realized_corr_mult
 from finance_analysis.contracts.metrics import DAY, HOUR, MINUTE
 from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.integrations.crypto.binance import BinanceClient
@@ -37,24 +39,8 @@ FA_PAPER_FEE_BPS = {"NVDAUSDT": D("2.5")}
 SLIP_BPS = D("1.5")
 SLIP_RATE = SLIP_BPS / D("10000")
 
-# Exact research native-14 whitelist & fill order (`data_loader.py::FA19_SYMBOLS` minus `LEVERAGED_WRAPPERS`)
-RESEARCH_FILL_ORDER = (
-    "BTCUSDT", "ETHUSDT", "SOLUSDT", "ZECUSDT",
-    "XAUUSDT", "XAGUSDT", "CLUSDT",
-    "NVDAUSDT", "MUUSDT", "SNDKUSDT", "QQQUSDT", "SKHYNIXUSDT", "SPCXUSDT", "ANTUSDT",
-)
-PRIMARY_14_SYMBOLS = frozenset(RESEARCH_FILL_ORDER)
-
-# Exact research cluster map (`data_loader.py::SYMBOL_CLUSTER`)
-SYMBOL_CLUSTER = {
-    "BTCUSDT": 0, "ETHUSDT": 0, "SOLUSDT": 0, "ZECUSDT": 0,
-    "XAUUSDT": 1, "XAGUSDT": 1,
-    "CLUSDT": 2,
-    "NVDAUSDT": 3, "MUUSDT": 3, "SNDKUSDT": 3, "QQQUSDT": 3,
-    "SKHYNIXUSDT": 4,
-    "SPCXUSDT": 5, "ANTUSDT": 5,
-}
-# Backwards-compatible alias
+RESEARCH_FILL_ORDER = CATALOG[DUAL_ALPHA_BETA]["declared_symbols"]
+SYMBOL_CLUSTER = CLUSTERS
 CLUSTER_MAP = SYMBOL_CLUSTER
 
 
@@ -203,7 +189,7 @@ class HourlyFundingCache:
         self._wakeup: asyncio.Event | None = None
 
     def set_symbols(self, symbols: list[str] | set[str]) -> None:
-        native = {s for s in symbols if s in PRIMARY_14_SYMBOLS}
+        native = set(symbols).intersection(s for preset in CATALOG.values() for s in preset["declared_symbols"])
         removed = self._symbols - native
         if removed:
             for sym in removed:
@@ -777,6 +763,7 @@ def compute_asset_snapshot(
         "ext_atr": ext_atr_cur,
         "ext_by_close": ext_by_close,
         "z_ret": z_map,
+        "recent_z": [z_map.get(end - i * HOUR, 0.) for i in range(24, 0, -1)],
     }
 
 
@@ -893,61 +880,6 @@ def sleeve_score(feat: dict, spec: SleeveSpec) -> tuple[float, float]:
     return entry_s, hold_s
 
 
-def _pairwise_corr_signed(z_a: dict[int, float], z_b: dict[int, float], da: int, db: int, cov_shrink: float) -> float:
-    """Exact Baltas-Kosowski realized signed correlation matching research `multi_engine.py`."""
-    rho_prior = 0.45 * da * db
-    common = z_a.keys() & z_b.keys()
-    if len(common) < 36:
-        return rho_prior
-    sa = sb = sa2 = sb2 = sab = 0.0
-    n = 0
-    for ts in common:
-        xa = z_a[ts]
-        xb = z_b[ts]
-        if xa != 0.0 and xb != 0.0:
-            sa += xa
-            sb += xb
-            sa2 += xa * xa
-            sb2 += xb * xb
-            sab += xa * xb
-            n += 1
-    if n < 36:
-        return rho_prior
-    ma = sa / n
-    mb = sb / n
-    va = max(sa2 - n * ma * ma, 1e-8)
-    vb = max(sb2 - n * mb * mb, 1e-8)
-    rho_r = _clip((sab - n * ma * mb) / math.sqrt(va * vb), -0.95, 0.95)
-    rho_signed = rho_r * da * db
-    return cov_shrink * rho_signed + (1.0 - cov_shrink) * rho_prior
-
-
-def _realized_corr_mult(
-    feats: dict[str, dict],
-    selected: list[tuple[str, int, float]],
-    raw_weights: list[float],
-    cov_shrink: float,
-) -> float:
-    """Scale-invariant realized signed correlation multiplier matching `_compute_realized_corr_factor`."""
-    n_sel = len(selected)
-    if n_sel <= 1:
-        return 1.0
-    s_w2 = sum(w * w for w in raw_weights)
-    if s_w2 <= 1e-12:
-        return 1.0
-    port_var = s_w2
-    for a in range(n_sel):
-        sa, da, _ = selected[a]
-        wa = raw_weights[a]
-        for b in range(a + 1, n_sel):
-            sb, db, _ = selected[b]
-            wb = raw_weights[b]
-            rho_eff = _pairwise_corr_signed(feats[sa]["z_ret"], feats[sb]["z_ret"], da, db, cov_shrink)
-            port_var += 2.0 * wa * wb * rho_eff
-    port_var = max(port_var, 0.20 * s_w2)
-    return math.sqrt(port_var / s_w2)
-
-
 def select_sleeve_targets(
     feats: dict[str, dict],
     spec: SleeveSpec,
@@ -962,7 +894,7 @@ def select_sleeve_targets(
     """Select Top-K targets & strictly <= 1.00x unleveraged weights for one sleeve (exact research parity)."""
     scores: dict[str, tuple[float, float]] = {}
     for sym, f in feats.items():
-        if sym not in PRIMARY_14_SYMBOLS:
+        if sym not in RESEARCH_FILL_ORDER:
             continue
         scores[sym] = sleeve_score(f, spec)
 
@@ -993,7 +925,7 @@ def select_sleeve_targets(
             continue
         ranked.append((abs(entry_s), sym, side, abs(entry_s)))
 
-    ranked.sort(key=lambda item: (-item[0], item[1]))
+    ranked.sort(key=lambda item: (-item[0], RESEARCH_FILL_ORDER.index(item[1])))
 
     limit_k = spec.top_k if max_picks is None else max(0, min(spec.top_k, max_picks))
     cl_used = dict(frozen_clusters or {})
@@ -1036,6 +968,15 @@ def select_sleeve_targets(
         raw_weights.append(conv / ann_v)
 
     corr_mult = _realized_corr_mult(feats, selected, raw_weights, spec.cov_shrinkage)
+    peer_spec = BETA_SPEC if spec == ALPHA_SPEC else ALPHA_SPEC
+    for sym, side, score in selected:
+        f = feats[sym]
+        r = (f["r_down"] if side > 0 else f["r_up"]) if spec.use_semi_vol else f["r_yz"]
+        audit[sym]["leverage"] = flexible_leverage(
+            sym, spec.sl_r * max(.008, r), score=score, threshold=spec.entry_th,
+            aligned=side * sleeve_score(f, peer_spec)[1], correlation=corr_mult,
+            normalized_returns=f["recent_z"], drawdown=drawdown,
+        )
     s_c2 = sum((w * av) ** 2 for w, av in zip(raw_weights, ann_vols, strict=True))
     raw_port_vol = math.sqrt(max(s_c2, 1e-8)) * corr_mult
 
@@ -1530,6 +1471,19 @@ def _net_protective_stop(sleeves: dict[str, dict], sym: str, net_side: int) -> s
     return str(chosen)
 
 
+def flexible_sleeve_positions(sleeves):
+    """Exclude rejected overlapping legs when projecting the two sleeves to one exchange position."""
+    positions = {}
+    for symbol in RESEARCH_FILL_ORDER:
+        legs = [s["positions"][symbol] for s in sleeves.values() if symbol in s["positions"]
+                and s["positions"][symbol].get("leverage", 0) > 0]
+        qty = sum((D(p["qty"]) for p in legs), D(0))
+        if qty:
+            stops = [D(p["stop_px"]) for p in legs if D(p["qty"]) * qty > 0]
+            positions[symbol] = (qty, D(legs[0]["mark_px"]), min(stops) if qty > 0 else max(stops), legs[0]["leverage"])
+    return positions
+
+
 def _net_stage(sleeves: dict[str, dict], sym: str, net_side: int) -> int:
     stages = []
     for key in ("alpha", "beta"):
@@ -1707,6 +1661,8 @@ def _apply_fill_events_to_net_trades(
         if q is not None:
             prof["mark_price"] = str(D(q["price"]))
             prof["mark_time"] = int(q["timestamp"])
+        prof["leverage"] = max((int(s["positions"][sym].get("leverage", 0)) for s in sleeves.values()
+                                if sym in s["positions"]), default=0)
         stop_str = _net_protective_stop(sleeves, sym, net_side)
         if stop_str is not None:
             prof["stop_price"] = stop_str
@@ -1777,7 +1733,7 @@ def advance(
 
     has_explicit_eligible = "eligible_symbols" in session.info
     raw_eligible = session.info.get("eligible_symbols", snapshots)
-    eligible = {s for s in raw_eligible if s in PRIMARY_14_SYMBOLS}
+    eligible = {s for s in raw_eligible if s in RESEARCH_FILL_ORDER}
     native_in_snaps = [s for s in eligible if s in snapshots] if (raw_eligible != set() and eligible) else []
 
     boundary_px_by_end: dict[int, dict[str, Decimal]] = {}
@@ -1798,7 +1754,7 @@ def advance(
         if end_s not in feats_by_end:
             f_map: dict[str, dict] = {}
             for sym, snap in snapshots.items():
-                if sym not in PRIMARY_14_SYMBOLS:
+                if sym not in RESEARCH_FILL_ORDER:
                     continue
                 if has_explicit_eligible and sym not in eligible and all(
                     sym not in sleeves[k]["positions"] for k in ("alpha", "beta")
@@ -2052,8 +2008,14 @@ def advance(
                 stop_px = exec_p - D(side) * D(str(spec.sl_r)) * r_px
                 # Start `peak_bar = end_s - MINUTE` and `live_quote_time = end_s - 1` so the opening minute
                 # itself is fully monitored; `last_funding_min = end_s` excludes same-minute pre-open settlement.
+                level = audit[sym]["leverage"]
+                peer = sleeves["beta" if spec.key == "alpha" else "alpha"]["positions"].get(sym, {})
+                shared = int(peer.get("leverage", 0))
+                if shared:
+                    level = shared if shared <= level else 0
                 s_state["positions"][sym] = {
                     "qty": str(qty),
+                    "leverage": level,
                     "entry": str(exec_p),
                     "opened": end_s,
                     "r_px": str(r_px),

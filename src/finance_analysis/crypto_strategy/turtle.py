@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from finance_analysis.contracts.metrics import DAY, MINUTE
+from finance_analysis.crypto_strategy.catalog import CATALOG, TURTLE
+from finance_analysis.crypto_strategy.flexible_leverage import turtle_leverage
 from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa
 from finance_analysis.paper_trade.strategy import D
@@ -16,6 +18,8 @@ class Levels:
     lower: Decimal
     exit_high: Decimal
     exit_low: Decimal
+
+    strength: float = 0.0
 
     def edge(self, close):
         if self.trend == 1 and close >= self.upper - self.atr / 2:
@@ -54,7 +58,8 @@ def daily_levels(rows, day):
     last = bars[-1][4]
     trend = int(last > max(bars[-6][4], bars[-16][4])) - int(last < min(bars[-6][4], bars[-16][4]))
     return Levels(D(atr), trend, D(max(b[2] for b in bars[-20:])), D(min(b[3] for b in bars[-20:])),
-                  D(max(b[2] for b in bars[-10:])), D(min(b[3] for b in bars[-10:])))
+                  D(max(b[2] for b in bars[-10:])), D(min(b[3] for b in bars[-10:])),
+                  abs(last - (max(b[2] for b in bars[-20:]) + min(b[3] for b in bars[-20:])) / 2) / atr)
 
 
 def _minute_close(bars, end):
@@ -69,8 +74,11 @@ def _minute_close(bars, end):
 def advance(session, account, snapshots, quotes, positions, equity, now, tradable):
     end = now // MINUTE * MINUTE
     day = end // DAY * DAY
-    levels = {s: daily_levels(snap.get("daily", []), day) for s, snap in snapshots.items() if s not in fa.WRAPPER_MULT}
+    levels = {s: daily_levels(snap.get("daily", []), day) for s, snap in snapshots.items() if s in CATALOG[TURTLE]["declared_symbols"]}
     state = {s: value for s, value in (account.signal_state or {}).items() if s in snapshots or s in positions}
+    peak = max(equity, D((account.signal_state or {}).get("peak_equity", 1000)))
+    state["peak_equity"] = str(peak)
+    drawdown = float(1 - equity / peak)
     stopped = set()
     for sym, trade in list(positions.items()):
         side = 1 if trade.quantity > 0 else -1
@@ -92,9 +100,9 @@ def advance(session, account, snapshots, quotes, positions, equity, now, tradabl
 
     gross = sum((abs(t.quantity) * D(t.profile["mark_price"]) for t in positions.values()), D(0))
     has_signal_data = False
-    for sym in sorted(quotes):
+    for sym in CATALOG[TURTLE]["declared_symbols"]:
         lv = levels.get(sym)
-        if lv is None or int(quotes[sym]["timestamp"]) < end:
+        if lv is None or sym not in quotes or int(quotes[sym]["timestamp"]) < end:
             continue
         old = state.get(sym, {})
         if old.get("end") == end:
@@ -132,6 +140,11 @@ def advance(session, account, snapshots, quotes, positions, equity, now, tradabl
         stop = fa.tighten_stop_price(px - side * 2 * lv.atr, lv.trail(side), side)
         if side * (px - stop) <= 0:
             continue
+        if trade is not None:
+            stop = fa.tighten_stop_price(D(trade.profile["stop_price"]), stop, side)
+        estimated_fill = px * (1 + side * D(".00015"))
+        lev = turtle_leverage(sym, abs(estimated_fill - stop) / estimated_fill, unit=units+1, channel_strength=signal_lv.strength,
+                              drawdown=drawdown, basis_distance=side*(trade.entry-stop)/trade.entry if trade else None)
         if trade is None:
             trade = SimulationTrade(strategy=account.strategy, symbol=sym, opened=now, quantity=side * size,
                                     entry=px, stage=0)
@@ -141,7 +154,7 @@ def advance(session, account, snapshots, quotes, positions, equity, now, tradabl
             stop = fa.tighten_stop_price(D(trade.profile["stop_price"]), stop, side)
             trade.entry = (held * trade.entry + size * px) / (held + size)
             trade.quantity += side * size
-        trade.profile = {"units": units + 1, "last_fill": str(px), "stop_price": str(stop),
+        trade.profile = {"units": units + 1, "leverage": lev, "last_fill": str(px), "stop_price": str(stop),
                          "mark_price": str(px), "mark_time": int(quotes[sym]["timestamp"])}
         gross += notional
 

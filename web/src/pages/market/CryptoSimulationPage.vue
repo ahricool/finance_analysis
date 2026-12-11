@@ -2,6 +2,9 @@
 import { computed } from 'vue';
 import { usdt, type SimulationAccount } from '@/api/cryptoStrategy';
 import { useCryptoSimulation } from '@/composables/useCryptoSimulation';
+import { researchMetrics } from '@/utils/strategyResearch';
+import DeclaredSymbols from '@/components/crypto-strategy/DeclaredSymbols.vue';
+import ResearchWindows from '@/components/crypto-strategy/ResearchWindows.vue';
 import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { ArrowUpRight } from 'lucide-vue-next';
@@ -79,7 +82,7 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
       <StrategyPerformanceRow
         v-for="{ item, metrics } in accounts"
         :key="item.strategy"
-        :metrics="metrics"
+        :metrics="[...metrics, ...researchMetrics(item.research)]"
         :data-testid="`sim-card-${item.strategy}`"
       >
         <template #identity>
@@ -95,7 +98,12 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
           <p class="text-xs text-muted-foreground">
             {{ item.symbol }} · {{ holdingLabel(item) }}
           </p>
+          <DeclaredSymbols :symbols="item.declared_symbols" />
         </template>
+        <ResearchWindows
+          class="px-4 pb-3"
+          :windows="item.research?.windows_3_5_10d"
+        />
         <Dialog>
           <DialogTrigger as-child>
             <Button
@@ -120,7 +128,7 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
       v-if="snapshot"
       class="text-xs leading-relaxed text-muted-foreground"
     >
-      累计盈亏含持仓浮盈亏。年化按实际运行时长以 365 天复利折算，运行时间较短时波动较大。模拟手续费、滑点和资金费均为零。
+      累计盈亏含持仓浮盈亏。年化按实际运行时长以 365 天复利折算，运行时间较短时波动较大。
     </p>
   </main>
 </template>

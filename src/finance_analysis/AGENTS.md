@@ -341,5 +341,11 @@ LLM允许web_search，但只能建议已有position；BUY为加仓，数量不�
 ## Binance Live Trade
 
 Live 使用独立签名 client。Trader leader 通过 `crypto_strategy/execution.py` 与 `crypto_strategy/risk.py` 对 Paper/Live 使用同一组合执行与模型止损规则，
-以已确认的成交核对持仓，按环境控制自动委托。管理员在各自账户页仅可开关自动交易与确认策略池的统一杠杆，不提供手动开平仓或撤单操作。
+以已确认的成交核对持仓，按环境控制自动委托。管理员在各自账户页可开关自动交易、切换杠杆模式，并在固定模式确认策略池的统一杠杆，不提供手动开平仓或撤单操作。
 见 `docs/binance-live-trade.md`。
+
+## 合约策略声明池与杠杆
+
+每套策略在 `crypto_strategy/catalog.py` 声明有序的 `declared_symbols`。所有成员必须登记于 `futures_contract`，同时覆盖已有库迁移与空库种子，供 Streamer 采集 1min K 和 daily sync 采集闭合日 K。策略只在自己的声明池评分及选仓；加密仅头部币，全部策略排除杠杆或反向 ETF。
+Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约在开仓或加仓前决定 1–20×。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。灵活保证金上限 100%，毛敞口同时遵守策略限额与账户 6× 上限。
+策略卡片与详情展示声明池、固定 1× 和灵活年化及最大回撤、平均及最高杠杆、历史最大回撤、Sharpe / Calmar 和 3/5/10 日尾窗收益与最大回撤及滚动统计。

@@ -530,13 +530,13 @@ GET只读，全天六个滚动形态按确认质量排序，排除缺线、延�
 `paper_trade/` 独立管理员单账户模拟交易，固定官方 Demo REST/私有流；公开 contracts 行情不变。
 由独立 Trader leader 驱动，API GET 只读 DB/Redis。迁移 `0113_contract_risk_state` 已彻底退役旧单合约策略/意图执行框架（删除 `paper_strategy`、`paper_intent` 与历史持仓保护逻辑）；若旧表存在记录，迁移自动关闭 Paper 开关并触发强制全仓清仓，由 Trader 撤销全部挂单/保护单并市价平仓。
 Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目标仓位与止损。仅允许空仓且无挂单或待核对委托时开启自动交易。既有清仓流程完成后由管理员重新开启。
-管理员不在 FA 上进行任何手动开仓、平仓或撤单操作（已删除所有手动平仓/撤单接口与 UI 入口），仅保留自动交易总开关与 1–10 倍统一杠杆调整。
-合约策略共三套，模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
+管理员不在 FA 上进行任何手动开仓、平仓或撤单操作（已删除所有手动平仓/撤单接口与 UI 入口），保留自动交易总开关、杠杆模式切换与固定模式的统一杠杆调整。
+合约策略共四套，模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
 
 ## Binance Live Trade
 
 `live_trade/` 使用独立正式账户密钥、REST 和私有流。Trader leader 读取统一组合目标，根据 Live 开关执行模型调仓与保护单，并与 Paper 共用空仓开启门禁。
-管理员在 FA 仅控制自动交易开关与 1–10 倍统一杠杆调整，不提供手动开平仓或撤单入口。详情见 `docs/binance-live-trade.md`。
+管理员在 FA 控制自动交易开关、杠杆模式与固定模式的统一杠杆，不提供手动开平仓或撤单入口。详情见 `docs/binance-live-trade.md`。
 
 ## 迭代演进与破坏性重构原则
 
@@ -552,3 +552,9 @@ Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目�
 2. **详情顶部 Metadata 必含内容**：所有策略详情页/弹窗顶部必须展示完整策略身份与背景，包括：中文展示名（`name`）、代码唯一标识（`strategy_key`，如 `fa_corr_swing_12h_1x`、`ma_dd30`）、对应的研究原型/候选代号（`research_id`）及调研轮次/报告链接（`research_round` / `research_url`）、策略类别、交易方向、评估与调仓节奏、标的池与槽位上限、敞口/风控预算以及核心简介（`summary`）。
 3. **独立「策略规则」Tab 页**：所有策略详情必须提供独立的「策略规则」页签（与「提醒设置」分离），结构化写明且不限于：**进场条件**、**退出条件**、**止损条件**、**止盈条件**（若无固定目标止盈，必须明确说明移动追踪/棘轮锁盈或趋势离场机制）、**仓位与风控**、**调仓节奏与执行口径**、**调研来源与线上适配差异**。
 4. **上线核对**：新增策略、修改参数或上线前必须同步更新 `metadata` / `rules`、前端详情组件（共享 `StrategyMetadataSummary` / `StrategyRulesPanel`）及对应前后端单测。
+
+## 合约策略声明池与杠杆
+
+每套策略在 `crypto_strategy/catalog.py` 声明有序的 `declared_symbols`。所有成员必须登记于 `futures_contract`，同时覆盖已有库迁移与空库种子，供 Streamer 采集 1min K 和 daily sync 采集闭合日 K。策略只在自己的声明池评分及选仓；加密仅头部币，全部策略排除杠杆或反向 ETF。
+Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约在开仓或加仓前决定 1–20×。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。灵活保证金上限 100%，毛敞口同时遵守策略限额与账户 6× 上限。
+策略卡片与详情展示声明池、固定 1× 和灵活年化及最大回撤、平均及最高杠杆、历史最大回撤、Sharpe / Calmar 和 3/5/10 日尾窗收益与最大回撤及滚动统计。

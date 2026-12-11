@@ -371,7 +371,7 @@ def test_live_migration_preserves_demo_tables():
         for model in MODELS:
             assert {c["name"] for c in inspect(conn).get_columns(model.__tablename__)} == set(
                 model.__table__.columns.keys()
-            )
+            ) - {"leverage_mode"}
         migration.downgrade()
         assert conn.execute(text("SELECT id FROM paper_strategy")).scalar() == 1
     engine.dispose()

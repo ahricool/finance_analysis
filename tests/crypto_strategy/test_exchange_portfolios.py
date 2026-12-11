@@ -11,8 +11,8 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from finance_analysis.core.time import utc_now
-from finance_analysis.crypto_strategy import commands, execution, soxl_micro_flag
-from finance_analysis.crypto_strategy.catalog import CATALOG
+from finance_analysis.crypto_strategy import commands, execution
+from finance_analysis.crypto_strategy.catalog import CATALOG, TRADFI
 from finance_analysis.crypto_strategy.simulation import publish_allocation
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
@@ -52,7 +52,7 @@ def rule(symbol):
 class Exchange:
     def __init__(self, equity, leverage):
         self.equity = equity
-        self.leverages = dict.fromkeys(("BTCUSDT", "SOLUSDT", "SPCXUSDT", "SOXLUSDT"), leverage)
+        self.leverages = dict.fromkeys(("BTCUSDT", "SOLUSDT", "QQQUSDT", "XAUUSDT"), leverage)
         self.available = equity
         self.held = {}
         self.orders = []
@@ -111,14 +111,13 @@ def seed(db, preset, holdings=(("BTCUSDT", 2), ("SOLUSDT", -1))):
 async def cycle(env, exchange):
     leader = AsyncMock()
     leader.renew.return_value = True
-    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("SOLUSDT"), rule("SOXLUSDT")])
+    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("SOLUSDT"), rule("QQQUSDT"), rule("XAUUSDT")])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preset", CATALOG)
 async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_each_preset(db, preset):
-    single = preset == soxl_micro_flag.KEY
-    holdings = (("SOXLUSDT", 10),) if single else (("BTCUSDT", 2), ("SOLUSDT", -1))
+    holdings = (("QQQUSDT", 2), ("XAUUSDT", -1)) if preset == TRADFI else (("BTCUSDT", 2), ("SOLUSDT", -1))
     stamp = seed(db, preset, holdings)
     exit_symbol = holdings[-1][0]
     venues = {"paper": Exchange(500, 5), "live": Exchange(2500, 7)}
@@ -146,10 +145,10 @@ async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_ea
 @pytest.mark.asyncio
 @pytest.mark.parametrize("env", ["paper", "live"])
 async def test_tradfi_orders_follow_contract_status_without_an_underlying_session(db, env):
-    seed(db, "fa_corr_swing_12h_1x", holdings=(("SPCXUSDT", 1), ("SOXSUSDT", 1)))
+    seed(db, "fa_corr_swing_12h_1x", holdings=(("QQQUSDT", 1), ("SPYUSDT", 1)))
     rules = [
-        {**rule("SPCXUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "PREMARKET"},
-        {**rule("SOXSUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "EQUITY", "status": "TRADING_HALT"},
+        {**rule("QQQUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "PREMARKET"},
+        {**rule("SPYUSDT"), "contractType": "TRADIFI_PERPETUAL", "underlyingType": "EQUITY", "status": "TRADING_HALT"},
     ]
     client = Exchange(1000, 1)
     client.schedule = AsyncMock(return_value={"marketSchedules": {}})
@@ -161,10 +160,10 @@ async def test_tradfi_orders_follow_contract_status_without_an_underlying_sessio
         await execution.run_cycle(env, client, leader, await client.view(), rules)
 
     assert {r["symbol"]: (r["action"], r["status"], r["reason"]) for r in commands.recent(env)} == {
-        "SPCXUSDT": ("MARKET", "FILLED", None),
-        "SOXSUSDT": ("CHECK", "BLOCKED", "DEMO_SYMBOL_UNAVAILABLE"),
+        "QQQUSDT": ("MARKET", "FILLED", None),
+        "SPYUSDT": ("CHECK", "BLOCKED", "DEMO_SYMBOL_UNAVAILABLE"),
     }
-    assert [order["symbol"] for order in client.orders] == ["SPCXUSDT"]
+    assert [order["symbol"] for order in client.orders] == ["QQQUSDT"]
     client.schedule.assert_not_awaited()
 
 
@@ -216,7 +215,7 @@ async def test_leverage_request_uses_environment_credentials(env, host):
     client = (DemoClient(DemoConfig(env, "test"), transport) if env == "paper" else
               LiveExecutionClient(LiveConfig(env, "test"), transport))
     try:
-        for bad in (0, 11, True, 2.5):
+        for bad in (0, 21, True, 2.5):
             with pytest.raises((ValueError, DemoError)):
                 await client.set_leverage("BTCUSDT", bad)
         await client.set_leverage("BTCUSDT", 4)
@@ -304,7 +303,8 @@ async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat
     seed(db, preset)
     with db() as session:
         acct = session.get(SimulationAccount, preset)
-        acct.allocation = {**acct.allocation, "revision": acct.evaluated - 60_000}
+        acct.allocation = {**acct.allocation, "revision": acct.evaluated - 60_000,
+                           "targets": {s: {**t, "qty_revision": acct.evaluated - 60_000} for s,t in acct.allocation["targets"].items()}}
     client = Exchange(500, 5)
     await cycle("paper", client)
     await cycle("paper", client)
@@ -312,7 +312,9 @@ async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat
     assert [r["reason"] for r in commands.recent("paper")] == ["等待策略下一次决策"] * 2
     with db() as session:
         acct = session.get(SimulationAccount, preset)
-        acct.allocation = {**acct.allocation, "revision": execution.millis()}
+        now = execution.millis()
+        acct.allocation = {**acct.allocation, "revision": now,
+                           "targets": {s: {**t, "qty_revision": now} for s,t in acct.allocation["targets"].items()}}
     assert await cycle("paper", client)
     assert len(client.orders) == 1
 
@@ -396,7 +398,8 @@ async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(
     from finance_analysis.database.models.paper_trade import PaperAccountSnapshot
 
     table = PaperAccountSnapshot if env == "paper" else LiveAccountSnapshot
-    symbols = ["BADUSDT", "BTCUSDT", "ETHUSDT", "NEWUSDT", "SOLUSDT"]
+    seed(db, "fa_corr_swing_12h_1x", holdings=())
+    symbols = ["BNBUSDT", "BTCUSDT", "ETHUSDT", "QQQUSDT", "SOLUSDT"]
     exchange = Exchange(500, 4)
     exchange.leverages = {"BTCUSDT": 4}
     request = uuid4()
@@ -418,10 +421,10 @@ async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(
     with pytest.raises(ValueError, match="待核对"):
         commands.queue_leverage(env, "OUTSIDEUSDT", 2, uuid4(), 1)
     with db() as session:
-        session.delete(session.get(FuturesContract, "NEWUSDT"))
-    assert "NEWUSDT" not in leverage.snapshot(env)["strategy_symbols"]
+        session.delete(session.get(FuturesContract, "QQQUSDT"))
+    assert "QQQUSDT" not in leverage.snapshot(env)["strategy_symbols"]
     async def adjust(symbol, value):
-        if symbol == "BADUSDT":
+        if symbol == "BNBUSDT":
             raise DemoError(-2019)
         if symbol == "SOLUSDT":
             raise DemoError("NETWORK", uncertain=True)
@@ -431,12 +434,12 @@ async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(
     leader.renew.return_value = True
     for _ in range(3):
         await execution.run_cycle(env, exchange, leader, view, [rule(s) for s in symbols])
-    assert sorted(args.args[0] for args in exchange.set_leverage.await_args_list) == ["BADUSDT", "ETHUSDT", "SOLUSDT"]
+    assert sorted(args.args[0] for args in exchange.set_leverage.await_args_list) == ["BNBUSDT", "ETHUSDT", "SOLUSDT"]
     view["symbol_config"].append({"symbol": "SOLUSDT", "leverage": 4})
     await execution.run_cycle(env, exchange, leader, view, [rule(s) for s in symbols])
     latest = leverage.snapshot(env)["leverage_batch"]
     assert {row["symbol"]: row["status"] for row in latest["items"]} == {
-        "BTCUSDT": "CONFIRMED", "ETHUSDT": "CONFIRMED", "BADUSDT": "FAILED", "NEWUSDT": "BLOCKED", "SOLUSDT": "CONFIRMED",
+        "BTCUSDT": "CONFIRMED", "ETHUSDT": "CONFIRMED", "BNBUSDT": "FAILED", "QQQUSDT": "BLOCKED", "SOLUSDT": "CONFIRMED",
     }
     assert not commands.active_commands(env) and exchange.set_leverage.await_count == 3
     with db() as session:
@@ -457,7 +460,7 @@ def test_static_backtests_expose_only_code_owned_historical_fields():
         key = row["key"]
         assert row == {
             "key": key,
-            **{k: CATALOG[key][k] for k in ("name", "description", "research", "backtest")},
+            **{k: CATALOG[key][k] for k in ("name", "description", "declared_symbols", "research", "backtest")},
             "parameters": config(key),
             "metadata": strategy_metadata(key),
             "rules": strategy_rules(key),
@@ -537,3 +540,158 @@ async def test_unknown_increase_reserves_budget_until_reconciled(db):
     client.timeout = False
     assert await cycle("live", client)
     assert client.held["SOLUSDT"] == -5
+
+
+@pytest.mark.parametrize("env", ["paper", "live"])
+def test_mode_route_isolated_and_serialized_with_pending_commands(db, env):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from finance_analysis.crypto_strategy import leverage
+    from finance_analysis.database.models.live_trade import LiveAccountSnapshot
+    from finance_analysis.database.models.paper_trade import PaperAccountSnapshot
+    from finance_analysis.interfaces.api.deps import require_admin
+    from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes
+
+    seed(db, TRADFI, holdings=())
+    with db() as session:
+        for model in (LiveAccountSnapshot, PaperAccountSnapshot):
+            model.__table__.create(session.connection())
+            session.add(model(payload={"complete": True, "synced_at": utc_now().isoformat(),
+                                       "tradable_symbols": ["QQQUSDT", "BTCUSDT"]}))
+        session.add(FuturesContract(symbol="QQQUSDT", category="ETF"))
+    app = FastAPI()
+    prefix = f"/api/v1/crypto/{env}-trade"
+    app.include_router(routes(env), prefix=prefix)
+    app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=5)
+    with TestClient(app) as client:
+        assert client.get(prefix+"/execution").json()["leverage_mode"] == "fixed"
+        url = prefix+"/leverage/mode"
+        assert client.put(url, json={"leverage_mode": "dynamic"}).status_code == 422
+        payload = client.put(url, json={"leverage_mode": "flexible"}).json()
+        assert payload["leverage_mode"] == "flexible" and payload["strategy_symbols"] == ["QQQUSDT"]
+        assert payload["declared_symbols"] == list(CATALOG[TRADFI]["declared_symbols"])
+        assert leverage.snapshot("live" if env == "paper" else "paper")["leverage_mode"] == "fixed"
+        with pytest.raises(ValueError, match="灵活模式"):
+            commands.queue_leverage(env, "QQQUSDT", 4, uuid4(), 5)
+        assert client.put(url, json={"leverage_mode": "fixed"}).status_code == 200
+        row = commands.queue_leverage(env, "QQQUSDT", 4, uuid4(), 5)
+        assert client.put(url, json={"leverage_mode": "flexible"}).status_code == 409
+        commands.transition(env, row["id"], "CONFIRMED")
+        with db() as session:
+            session.add(ContractRiskState(environment=env, liquidating=True, updated_at=utc_now()))
+        assert client.put(url, json={"leverage_mode": "flexible"}).status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_flexible_order_waits_for_confirmed_account_setting(db, env):
+    stamp = seed(db, TRADFI, holdings=(("QQQUSDT", 2),))
+    with db() as session:
+        commands.control(session, env).leverage_mode = "flexible"
+        session.add(FuturesContract(symbol="QQQUSDT", category="ETF"))
+        account = session.get(SimulationAccount, TRADFI)
+        target = {"weight": ".5", "qty_revision": stamp, "price": "100", "stop_price": "99",
+                  "leverage": 19, "flexible_eligible": True}
+        account.allocation = {**account.allocation, "targets": {"QQQUSDT": target}}
+    exchange = Exchange(1000, 2)
+    exchange.leverage_brackets = AsyncMock(return_value=[{"symbol": "QQQUSDT", "brackets": [
+        {"notionalFloor": 0, "notionalCap": 2000, "initialLeverage": 20},
+        {"notionalFloor": 2000, "notionalCap": 100000, "initialLeverage": 12}]}])
+    exchange.set_leverage.side_effect = DemoError("NETWORK", uncertain=True)
+    assert await cycle(env, exchange)
+    assert commands.recent(env)[0]["status"] == "UNKNOWN"
+    assert exchange.orders == []
+    assert not await cycle(env, exchange)
+    exchange.set_leverage.assert_awaited_once_with("QQQUSDT", 12)
+    exchange.leverages["QQQUSDT"] = 12
+    assert await cycle(env, exchange)
+    assert len(exchange.orders) == 1
+    assert Decimal(exchange.orders[0]["quantity"]) * 100 <= exchange.equity * 4
+    assert {c["action"]: c["status"] for c in commands.recent(env)} == {"MARKET": "FILLED", "LEVERAGE": "CONFIRMED"}
+
+
+@pytest.mark.asyncio
+async def test_restart_rechecks_flexible_budget_before_sending_queued_leverage(db):
+    stamp = seed(db, TRADFI, holdings=())
+    with db() as session:
+        commands.control(session, "paper").leverage_mode = "flexible"
+        session.add(FuturesContract(symbol="QQQUSDT", category="ETF"))
+        account = session.get(SimulationAccount, TRADFI)
+        account.allocation = {"revision": stamp, "targets": {"QQQUSDT": {
+            "weight": ".1", "leverage": 12, "qty_revision": stamp, "price": "100", "stop_price": "99"}}}
+    model = commands.model_state("paper")
+    row = commands.queue_auto_leverage("paper", model, "QQQUSDT", 12)
+    client = Exchange(1000, 2)
+    client.leverage_brackets = AsyncMock(return_value={"symbol": "QQQUSDT", "brackets": [
+        {"notionalFloor": 0, "notionalCap": 100000, "initialLeverage": 20}]})
+    client.set_leverage.return_value = {"symbol": "QQQUSDT", "leverage": 12}
+    client.available = 10
+    assert not await cycle("paper", client)
+    client.set_leverage.assert_not_called()
+    client.available = 1000
+    assert await cycle("paper", client)
+    status = {c["id"]: c["status"] for c in commands.recent("paper")}
+    assert status[row["id"]] == "ACCEPTED" and not client.orders
+    assert not await cycle("paper", client)
+    client.leverages["QQQUSDT"] = 12
+    assert await cycle("paper", client)
+    assert len(client.orders) == 1
+    client.set_leverage.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["100", "101", "45"], ids=["at-stop", "past-stop", "wide-stop"])
+async def test_flexible_zero_ceiling_blocks_before_exchange_brackets(db, stop):
+    stamp = seed(db, TRADFI, holdings=())
+    with db() as session:
+        commands.control(session, "paper").leverage_mode = "flexible"
+        account = session.get(SimulationAccount, TRADFI)
+        account.allocation = {"revision": stamp, "targets": {"QQQUSDT": {
+            "weight": ".1", "leverage": 2, "qty_revision": stamp, "price": "100", "stop_price": stop}}}
+    client = Exchange(1000, 1)
+    client.leverage_brackets = AsyncMock()
+    assert not await cycle("paper", client)
+    assert commands.recent("paper")[0]["reason"] == "策略保护距离不支持当前杠杆"
+    client.leverage_brackets.assert_not_awaited()
+    client.set_leverage.assert_not_awaited()
+    assert client.orders == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("basis", "block"), [
+    ("100", None), ("0", "等待同步持仓开仓均价"), ("200", "策略保护距离不支持当前杠杆"),
+])
+async def test_flexible_increase_uses_active_row_for_basis_and_margin(db, monkeypatch, basis, block):
+    symbol = "QQQUSDT"
+    stamp = seed(db, TRADFI, holdings=((symbol, 1),))
+    client = Exchange(1000, 2)
+    assert await cycle("paper", client)
+    assert client.held[symbol] == 2
+    with db() as session:
+        commands.control(session, "paper").leverage_mode = "flexible"
+        account = session.get(SimulationAccount, TRADFI)
+        account.allocation = {"revision": stamp + 1, "targets": {symbol: {
+            "weight": ".2", "leverage": 2, "qty_revision": stamp + 1, "price": "100", "stop_price": "99"}}}
+
+    # Exercise the increase independently of the protective order maintenance cycle.
+    monkeypatch.setattr(execution, "maintain_stop", AsyncMock(return_value=False))
+    client.positions = AsyncMock(return_value=[
+        {"symbol": symbol, "positionAmt": "0", "positionSide": "LONG", "entryPrice": "0", "positionInitialMargin": "0"},
+        {"symbol": symbol, "positionAmt": "2", "positionSide": "BOTH", "entryPrice": basis,
+         "positionInitialMargin": "100", "markPrice": "100"},
+    ])
+    client.leverage_brackets = AsyncMock(return_value={"symbol": symbol, "brackets": [
+        {"notionalFloor": 0, "notionalCap": 100000, "initialLeverage": 20}]})
+    # Only the additional two units fit. Counting the empty row's margin would charge the existing two twice.
+    client.available = 100
+    if block:
+        assert not await cycle("paper", client)
+        assert commands.recent("paper")[0]["reason"] == block
+        client.leverage_brackets.assert_not_awaited()
+        assert len(client.orders) == 1
+    else:
+        assert await cycle("paper", client)
+        assert client.held[symbol] == 4
+        assert client.positions.await_count == 2
+    client.set_leverage.assert_not_awaited()

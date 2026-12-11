@@ -8,7 +8,7 @@ from finance_analysis.database.models import FinanceEvent, Instrument
 
 def test_migration_builds_and_reverses_only_new_earnings_tables():
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["0116_us_contract_pool"]
+    assert scripts.get_heads() == ["0117_strategy_pools_leverage"]
     migration = scripts.get_revision("0069_earnings_outlook").module
     engine = create_engine("sqlite://")
     Instrument.__table__.create(engine)

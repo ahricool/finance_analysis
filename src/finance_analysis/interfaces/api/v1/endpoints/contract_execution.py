@@ -1,9 +1,12 @@
 """Shared admin endpoints, bound to the environment by the containing router."""
 from uuid import UUID
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from finance_analysis.crypto_strategy.catalog import FLEX_GROSS_CAP
+from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale
 from finance_analysis.crypto_strategy import commands, leverage as account_leverage
 from finance_analysis.interfaces.api.deps import require_admin
 
@@ -12,6 +15,10 @@ class LeverageChange(BaseModel):
     symbol: str = Field(min_length=2, max_length=32)
     leverage: int = Field(strict=True, ge=1, le=10)
     request_id: UUID
+
+
+class LeverageModeChange(BaseModel):
+    leverage_mode: Literal["fixed", "flexible"]
 
 
 class UnifiedLeverageChange(BaseModel):
@@ -29,12 +36,24 @@ def account_settings(env):
 def routes(env):
     router = APIRouter()
 
-    @router.get("/execution")
-    def execution():
-        view = account_leverage.snapshot(env)
+    def execution_view(view):
         model = commands.model_state(env)
         return {**view, "commands": commands.recent(env),
-                "target": {k: model[k] for k in ("strategy", "revision", "targets")} if model else None}
+                "target": {**{k: model[k] for k in ("strategy", "revision", "targets")},
+                           "weight_scale": str(flexible_weight_scale(model["targets"], FLEX_GROSS_CAP[model["strategy"]])),
+                           "gross_cap": FLEX_GROSS_CAP[model["strategy"]]} if model else None}
+
+    @router.get("/execution")
+    def execution():
+        return execution_view(account_leverage.snapshot(env))
+
+    @router.put("/leverage/mode")
+    def mode(change: LeverageModeChange, user=Depends(require_admin)):
+        try:
+            view = account_leverage.set_leverage_mode(env, change.leverage_mode, user.id)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return execution_view(view)
 
     @router.post("/leverage", status_code=202)
     def leverage(change: LeverageChange, user=Depends(require_admin)):

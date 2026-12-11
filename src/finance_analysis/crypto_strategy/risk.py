@@ -84,7 +84,7 @@ def _latest_snapshot(session, env: str):
     return session.scalar(select(model).order_by(model.id.desc()).limit(1))
 
 
-def require_fresh_flat_snapshot(session, env: str, now, *, action_label: str = "开启自动交易") -> tuple[dict, Decimal]:
+def require_fresh_snapshot(session, env: str, now, *, action_label: str) -> dict:
     snapshot = _latest_snapshot(session, env)
     if not snapshot or not isinstance(snapshot.payload, dict) or not snapshot.payload.get("complete"):
         raise ValueError(f"请等待最新完整账户快照后再{action_label}")
@@ -98,21 +98,26 @@ def require_fresh_flat_snapshot(session, env: str, now, *, action_label: str = "
     age = (now - synced).total_seconds()
     if not (-CLOCK_SKEW_TOLERANCE_SECONDS <= age <= SNAPSHOT_MAX_AGE_SECONDS):
         raise ValueError(f"账户快照已过期，请等待重新核对后再{action_label}")
-    held = non_zero_positions(snapshot.payload.get("positions"))
+    return snapshot.payload
+
+
+def require_fresh_flat_snapshot(session, env: str, now, *, action_label: str = "开启自动交易") -> tuple[dict, Decimal]:
+    payload = require_fresh_snapshot(session, env, now, action_label=action_label)
+    held = non_zero_positions(payload.get("positions"))
     if held:
         syms = sorted({str(p.get("symbol", "")).strip() for p in held if p.get("symbol")})
         detail = f"（{'、'.join(syms)}）" if syms else ""
         raise ValueError(f"当前账户非空仓{detail}，请先全部平仓后再{action_label}")
-    open_orders = [r for r in (snapshot.payload.get("open_orders") or []) if isinstance(r, dict)]
-    open_algos = [r for r in (snapshot.payload.get("open_algos") or []) if isinstance(r, dict)]
+    open_orders = [r for r in (payload.get("open_orders") or []) if isinstance(r, dict)]
+    open_algos = [r for r in (payload.get("open_algos") or []) if isinstance(r, dict)]
     if open_orders or open_algos:
         syms = sorted({str(r.get("symbol", "")).strip() for r in open_orders + open_algos if r.get("symbol")})
         detail = f"（{'、'.join(syms)}）" if syms else ""
         raise ValueError(f"当前账户仍有未成交挂单或条件单{detail}，请先全部撤销后再{action_label}")
-    equity = parse_equity(snapshot.payload)
+    equity = parse_equity(payload)
     if equity is None or equity <= 0:
         raise ValueError(f"当前账户权益不可用，无法{action_label}")
-    return snapshot.payload, equity
+    return payload, equity
 
 
 def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) -> dict:

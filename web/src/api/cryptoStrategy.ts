@@ -5,11 +5,24 @@ interface Period {
   environment: Environment; start: string; end: string | null;
   start_equity: number; end_equity: number | null; profit: number | null;
 }
+interface Distribution { min: number; median: number; max: number; p10: number; p90: number }
+interface ResearchWindow {
+  trailing: { return_pct: number; max_dd_pct: number };
+  rolling: { count: number; return_pct: Distribution; max_dd_pct: Distribution };
+}
+export type LeverageMode = 'fixed' | 'flexible';
 export interface StrategyResearch {
+  fixed_1x_cagr_pct?: number; fixed_1x_max_dd_pct?: number; fixed_1x_sharpe?: number; fixed_1x_calmar?: number;
+  flexible_cagr_pct?: number; flexible_max_dd_pct?: number; flexible_avg_leverage?: number; flexible_max_leverage?: number;
+  flexible_sharpe?: number; flexible_calmar?: number; flexible_liquidations?: number;
+  historical_max_dd_pct?: Record<'fixed_1x' | 'flexible', number>;
+  windows_3_5_10d?: Record<'fixed_1x' | 'flexible', Record<number, ResearchWindow>>;
+  h2_oos_flexible_return_pct?: number; h2_oos_flexible_max_dd_pct?: number; asof_utc?: string;
   cagr_pct: number; max_dd_pct: number; sharpe: number; calmar: number;
   eval_minutes: number; scope: string;
 }
 export interface StrategyMetadata {
+  declared_symbols?: string[];
   strategy_key: string;
   name: string;
   research_id: string;
@@ -28,6 +41,7 @@ export interface StrategyRule {
   text: string;
 }
 export interface Strategy {
+  declared_symbols?: string[];
   parameters?: {
     scope_symbol?: string; stop_pct?: string; max_loss?: string;
     portfolio?: boolean; eval_minutes?: number; max_gross_weight?: number; top_k?: number;
@@ -42,7 +56,7 @@ export interface Strategy {
 export interface Catalog { items: Strategy[]; selected: Record<Environment, string | null>; interval_seconds: number }
 const path = '/api/v1/crypto/strategy';
 export async function loadCatalog(): Promise<Catalog> { return (await apiClient.get(path)).data; }
-export type HistoricalStrategy = Pick<Strategy, 'key' | 'name' | 'description' | 'research' | 'backtest' | 'parameters' | 'metadata' | 'rules'>;
+export type HistoricalStrategy = Pick<Strategy, 'key' | 'name' | 'declared_symbols' | 'description' | 'research' | 'backtest' | 'parameters' | 'metadata' | 'rules'>;
 export async function loadBacktests(signal: AbortSignal): Promise<{items: HistoricalStrategy[]}> {
   return (await apiClient.get(path + '/backtests', { signal })).data;
 }
@@ -60,6 +74,7 @@ export interface SimulationTrade {
   exit: number | null; profit: number | null; reason: string | null;
 }
 export interface SimulationAccount {
+  declared_symbols?: string[];
   description?: string;
   strategy: string; name: string; symbol: string; portfolio?: boolean;
   parameters?: Strategy['parameters'];
@@ -82,13 +97,14 @@ export interface LeverageBatch {
   items: { symbol: string; status: string; reason: string | null }[];
 }
 export interface ExecutionView {
+  leverage_mode: LeverageMode; declared_symbols: string[];
   strategy_symbols: string[];
   leverage_batch: LeverageBatch | null;
   leverages: Record<string, number | null>;
   fresh: boolean;
   commands: { id: string; action: string; symbol: string; status: string; reason?: string;
-    payload: { leverage?: number; weight?: string }; created_at: string }[];
-  target: { strategy: string; revision: number; targets: Record<string, {weight: string}> } | null;
+    payload: { leverage_mode?: LeverageMode; leverage?: number; weight?: string }; created_at: string }[];
+  target: { weight_scale?: string; gross_cap?: number; strategy: string; revision: number; targets: Record<string, {weight: string; leverage?: number; stop_price?: string; qty_revision?: number; flexible_eligible?: boolean}> } | null;
 }
 export async function loadExecution(env: Environment): Promise<ExecutionView> {
   return (await apiClient.get(`/api/v1/crypto/${env}-trade/execution`)).data;
@@ -96,4 +112,8 @@ export async function loadExecution(env: Environment): Promise<ExecutionView> {
 export async function changeLeverage(env: Environment, leverage: number, symbols: string[], requestId: string): Promise<LeverageBatch> {
   return (await apiClient.post(`/api/v1/crypto/${env}-trade/leverage/batch`,
     { symbols, leverage, request_id: requestId })).data;
+}
+
+export async function changeLeverageMode(env: Environment, leverage_mode: LeverageMode): Promise<ExecutionView> {
+  return (await apiClient.put(`/api/v1/crypto/${env}-trade/leverage/mode`, { leverage_mode })).data;
 }

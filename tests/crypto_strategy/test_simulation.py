@@ -854,10 +854,10 @@ def test_swing_keeps_low_weight_winner_and_blocks_recent_stop_across_restart():
     cfg = sim.config(sim.CORR_SWING)
     data = {s: {"entry_score": 0.6, "hold_score": 0.6, "allow_entry": True, "r_unit": r,
                 "cluster": i, "pair_group": 0, "wrapper_mult": 1.0}
-            for i, (s, r) in enumerate([("A", .012), ("B", .012), ("C", .012), ("D", .12)])}
+            for i, (s, r) in enumerate([("BTCUSDT", .012), ("SPYUSDT", .012), ("XAUUSDT", .012), ("CLUSDT", .12)])}
     # The selection is independent of the minimum size for opening new legs.
-    weights = sim.fa_core.select_portfolio(data, {"D": 1}, {**cfg, "target_port_vol": 0.02}, drawdown=.25)
-    assert 0 < weights["D"] < .02
+    weights = sim.fa_core.select_portfolio(data, {"CLUSDT": 1}, {**cfg, "target_port_vol": 0.02}, drawdown=.25)
+    assert 0 < weights["CLUSDT"] < .02
 
     engine = create_engine("sqlite://")
     _init_sim_schema(engine)
@@ -894,3 +894,42 @@ async def test_daily_cache_retries_one_failed_contract_without_losing_other_snap
     rows = await sim._daily_bars_cached(symbols, now + sim.MINUTE)
     assert rows["ETHUSDT"] == rows["BTCUSDT"]
     assert attempts.count("BTCUSDT") == 1 and attempts.count("ETHUSDT") == 2
+
+
+def test_tradfi_recovery_publishes_only_active_declared_contract_and_protects_exit():
+    import math
+    from finance_analysis.crypto_strategy.catalog import TRADFI
+    from finance_analysis.contracts.metrics import HOUR
+
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine, ("QQQUSDT", "SOXLUSDT", "SPYUSDT"))
+    end = 160 * HOUR
+    logs = [4. + .001 * i for i in range(160)]
+    logs[-5:-2] = [logs[-1] - .055] * 3
+    hourly = []
+    for i, log in enumerate(logs):
+        px = math.exp(log)
+        hourly.append(dict(timestamp=i*HOUR, open=px, high=px*1.001, low=px*.999, close=px, turnover=px, volume=1))
+    now = end + 20_000
+    current = {**hourly[-1], "timestamp": end}
+    snapshots = {
+        symbol: {"quote": {"price": str(px), "timestamp": now}, "hourly": hourly,
+                 "current_bar": {**current, "turnover": 0 if symbol == "SPYUSDT" else px}}
+        for symbol in ("QQQUSDT", "SPYUSDT", "SOXLUSDT")
+    }
+    with _prod_session_factory(engine).begin() as session:
+        sim.advance_portfolio(session, TRADFI, snapshots, now)
+        sim.publish_allocation(session, TRADFI, now)
+        account = session.get(SimulationAccount, TRADFI)
+        assert account.decision == end
+        assert set(account.allocation["targets"]) == {"QQQUSDT"}
+        target = account.allocation["targets"]["QQQUSDT"]
+        assert target["qty_revision"] == now and target["flexible_eligible"]
+        assert 1 <= target["leverage"] <= 20 and 0 < D(target["weight"]) <= D(".50")
+        snapshots["QQQUSDT"]["quote"] = {"timestamp": now + 5000, "price": str(D(target["stop_price"]) * D(".99"))}
+        sim.advance_portfolio(session, TRADFI, snapshots, now + 5000)
+        sim.publish_allocation(session, TRADFI, now + 5000)
+        assert account.allocation["targets"] == {}
+        trade = session.scalar(select(SimulationTrade))
+        assert trade.closed == now + 5000 and trade.profit < 0
+    engine.dispose()
