@@ -2,18 +2,18 @@ import math
 
 import pytest
 
-from finance_analysis.crypto_strategy.catalog import CATALOG, CORR_SWING, DUAL_ALPHA_BETA, TRADFI, TURTLE
-from finance_analysis.crypto_strategy.flexible_leverage import flexible_leverage, safety_ceiling, turtle_leverage
+from finance_analysis.crypto_strategy.catalog import CATALOG, CORR_SWING, DUAL_ALPHA_BETA, FLEX_GROSS_CAP, TRADFI, TURTLE
+from finance_analysis.crypto_strategy.flexible_leverage import drawdown_brake, flexible_leverage, safety_ceiling, turtle_leverage
 from finance_analysis.crypto_strategy.tradfi_trend_recovery import features
 from finance_analysis.contracts.metrics import HOUR
 from finance_analysis.paper_trade.strategies.fa_core_multiscale import WRAPPER_MULT
 
 
 @pytest.mark.parametrize("key,size,fixed,flex,dd", [
-    (DUAL_ALPHA_BETA, 10, 74.0084104261211, 116.93069681429647, 21.72712455804815),
-    (CORR_SWING, 15, 25.22960026597836, 30.050553174200225, 32.55576201769564),
-    (TURTLE, 5, 85.34176256813612, 73.00371868612497, 25.561410229481385),
-    (TRADFI, 10, 108.05089335782827, 438.3425120764735, 25.177654944134055),
+    (DUAL_ALPHA_BETA, 10, 74.0084104261211, 138.25350408969737, 21.921974951816193),
+    (CORR_SWING, 15, 25.22960026597836, 32.95270344176655, 32.62722897308185),
+    (TURTLE, 5, 85.34176256813612, 109.44863258731124, 28.99755202352966),
+    (TRADFI, 10, 108.05089335782827, 495.357873236547, 26.443768784610366),
 ])
 def test_v2_catalog(key, size, fixed, flex, dd):
     preset = CATALOG[key]
@@ -35,6 +35,15 @@ def test_v2_catalog(key, size, fixed, flex, dd):
                 assert rolling["min"] <= rolling["median"] <= rolling["max"]
 
 
+def test_option2_gross_caps():
+    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 2, CORR_SWING: 4, TURTLE: 2, TRADFI: 2}
+
+
+@pytest.mark.parametrize("drawdown,multiplier", [(0., 1.), (.10, 1.), (.18, .60), (.25, .25), (.40, .25)])
+def test_option2_drawdown_brake(drawdown, multiplier):
+    assert drawdown_brake(drawdown) == pytest.approx(multiplier)
+
+
 def test_frozen_leverage_factors_and_both_liquidation_guards():
     inputs = dict(score=.95, threshold=.4, correlation=1., aligned=.2, normalized_returns=[.5]*24, drawdown=0.)
     assert flexible_leverage("QQQUSDT", .01, **inputs) == 19
@@ -42,7 +51,7 @@ def test_frozen_leverage_factors_and_both_liquidation_guards():
     assert flexible_leverage("XAUUSDT", .01, strength=3., **inputs) == 20
     assert flexible_leverage("MUUSDT", .01, strength=3., **inputs) == 10
     assert flexible_leverage("QQQUSDT", .01, **{**inputs, "correlation": 2}) == 10
-    assert flexible_leverage("QQQUSDT", .01, **{**inputs, "drawdown": .18}) == 3
+    assert flexible_leverage("QQQUSDT", .01, **{**inputs, "drawdown": .18}) == 12
     assert flexible_leverage("QQQUSDT", .01, exchange_max_leverage=4, **inputs) == 4
     for d in (.023, .11, .48, 1.):
         level = flexible_leverage("QQQUSDT", d, strength=10., **inputs)

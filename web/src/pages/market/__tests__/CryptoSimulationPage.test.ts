@@ -37,7 +37,7 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
       { key: 'stop_loss', label: '止损条件', text: '初始硬止损 3.20R。' },
     ],
     declared_symbols: ['BTCUSDT', 'SPYUSDT'],
-      research: { fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 30.05, max_dd_pct: 32.56, sharpe: 3.16, calmar: 11.69, eval_minutes: 720, scope: '全池' },
+      research: { fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 32.95, max_dd_pct: 32.63, sharpe: 0.90, calmar: 1.01, eval_minutes: 720, scope: '全池' },
     status: 'RUNNING',
     started: 1000,
     evaluated: 2000,
@@ -92,7 +92,7 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     await tab('提醒设置');
     expect(wrapper.text()).toContain('消息通知');
     await tab('历史回测');
-    expect(wrapper.text()).toContain('+30.05%');
+    expect(wrapper.text()).toContain('+32.95%');
     await tab('当前持仓');
     expect(wrapper.text()).toContain('BTCUSDT');
     expect(wrapper.text()).toContain('1档锁盈');

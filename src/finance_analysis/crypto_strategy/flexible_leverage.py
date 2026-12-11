@@ -24,7 +24,7 @@ def safety_ceiling(distance):
 
 
 def drawdown_brake(drawdown):
-    return 1 - .82 * min(1., max(0., (drawdown - .035) / .145))
+    return 1 - .75 * min(1., max(0., (drawdown - .10) / .15))
 
 
 def flexible_leverage(symbol, distance, *, score, threshold, aligned, correlation, normalized_returns,

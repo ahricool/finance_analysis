@@ -14,7 +14,7 @@ it.each(['paper', 'live'] as const)('confirms mode changes and displays both lev
   const view: ExecutionView = {
     leverage_mode: 'fixed', strategy_symbols: ['QQQUSDT'], declared_symbols: ['QQQUSDT'],
     leverages: { QQQUSDT: 2 }, fresh: true, leverage_batch: null, commands: [],
-    target: { strategy: 'soxl_us_open_micro_flag_1x', revision: 1, gross_cap: 4,
+    target: { strategy: 'soxl_us_open_micro_flag_1x', revision: 1, gross_cap: 2,
       targets: { QQQUSDT: { weight: '.10', leverage: 12 } } },
   };
   const next: ExecutionView = { ...view, leverage_mode: 'flexible' };

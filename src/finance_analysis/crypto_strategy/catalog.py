@@ -108,7 +108,7 @@ _IDENTITY = {
     TURTLE: ("B2_Channel_Pyramid", "通道突破"),
     TRADFI: ("TradFi_EMA72_Recovery_4h", "跨周期趋势恢复"),
 }
-FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 2, CORR_SWING: 4, TURTLE: 2, TRADFI: 4}
+FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 2, CORR_SWING: 4, TURTLE: 2, TRADFI: 2}
 
 
 def strategy_metadata(key):
@@ -164,7 +164,7 @@ def strategy_rules(key):
         ("entry", "进场条件", entry), ("exit", "退出条件", exit_rule),
         ("stop_loss", "止损条件", stop), ("take_profit", "止盈条件", profit),
         ("sizing", "仓位与风险控制", sizing + meta["exposure"]
-         + " 回撤从 3.5% 至 18% 时，倍数乘数线性降至 0.18。双倍止损距离和维持保证金共同限制倍数，个股最高 10×。"),
+         + " 回撤从 10% 至 25% 时，倍数乘数线性降至 0.25。双倍止损距离和维持保证金共同限制倍数，个股最高 10×。"),
         ("execution", "执行口径", "模拟按基础保证金权重建仓。Demo / Live 新增风险前核对交易所杠杆档位与确认倍数，保证金最多占权益 100%。"),
         ("research", "研究来源", f"{RESEARCH_ROUND} · {_IDENTITY[key][0]}。15 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
          "8 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。"),

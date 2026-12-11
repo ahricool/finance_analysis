@@ -596,8 +596,8 @@ async def test_flexible_order_waits_for_confirmed_account_setting(db, env):
         account.allocation = {**account.allocation, "targets": {"QQQUSDT": target}}
     exchange = Exchange(1000, 2)
     exchange.leverage_brackets = AsyncMock(return_value=[{"symbol": "QQQUSDT", "brackets": [
-        {"notionalFloor": 0, "notionalCap": 2000, "initialLeverage": 20},
-        {"notionalFloor": 2000, "notionalCap": 100000, "initialLeverage": 12}]}])
+        {"notionalFloor": 0, "notionalCap": 1000, "initialLeverage": 20},
+        {"notionalFloor": 1000, "notionalCap": 100000, "initialLeverage": 12}]}])
     exchange.set_leverage.side_effect = DemoError("NETWORK", uncertain=True)
     assert await cycle(env, exchange)
     assert commands.recent(env)[0]["status"] == "UNKNOWN"
@@ -607,7 +607,7 @@ async def test_flexible_order_waits_for_confirmed_account_setting(db, env):
     exchange.leverages["QQQUSDT"] = 12
     assert await cycle(env, exchange)
     assert len(exchange.orders) == 1
-    assert Decimal(exchange.orders[0]["quantity"]) * 100 <= exchange.equity * 4
+    assert Decimal(exchange.orders[0]["quantity"]) * 100 <= exchange.equity * 2
     assert {c["action"]: c["status"] for c in commands.recent(env)} == {"MARKET": "FILLED", "LEVERAGE": "CONFIRMED"}
 
 

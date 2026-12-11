@@ -20,7 +20,7 @@ it('renders code-owned historical results, detail metadata, and structured rules
       description: '每 12 小时按相关性和风险预算选择最多四个合约',
       backtest: null,
       declared_symbols: ['BTCUSDT', 'SPYUSDT'],
-      research: { windows_3_5_10d: { flexible: windows, fixed_1x: windows }, flexible_avg_leverage: 1.26, flexible_max_leverage: 7, fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 30.05, max_dd_pct: 32.56, sharpe: 3.16, calmar: 11.69, eval_minutes: 720, scope: '相关性波段 12h M02 · 15 个合约' },
+      research: { windows_3_5_10d: { flexible: windows, fixed_1x: windows }, flexible_avg_leverage: 1.47, flexible_max_leverage: 8, fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 32.95, max_dd_pct: 32.63, sharpe: 0.90, calmar: 1.01, eval_minutes: 720, scope: '相关性波段 12h M02 · 15 个合约' },
       metadata: {
         strategy_key: 'fa_corr_swing_12h_1x',
         name: 'FA 相关性波段 12h',
@@ -48,14 +48,14 @@ it('renders code-owned historical results, detail metadata, and structured rules
   const rows = wrapper.findAll('article');
   expect(rows).toHaveLength(2);
   expect(rows[0].text()).toContain('fa_corr_swing_12h_1x');
-  expect(rows[0].text()).toContain('+30.05%');
+  expect(rows[0].text()).toContain('+32.95%');
   expect(rows[0].text()).toContain('固定 1× 年化');
-  expect(rows[0].findAll('dd.text-market-up').map(cell => cell.text())).toEqual(['+30.05%', '+25.23%']);
-  expect(rows[0].findAll('dd.text-amber-700').map(cell => cell.text())).toContain('32.56%');
-  expect(rows[0].text()).toContain('1.26× / 7×');
+  expect(rows[0].findAll('dd.text-market-up').map(cell => cell.text())).toEqual(['+32.95%', '+25.23%']);
+  expect(rows[0].findAll('dd.text-amber-700').map(cell => cell.text())).toContain('32.63%');
+  expect(rows[0].text()).toContain('1.47× / 8×');
   expect(rows[0].text()).toContain('声明标的池 · 2');
   expect(rows[0].text()).toContain('SPYUSDT');
-  expect(rows[0].text()).toContain('3.16');
+  expect(rows[0].text()).toContain('0.90');
   for (const day of [3, 5, 10]) expect(rows[0].text()).toContain(day + '日收益 / 最大回撤');
   expect(rows[0].text()).toContain('2.75% / 1.25%');
   expect(rows[0].text()).toContain('滚动中位 · 20 窗');
