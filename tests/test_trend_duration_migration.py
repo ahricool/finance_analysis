@@ -18,7 +18,7 @@ def test_trend_duration_is_current_head_and_nullable_on_orm() -> None:
     config = Config(str(PROJECT_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
     script = ScriptDirectory.from_config(config)
-    assert script.get_current_head() == "0115_retire_fa_presets"
+    assert script.get_current_head() == "0116_us_contract_pool"
     assert ETFMomentumSnapshot.__table__.c.trend_duration_days.nullable is True
     assert TrendFollowingSnapshot.__table__.c.trend_duration_days.nullable is True
 

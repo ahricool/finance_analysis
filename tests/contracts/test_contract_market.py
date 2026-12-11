@@ -126,21 +126,46 @@ def test_old_tables_removed_and_default_seed_runs_once_on_fresh_and_existing_db(
             )
             assert "futures_metric_sample" in inspect(connection).get_table_names()
             symbols = set(connection.execute(text("SELECT symbol FROM futures_contract")).scalars())
-            assert len(symbols) == 19 and "BTCUSDT" in symbols and "BTCUSD_PERP" not in symbols
+            assert len(symbols) == 220 and "BTCUSDT" in symbols and "BTCUSD_PERP" not in symbols
             targets = dict(connection.execute(text("SELECT symbol, underlying_symbol FROM futures_contract")).all())
             assert targets["BTCUSDT"] == "BTC.CRYPTO"
             assert targets["NVDAUSDT"] == "NVDA.US"
             assert targets["SOXLUSDT"] == "SOXL.US"
             assert targets["XAUUSDT"] == "XAU.OTHER"
             assert targets["SKHYUSDT"] == "SKHY.OTHER"
+            assert targets["BRKBUSDT"] == "BRK.B.US"
+            assert targets["STXXUSDT"] == "STX.US"
+            assert connection.scalar(text("SELECT category FROM futures_contract WHERE symbol = 'SPYUSDT'")) == "ETF"
             assert all(targets.values())
             if existing:
                 assert connection.execute(text("SELECT task_type FROM task")).scalars().all() == ["other"]
-            connection.execute(text("DELETE FROM futures_contract WHERE symbol = 'BTCUSDT'"))
+            connection.execute(text("DELETE FROM futures_contract WHERE symbol IN ('BTCUSDT', 'SPYUSDT')"))
             connection.commit()
             command.upgrade(config, "head")
-            assert connection.execute(text("SELECT COUNT(*) FROM futures_contract")).scalar() == 18
+            assert connection.execute(text("SELECT COUNT(*) FROM futures_contract")).scalar() == 218
         engine.dispose()
+
+
+def test_us_pool_upgrade_preserves_existing_contract_and_respects_removed_legacy_defaults():
+    from finance_analysis.database.models.contracts import FuturesContract
+
+    engine = create_engine("sqlite://")
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
+    config.attributes["connection"] = engine
+    with engine.begin() as connection:
+        FuturesContract.__table__.create(connection)
+        connection.execute(text("INSERT INTO futures_contract (symbol, category, underlying_symbol, created_at) "
+                                "VALUES ('SPYUSDT', 'custom', 'CUSTOM.US', '2026-01-01')"))
+    command.stamp(config, "0115_retire_fa_presets")
+    command.upgrade(config, "head")
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT category, underlying_symbol, created_at FROM futures_contract "
+                                       "WHERE symbol = 'SPYUSDT'")).one() == ("custom", "CUSTOM.US", "2026-01-01")
+        counts = connection.execute(text("SELECT category, count(*) FROM futures_contract GROUP BY category"))
+        assert dict(counts.all()) == {"美股": 158, "ETF": 42, "custom": 1}
+        assert connection.scalar(text("SELECT count(*) FROM futures_contract WHERE symbol = 'QQQUSDT'")) == 0
+    engine.dispose()
 
 
 def test_session_auth_and_admin_mutation_boundary():
@@ -264,6 +289,11 @@ def test_underlying_migration_preserves_custom_universe_and_daily_history():
 
 @pytest.mark.parametrize("symbol,category,base,expected", [
     ("NVDAUSDT", "EQUITY", "NVDA", "NVDA.US"),
+    ("BBXUSDT", "EQUITY", "BBX", "BB.US"),
+    ("BRKBUSDT", "EQUITY", "BRKB", "BRK.B.US"),
+    ("QNTXUSDT", "EQUITY", "QNTX", "QNT.US"),
+    ("STXXUSDT", "EQUITY", "STXX", "STX.US"),
+    ("USDEXUSDT", "EQUITY", "USDEX", "USDE.US"),
     ("BTCUSDT", "COIN", "BTC", "BTC.CRYPTO"),
     ("ALIASUSDT", "COIN", "ETH", "ETH.CRYPTO"),
     ("SKHYNIXUSDT", "KR_EQUITY", "SKHYNIX", "SKHYNIX.OTHER"),

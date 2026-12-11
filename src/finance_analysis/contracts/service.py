@@ -1,6 +1,7 @@
 """Single elected streamer publishes real-time USD-M contract data to Redis."""
 import asyncio
 from datetime import UTC, datetime
+from itertools import batched
 import json
 import logging
 import time
@@ -92,6 +93,8 @@ async def read_strategy_minutes(redis, symbol, now=None):
 
 
 WS_MARKET = "wss://fstream.binance.com/market/stream"
+# Four streams per symbol. Bound both the subscription count and the handshake URL length.
+WS_SYMBOLS_PER_CONNECTION = 32
 QUOTE_TTL = 60
 MINUTE_TTL = WINDOW // 1000
 
@@ -362,7 +365,7 @@ class ContractCollector:
 
     async def maintain(self, symbols, warmup=None):
         if warmup is not None:
-            await warmup
+            await asyncio.shield(warmup)
         last_repair = -60.0
         while True:
             if await self.symbols() != symbols:
@@ -377,29 +380,34 @@ class ContractCollector:
             await asyncio.sleep(1)
             await self.flush()
 
+    async def receive_group(self, group, connected):
+        async with self.connect(stream_url(group), open_timeout=15, ping_interval=30, ping_timeout=20) as socket:
+            connected.set()
+            await self.receive(socket, group)
+
     async def run_session(self, symbols):
         await self.load(symbols)
         # Start history and the live subscription independently: REST failure
         # must not prevent quotes or live candles from arriving over WS.
         warmup = asyncio.create_task(self.repair_all(symbols))
-        tasks = []
+        connected = asyncio.Event()
+        tasks = [
+            asyncio.create_task(self.receive_group(frozenset(group), connected))
+            for group in batched(sorted(symbols), WS_SYMBOLS_PER_CONNECTION)
+        ]
+        tasks.append(asyncio.create_task(self.maintain(symbols, warmup)))
+        tasks.append(asyncio.create_task(self.flush_loop()))
         try:
-            async with self.connect(stream_url(symbols), open_timeout=15, ping_interval=30, ping_timeout=20) as socket:
-                tasks = [
-                    asyncio.create_task(self.receive(socket, symbols)),
-                    asyncio.create_task(self.maintain(symbols, warmup)),
-                    asyncio.create_task(self.flush_loop()),
-                ]
-                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    task.result()
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
         except asyncio.CancelledError:
             warmup.cancel()
             raise
         finally:
             for task in tasks:
                 task.cancel()
-            if tasks:
+            if connected.is_set():
                 warmup.cancel()
             # If the handshake failed, allow initial REST warmup to finish.
             # Otherwise stop the old session before another can write.
