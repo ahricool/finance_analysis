@@ -44,6 +44,13 @@ function openConfirmation() {
   }
   confirming.value = true;
 }
+const targetRows = computed(() => Object.entries(data.value?.target?.targets ?? {}).map(([symbol, target]) => {
+  const weight = Number(target.weight) * 100;
+  const multiple = data.value?.fresh ? data.value.leverages[symbol] : null;
+  const exposure = multiple != null && Number.isInteger(multiple) && multiple >= 1 && multiple <= 10
+    ? (weight * multiple).toFixed(2) : null;
+  return { symbol, weight: weight.toFixed(2), exposure };
+}));
 const rows = computed(() => data.value?.commands.map(row => ({
   ...row, value: row.action === 'LEVERAGE' ? row.payload.leverage + '×' :
     (Number(row.payload.weight) * 100).toFixed(2) + '%',
@@ -97,7 +104,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
       class="text-sm text-muted-foreground"
       role="status"
     >
-      策略池 {{ symbols.length }} 个合约 · 当前{{ currentLabel }}
+      策略池 {{ symbols.length }} 个合约 · 当前{{ currentLabel }}。目标名义仓位 = 账户权益 × 策略权重 × 合约杠杆。
     </p>
     <div class="flex flex-wrap items-end gap-x-6 gap-y-4">
       <div class="w-full space-y-2 sm:max-w-sm">
@@ -145,7 +152,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
     <AppConfirmDialog
       v-model:open="confirming"
       :title="'统一调整' + account + '杠杆'"
-      :description="`将 ${attempt?.symbols.length} 个策略合约设为 ${attempt?.value}×。合约包括 ${attempt?.symbols.join('、')}。`"
+      :description="`将 ${attempt?.symbols.length} 个策略合约设为 ${attempt?.value}×。下次策略调仓将按确认的倍数计算目标名义仓位。合约包括 ${attempt?.symbols.join('、')}。`"
       confirm-text="确认调整"
       @confirm="submit"
     />
@@ -173,8 +180,9 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
         策略目标仓位
       </h3>
       <PaperTable
-        :rows="Object.entries(data.target.targets).map(([s, t]) => ({ symbol: s, weight: (Number(t.weight) * 100).toFixed(2) }))"
-        :columns="[{ key: 'symbol', label: '合约' }, { key: 'weight', label: '占账户权益 (%)', numeric: true }]"
+        :rows="targetRows"
+        :columns="[{ key: 'symbol', label: '合约' }, { key: 'weight', label: '策略权重 (%)', numeric: true },
+                   { key: 'exposure', label: '目标名义仓位 / 权益 (%)', numeric: true }]"
       />
     </template>
     <template v-if="rows.length">

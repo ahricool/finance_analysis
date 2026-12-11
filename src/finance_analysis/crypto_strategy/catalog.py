@@ -214,7 +214,7 @@ def strategy_metadata(key: str) -> dict:
         "direction": "多空双向（双袖套净额单向执行）" if key == DUAL_ALPHA_BETA else "多空双向（单向净仓）",
         "cadence": cadence,
         "universe": _universe_label(key, cfg),
-        "exposure": exposure,
+        "exposure": f"模拟基准：{exposure}。Demo / Live 按各合约杠杆放大目标名义仓位。",
         "summary": lineage["summary"],
     }
 
@@ -229,7 +229,7 @@ def strategy_rules(key: str) -> list[dict]:
             {"key": "exit", "label": "退出条件", "text": "纽约正盘收市前 10 分钟清仓（通常 15:50，半日市 12:50）。"},
             {"key": "stop_loss", "label": "止损条件", "text": "入场止损距取 1.2 倍前 14 个正盘交易日 ATR 占昨收比例，最高 4%。"},
             {"key": "take_profit", "label": "锁盈条件", "text": "有利波幅达到 0.5 / 1.2 倍 ATR 时分别锁定 0.08 / 0.60 倍 ATR；同一分钟先检查原止损。"},
-            {"key": "sizing", "label": "仓位", "text": "仅 SOXLUSDT，多空双向，按权益 1× 开仓，每个纽约交易日最多一笔。"},
+            {"key": "sizing", "label": "仓位", "text": "仅 SOXLUSDT，多空双向，模拟按权益 1× 开仓，Demo / Live 按合约杠杆计算名义仓位，每个纽约交易日最多一笔。"},
             {"key": "execution", "label": "执行口径", "text": "闭合分钟确认信号，下一分钟首个有效报价成交。模拟目标仓位和保护价同步至 Paper 与 Live。"},
             {"key": "research", "label": "研究来源", "text": "源自 P11 美股微旗形研究，SOXLUSDT 单合约采用双档 ATR 锁盈。"},
         ]
@@ -293,7 +293,7 @@ def strategy_rules(key: str) -> list[dict]:
                 "text": (
                     "后台异步任务独立维护 1,000 根 1h K 线（含 Taker 主动买量，核验最新闭合小时 bar 真实返回，不接受空/陈旧 HTTP 200）与分页 14 日历史资金费（含标记价与延迟补取），不阻塞 5 秒主循环。"
                     "严格按因果顺序执行：边界前分钟与应付资金费（按分钟向下取整，先于同分钟开仓）→ 00/08/16 UTC（Alpha）与 00/12 UTC（Beta）边界成交开盘价换仓（当前分钟 forming 已有成交可即时执行，否则待首分钟闭合确认；按研究等比门槛与原研究标的顺序开仓）→ 开仓当分钟及后续分钟/活跃 5 秒实时监控；等待新信号时照常正向保护已持仓（若边界后已触发保护平仓则跳过本轮调仓，绝不冻结风控或倒流重入）。"
-                    "Paper/Live 遵循统一单向净仓、逐标的 qty_revision 防漂移（仅完全成交推进版本，未成交保留有效期内重试）、2% 报价偏离保护、100% 保证金上限与 reduce-only 保护单同步。"
+                    "Paper/Live 遵循统一单向净仓、逐标的 qty_revision 防漂移（仅完全成交推进版本，未成交保留有效期内重试）、2% 报价偏离保护、按合约杠杆换算名义仓位、100% 保证金上限与 reduce-only 保护单同步。"
                 ),
             },
             {
@@ -349,7 +349,7 @@ def strategy_rules(key: str) -> list[dict]:
                 "text": (
                     "每单元目标名义 = min(账户权益 × 0.75% × 现价 / (2N), 账户权益 × 35% − 当前已持有名义, 账户权益 − 组合总名义)；"
                     "单笔名义低于 15 USDT 不开仓。总名义敞口上限 1.00×（无杠杆），单合约累计名义上限 35%。"
-                    "交易所杠杆滑块（1–10×）仅影响保证金占用，不放大策略目标仓位比例。"
+                    "Demo / Live 将模型权重作为保证金占权益比例，按合约已确认的杠杆（1–10×）计算名义仓位。"
                 ),
             },
             {
@@ -456,7 +456,7 @@ def strategy_rules(key: str) -> list[dict]:
                 f"最多同时持有 Top-{top_k} 合约，同一相关性资产簇最多 {cluster_cap} 席，关联配对标的互斥；"
                 f"总名义敞口上限 {max_gross:.2f}×（无杠杆）、单槽上限 {max_slot:.0f}%、目标年化波动 {target_vol:.0f}%。"
                 f"{corr_sizing_desc}"
-                "交易所杠杆滑块（1–10×）仅控制保证金占用，不改变策略目标仓位占比；Paper/Live 开启自动交易强制要求空仓且无未成交挂单。"
+                "Demo / Live 按模型权重分配保证金，再乘以各合约已确认的杠杆（1–10×）得到目标名义仓位。Paper/Live 开启自动交易强制要求空仓且无未成交挂单。"
             ),
         },
         {

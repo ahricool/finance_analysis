@@ -52,7 +52,8 @@ def rule(symbol):
 class Exchange:
     def __init__(self, equity, leverage):
         self.equity = equity
-        self.leverage = leverage
+        self.leverages = dict.fromkeys(("BTCUSDT", "SOLUSDT", "SPCXUSDT", "SOXLUSDT"), leverage)
+        self.available = equity
         self.held = {}
         self.orders = []
         self.by_id = {}
@@ -61,12 +62,14 @@ class Exchange:
         self.open_orders = AsyncMock(return_value=[])
 
     async def positions(self):
-        return [{"symbol": k, "positionAmt": str(v), "positionSide": "BOTH"} for k, v in self.held.items() if v]
+        return [{"symbol": k, "positionAmt": str(v), "positionSide": "BOTH",
+                 "positionInitialMargin": str(abs(v) * 100 / self.leverages[k])}
+                for k, v in self.held.items() if v]
 
     async def view(self):
-        return {"configuration": {"dualSidePosition": False, "canTrade": True}, "account": {"totalMarginBalance": self.equity},
+        return {"configuration": {"dualSidePosition": False, "canTrade": True}, "account": {"totalMarginBalance": self.equity, "availableBalance": self.available},
                 "positions": await self.positions(), "open_orders": [], "open_algos": [],
-                "symbol_config": [{"symbol": "BTCUSDT", "leverage": self.leverage}]}
+                "symbol_config": [{"symbol": k, "leverage": v} for k, v in self.leverages.items()]}
 
     async def quote(self, symbol):
         return {"price": "100", "time": execution.millis()}
@@ -118,14 +121,14 @@ async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_ea
     holdings = (("SOXLUSDT", 10),) if single else (("BTCUSDT", 2), ("SOLUSDT", -1))
     stamp = seed(db, preset, holdings)
     exit_symbol = holdings[-1][0]
-    venues = {"paper": Exchange(500, 20), "live": Exchange(2500, 7)}
+    venues = {"paper": Exchange(500, 5), "live": Exchange(2500, 7)}
     for env, client in venues.items():
         await cycle(env, client)
         await cycle(env, client)
         await cycle(env, client)
         assert len(client.orders) == len(holdings)
         assert {s: q * 100 / client.equity for s, q in client.held.items()} == {
-            symbol: Decimal(quantity) / 10 for symbol, quantity in holdings
+            symbol: Decimal(quantity) / 10 * client.leverages[symbol] for symbol, quantity in holdings
         }
         client.set_leverage.assert_not_awaited()
     with db() as session:
@@ -252,7 +255,7 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
         plan = dict(acct.allocation)
         plan["targets"] = {"BTCUSDT": {**plan["targets"]["BTCUSDT"], "stop_price": "95"}}
         acct.allocation = plan
-    client = Exchange(500, 20)
+    client = Exchange(500, 5)
     client.protect = AsyncMock(side_effect=lambda order: {**order, "algoId": "123", "algoStatus": "NEW"})
     leader = AsyncMock()
     leader.renew.return_value = True
@@ -265,13 +268,13 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
     await process()
     await process()
     stop = client.protect.await_args.args[0]
-    assert stop["reduceOnly"] == "true" and stop["side"] == "SELL" and Decimal(stop["quantity"]) == 1
+    assert stop["reduceOnly"] == "true" and stop["side"] == "SELL" and Decimal(stop["quantity"]) == 5
     opened = {**stop, "algoId": "123", "algoStatus": "NEW"}
     await process(opened)
     assert commands.recent("live")[0]["status"] == "WORKING"
     client.query = AsyncMock(return_value={**opened, "algoStatus": "FINISHED", "actualOrderId": "345"})
     client.order_by_id = AsyncMock(return_value={"orderId": "345", "symbol": "BTCUSDT",
-                                                 "executedQty": "1", "status": "FILLED"})
+                                                 "executedQty": "5", "status": "FILLED"})
     client.held.clear()
     await process()
     await process()
@@ -284,7 +287,7 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
 @pytest.mark.asyncio
 async def test_switch_and_model_revision_rechecked_at_durable_claim(db):
     seed(db, "fa_corr_swing_12h_1x")
-    client = Exchange(500, 20)
+    client = Exchange(500, 5)
     async def pause():
         with db() as session:
             session.get(LiveTradeControl, 1).enabled = False
@@ -302,7 +305,7 @@ async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat
     with db() as session:
         acct = session.get(SimulationAccount, preset)
         acct.allocation = {**acct.allocation, "revision": acct.evaluated - 60_000}
-    client = Exchange(500, 20)
+    client = Exchange(500, 5)
     await cycle("paper", client)
     await cycle("paper", client)
     assert not client.orders
@@ -318,7 +321,7 @@ async def test_pre_activation_target_waits_for_next_decision_and_does_not_repeat
 async def test_blocked_reduction_cannot_finance_opening_with_exchange_leverage(db):
     preset = "fa_corr_swing_12h_1x"
     seed(db, preset)
-    client = Exchange(500, 20)
+    client = Exchange(500, 5)
     await cycle("paper", client)
     with db() as session:
         acct = session.get(SimulationAccount, preset)
@@ -395,6 +398,7 @@ async def test_unified_leverage_freezes_scope_and_reconciles_legs_independently(
     table = PaperAccountSnapshot if env == "paper" else LiveAccountSnapshot
     symbols = ["BADUSDT", "BTCUSDT", "ETHUSDT", "NEWUSDT", "SOLUSDT"]
     exchange = Exchange(500, 4)
+    exchange.leverages = {"BTCUSDT": 4}
     request = uuid4()
     view = {**await exchange.view(), "synced_at": utc_now().isoformat(), "complete": True,
             "strategy_symbols": symbols, "tradable_symbols": [*symbols, "OUTSIDEUSDT"]}
@@ -458,3 +462,78 @@ def test_static_backtests_expose_only_code_owned_historical_fields():
             "metadata": strategy_metadata(key),
             "rules": strategy_rules(key),
         }
+
+
+@pytest.mark.asyncio
+async def test_leverage_change_resizes_on_next_decision_and_uses_delta(db):
+    preset = "fa_corr_swing_12h_1x"
+    stamp = seed(db, preset, holdings=(("BTCUSDT", 2),))
+    client = Exchange(1000, 5)
+    assert await cycle("live", client)
+    assert client.held["BTCUSDT"] == 10
+    client.leverages["BTCUSDT"] = 2
+    assert not await cycle("live", client)
+    with db() as session:
+        acct = session.get(SimulationAccount, preset)
+        acct.allocation = {"revision": stamp + 1, "targets": {"BTCUSDT": {"weight": ".2", "price": "100"}}}
+    client.available = 0
+    assert await cycle("live", client)
+    assert client.held["BTCUSDT"] == 4
+    assert Decimal(client.orders[-1]["quantity"]) == 6 and client.orders[-1]["reduceOnly"] == "true"
+    assert commands.recent("live")[0]["payload"]["leverage"] == 2
+    assert not await cycle("live", client)
+
+
+@pytest.mark.asyncio
+async def test_mixed_contract_leverages_use_separate_margin_budgets(db):
+    seed(db, "fa_corr_swing_12h_1x", holdings=(("BTCUSDT", 6), ("SOLUSDT", -4)))
+    client = Exchange(1000, 5)
+    client.leverages["SOLUSDT"] = 2
+    assert await cycle("paper", client)
+    client.available = 399
+    assert not await cycle("paper", client)
+    assert commands.recent("paper")[0]["reason"] == "账户可用保证金不足"
+    client.available = 400
+    assert await cycle("paper", client)
+    assert client.held == {"BTCUSDT": 30, "SOLUSDT": -8}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unknown", [None, 0, 11, "1.5"])
+async def test_unusable_leverage_allows_reversal_exit_but_blocks_entry(db, unknown):
+    preset = "fa_corr_swing_12h_1x"
+    stamp = seed(db, preset, holdings=(("BTCUSDT", 2),))
+    client = Exchange(1000, 2)
+    assert await cycle("paper", client)
+    with db() as session:
+        acct = session.get(SimulationAccount, preset)
+        acct.allocation = {"revision": stamp + 1, "targets": {"BTCUSDT": {"weight": "-.2", "price": "100"}}}
+    view = await client.view()
+    view["symbol_config"] = [] if unknown is None else [{"symbol": "BTCUSDT", "leverage": unknown}]
+    leader = AsyncMock()
+    assert await execution.run_cycle("paper", client, leader, view, [rule("BTCUSDT")])
+    assert client.held["BTCUSDT"] == 0 and client.orders[-1]["reduceOnly"] == "true"
+    view["positions"] = []
+    assert not await execution.run_cycle("paper", client, leader, view, [rule("BTCUSDT")])
+    assert "杠杆" in commands.recent("paper")[0]["reason"]
+    assert len(client.orders) == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_increase_reserves_budget_until_reconciled(db):
+    seed(db, "fa_corr_swing_12h_1x")
+    client = Exchange(1000, 5)
+    client.timeout = True
+    assert await cycle("live", client)
+    first = client.orders[0]["newClientOrderId"]
+    # No receipt yet and position risk hasn't reflected the order either.
+    client.held.clear()
+    receipt = client.by_id[first]
+    client.by_id[first] = {**receipt, "status": "NEW", "executedQty": "0"}
+    assert not await cycle("live", client)
+    assert len(client.orders) == 1
+    client.by_id[first] = receipt
+    client.held["BTCUSDT"] = Decimal(receipt["executedQty"])
+    client.timeout = False
+    assert await cycle("live", client)
+    assert client.held["SOLUSDT"] == -5

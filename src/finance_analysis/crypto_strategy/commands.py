@@ -243,6 +243,12 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
                 return None
             if (now.timestamp() * 1000 - effective_rev) > 180_000:
                 return None
+            # A pending market increase may still fill after the latest margin snapshot.
+            if session.scalar(select(Command.id).where(
+                Command.environment == env, Command.action == "MARKET", Command.status.in_(PENDING),
+                Command.payload["reduce_only"].as_boolean().is_not(True),
+            ).limit(1)):
+                return None
         if env == "live" and not switch.enabled:
             return None
         blocking = TRACKED if protection else PENDING

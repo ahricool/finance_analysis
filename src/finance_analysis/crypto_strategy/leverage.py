@@ -12,13 +12,22 @@ from finance_analysis.database.models.live_trade import LiveAccountSnapshot
 from finance_analysis.database.models.paper_trade import PaperAccountSnapshot
 
 
+def exchange_leverages(view):
+    """Confirmed per-contract multiples, including exchange settings outside the FA slider range."""
+    values = {}
+    for row in view.get("symbol_config") or []:
+        raw = str(row.get("leverage", ""))
+        if raw.isascii() and raw.isdecimal() and int(raw) > 0:
+            values[row["symbol"]] = int(raw)
+    return values
+
+
 def account_settings(session, env):
     model = LiveAccountSnapshot if env == "live" else PaperAccountSnapshot
     view = session.scalar(select(model.payload).order_by(model.id.desc()).limit(1)) or {}
     symbols = set(view.get("tradable_symbols", view.get("demo_symbols", [])))
-    settings = dict.fromkeys(symbols)
-    settings.update({r["symbol"]: int(r["leverage"]) for r in view.get("symbol_config", [])
-                     if r["symbol"] in symbols and r.get("leverage")})
+    confirmed = exchange_leverages(view)
+    settings = {symbol: confirmed.get(symbol) for symbol in symbols}
     eligible = symbols.intersection(view.get("strategy_symbols", []))
     strategy_symbols = sorted(session.scalars(select(FuturesContract.symbol).where(
         FuturesContract.symbol.in_(eligible)))) if eligible else []

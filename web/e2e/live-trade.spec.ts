@@ -120,7 +120,8 @@ for (const env of ['paper', 'live'] as const) {
       } });
       if (url.pathname === endpoint + '/execution') return route.fulfill({ json: {
         fresh: true, leverages: { ETHUSDT: batch ? 2 : 20, BTCUSDT: 5, OUTSIDEUSDT: 8 },
-        strategy_symbols: ['BTCUSDT', 'ETHUSDT'], leverage_batch: batch, commands: [], target: null,
+        strategy_symbols: ['BTCUSDT', 'ETHUSDT'], leverage_batch: batch, commands: [],
+        target: { targets: { BTCUSDT: { weight: '0.2' }, ETHUSDT: { weight: '-0.2' } } },
       } });
       if (url.pathname === endpoint + '/leverage/batch') {
         const payload = route.request().postDataJSON();
@@ -144,6 +145,8 @@ for (const env of ['paper', 'live'] as const) {
     await page.getByText('控制说明', { exact: true }).click();
     await expect(page.getByText('开仓、减仓和保护止损跟随所选策略模型。', { exact: false })).toBeVisible();
     const panel = page.locator('section').filter({ has: page.getByRole('heading', { name: '统一合约杠杆' }) });
+    await expect(panel.getByRole('row').filter({ hasText: 'BTCUSDT' }).getByRole('cell').last()).toHaveText('100.00');
+    await expect(panel.getByRole('row').filter({ hasText: 'ETHUSDT' }).getByRole('cell').last()).toHaveText('—');
     const button = panel.getByRole('button', { name: '统一调整杠杆' });
     const slider = panel.getByRole('slider', { name: '目标杠杆' });
     await expect(panel.getByRole('combobox')).toHaveCount(0);
@@ -164,6 +167,8 @@ for (const env of ['paper', 'live'] as const) {
     await dialog.getByRole('button', { name: '确认调整' }).click();
     await expect(panel.getByRole('status').filter({ hasText: '已确认 1/2' })).toContainText('未成功 1');
     await expect(panel).toContainText('BTCUSDT · 交易所拒绝调整');
+    await expect(panel.getByRole('row').filter({ hasText: 'ETHUSDT' }).getByRole('cell').last()).toHaveText('-40.00');
+    await expect(panel.getByRole('row').filter({ hasText: 'BTCUSDT' }).getByRole('cell').last()).toHaveText('100.00');
     expect(writes).toEqual([{ symbols: ['BTCUSDT', 'ETHUSDT'], leverage: 2, request_id: expect.any(String) }]);
   });
 }
