@@ -1,6 +1,7 @@
 """Deterministic WS cache and closed daily synchronization contracts."""
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock
 
@@ -26,6 +27,39 @@ def event(t, closed=False, price=10, interval="1m", event_time=NOW):
         "t": t, "T": t + period - 1, "i": interval, "x": closed,
         "o": str(price), "h": str(price), "l": str(price), "c": str(price), "v": "1", "q": str(price),
     }}
+
+
+@pytest.mark.asyncio
+async def test_large_universe_subscribes_once_per_stream_and_closes_all_connections(monkeypatch):
+    symbols = {f"STOCK{i}USDT" for i in range(260)}
+    active = set()
+    subscribed = []
+
+    @asynccontextmanager
+    async def connect(url, **kwargs):
+        active.add(url)
+        try:
+            yield url
+        finally:
+            active.remove(url)
+
+    async def receive(url, group):
+        assert len(group) <= service.WS_SYMBOLS_PER_CONNECTION
+        assert url == service.stream_url(group)
+        subscribed.extend(group)
+        if len(subscribed) == len(symbols):
+            raise ConnectionError("disconnected")
+        await asyncio.Future()
+
+    collector = service.ContractCollector(Mock(), Mock(), connect=connect)
+    for name in ("load", "repair_all", "flush"):
+        monkeypatch.setattr(collector, name, AsyncMock())
+    monkeypatch.setattr(collector, "receive", receive)
+    monkeypatch.setattr(collector, "symbols", AsyncMock(return_value=symbols))
+    with pytest.raises(ConnectionError, match="disconnected"):
+        await asyncio.wait_for(collector.run_session(symbols), timeout=2)
+    assert sorted(subscribed) == sorted(symbols)
+    assert not active
 
 
 @pytest.mark.asyncio
@@ -167,7 +201,6 @@ async def test_disconnect_flushes_received_snapshot_and_subscription_change(monk
         json.dumps({"data": event(NOW)}),
         ConnectionError("disconnected"),
     ]))
-    from contextlib import asynccontextmanager
 
     @asynccontextmanager
     async def connect(url, **kwargs):
@@ -189,7 +222,6 @@ async def test_disconnect_flushes_received_snapshot_and_subscription_change(monk
 
 @pytest.mark.asyncio
 async def test_initial_backfill_available_even_when_ws_cannot_connect(monkeypatch):
-    from contextlib import asynccontextmanager
     monkeypatch.setattr(service, "now_ms", lambda: NOW)
     redis = Mock(get=AsyncMock(return_value=None), pipeline=Mock())
     pipe = redis.pipeline.return_value
@@ -234,7 +266,6 @@ async def test_funding_events_do_not_keep_stale_ticker_alive(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_slow_initial_rest_does_not_delay_live_ws(monkeypatch):
-    from contextlib import asynccontextmanager
     monkeypatch.setattr(service, "now_ms", lambda: NOW)
     redis = Mock(get=AsyncMock(return_value=None), pipeline=Mock())
     redis.pipeline.return_value.execute = AsyncMock()

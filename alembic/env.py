@@ -47,6 +47,7 @@ def _bootstrap_empty_database(connection) -> bool:
     scripts = ScriptDirectory.from_config(config)
     scripts.get_revision("0096_contract_market").module.seed(connection)
     scripts.get_revision("0101_contract_underlying").module.backfill(connection)
+    scripts.get_revision("0116_us_contract_pool").module.seed(connection)
     version_table = Table(
         "alembic_version",
         MetaData(),
