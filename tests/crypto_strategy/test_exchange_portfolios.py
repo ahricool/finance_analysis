@@ -62,7 +62,7 @@ class Exchange:
         self.open_orders = AsyncMock(return_value=[])
 
     async def positions(self):
-        return [{"symbol": k, "positionAmt": str(v), "positionSide": "BOTH",
+        return [{"symbol": k, "positionAmt": str(v), "positionSide": "BOTH", "entryPrice": "100", "markPrice": "100",
                  "positionInitialMargin": str(abs(v) * 100 / self.leverages[k])}
                 for k, v in self.held.items() if v]
 
@@ -607,7 +607,7 @@ async def test_flexible_order_waits_for_confirmed_account_setting(db, env):
     exchange.leverages["QQQUSDT"] = 12
     assert await cycle(env, exchange)
     assert len(exchange.orders) == 1
-    assert Decimal(exchange.orders[0]["quantity"]) * 100 <= exchange.equity * 2
+    assert Decimal(exchange.orders[0]["quantity"]) * 100 <= exchange.equity * 3
     assert {c["action"]: c["status"] for c in commands.recent(env)} == {"MARKET": "FILLED", "LEVERAGE": "CONFIRMED"}
 
 
@@ -659,10 +659,11 @@ async def test_flexible_zero_ceiling_blocks_before_exchange_brackets(db, stop):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("basis", "block"), [
-    ("100", None), ("0", "等待同步持仓开仓均价"), ("200", "策略保护距离不支持当前杠杆"),
+@pytest.mark.parametrize(("basis", "mark", "block"), [
+    ("100", "100", None), ("0", "100", "等待同步持仓开仓均价"), ("200", "100", "策略保护距离不支持当前杠杆"),
+    ("100", "98", "策略保护距离不支持当前杠杆"),
 ])
-async def test_flexible_increase_uses_active_row_for_basis_and_margin(db, monkeypatch, basis, block):
+async def test_flexible_increase_uses_active_row_for_basis_and_margin(db, monkeypatch, basis, mark, block):
     symbol = "QQQUSDT"
     stamp = seed(db, TRADFI, holdings=((symbol, 1),))
     client = Exchange(1000, 2)
@@ -679,7 +680,7 @@ async def test_flexible_increase_uses_active_row_for_basis_and_margin(db, monkey
     client.positions = AsyncMock(return_value=[
         {"symbol": symbol, "positionAmt": "0", "positionSide": "LONG", "entryPrice": "0", "positionInitialMargin": "0"},
         {"symbol": symbol, "positionAmt": "2", "positionSide": "BOTH", "entryPrice": basis,
-         "positionInitialMargin": "100", "markPrice": "100"},
+         "positionInitialMargin": "100", "markPrice": mark},
     ])
     client.leverage_brackets = AsyncMock(return_value={"symbol": symbol, "brackets": [
         {"notionalFloor": 0, "notionalCap": 100000, "initialLeverage": 20}]})
@@ -695,3 +696,105 @@ async def test_flexible_increase_uses_active_row_for_basis_and_margin(db, monkey
         assert client.held[symbol] == 4
         assert client.positions.await_count == 2
     client.set_leverage.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("weight,expected_units", [(".2", 4), (".3", 6), (".1", 2)])
+async def test_open_position_confirms_new_setting_before_hold_add_or_trim(db, monkeypatch, env, weight, expected_units):
+    symbol = "QQQUSDT"
+    stamp = seed(db, TRADFI, holdings=((symbol, 1),))
+    client = Exchange(1000, 4)
+    assert await cycle(env, client)
+    assert client.held[symbol] == 4
+    monkeypatch.setattr(execution, "maintain_stop", AsyncMock(return_value=False))
+    with db() as session:
+        session.add(FuturesContract(symbol=symbol, category="ETF"))
+        commands.control(session, env).leverage_mode = "flexible"
+        account = session.get(SimulationAccount, TRADFI)
+        account.allocation = {"revision": stamp + 1, "targets": {symbol: {
+            "weight": weight, "leverage": 2, "qty_revision": stamp + 1, "price": "100", "stop_price": "99"}}}
+    client.leverage_brackets = AsyncMock(return_value={"symbol": symbol, "brackets": [
+        {"notionalFloor": 0, "notionalCap": 100000, "initialLeverage": 20}]})
+    client.set_leverage.return_value = {"symbol": symbol, "leverage": 2}
+    if expected_units >= 4:
+        client.available = 99
+        assert not await cycle(env, client)
+        client.set_leverage.assert_not_awaited()
+        assert len(client.orders) == 1
+        client.available = 1000
+    assert await cycle(env, client)
+    client.set_leverage.assert_awaited_once_with(symbol, 2)
+    assert not await cycle(env, client)
+    assert len(client.orders) == 1
+    client.leverages[symbol] = 2
+    assert await cycle(env, client) == (expected_units != 4)
+    assert client.held[symbol] == expected_units
+    if expected_units != 4:
+        assert (client.orders[-1].get("reduceOnly") == "true") == (expected_units < 4)
+    assert not await cycle(env, client)
+    assert len(client.orders) == 1 + (expected_units != 4)
+    assert any(r["action"] == "LEVERAGE" and r["status"] == "CONFIRMED" for r in commands.recent(env))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_lower_leverage_trims_first_when_collateral_is_insufficient(db, monkeypatch, env):
+    symbol = "QQQUSDT"
+    stamp = seed(db, TRADFI, holdings=((symbol, 1),))
+    client = Exchange(1000, 4)
+    assert await cycle(env, client)
+    monkeypatch.setattr(execution, "maintain_stop", AsyncMock(return_value=False))
+    with db() as session:
+        session.add(FuturesContract(symbol=symbol, category="ETF"))
+        commands.control(session, env).leverage_mode = "flexible"
+        session.get(SimulationAccount, TRADFI).allocation = {"revision": stamp + 1, "targets": {symbol: {
+            "weight": ".1", "leverage": 2, "qty_revision": stamp + 1, "price": "100", "stop_price": "99"}}}
+    client.available = 10
+    client.leverage_brackets = AsyncMock(return_value={"symbol": symbol, "brackets": [
+        {"notionalFloor": 0, "notionalCap": 100000, "initialLeverage": 20}]})
+    client.set_leverage.return_value = {"symbol": symbol, "leverage": 2}
+    assert await cycle(env, client)
+    client.set_leverage.assert_not_awaited()
+    assert client.held[symbol] == 2 and client.orders[-1]["reduceOnly"] == "true"
+    assert not await cycle(env, client)
+    # Another leg may publish between the trim and collateral confirmation.
+    if env == "live":
+        with db() as session:
+            account = session.get(SimulationAccount, TRADFI)
+            account.allocation = {**account.allocation, "revision": stamp + 2}
+    client.available = 60
+    assert await cycle(env, client)
+    client.set_leverage.assert_awaited_once_with(symbol, 2)
+    client.leverages[symbol] = 2
+    assert not await cycle(env, client)
+    assert len(client.orders) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("weight", ["0", "-.1"])
+async def test_close_and_flip_can_exit_during_unconfirmed_leverage(db, weight):
+    symbol = "QQQUSDT"
+    stamp = seed(db, TRADFI, holdings=((symbol, 1),))
+    client = Exchange(1000, 4)
+    assert await cycle("paper", client)
+    with db() as session:
+        commands.control(session, "paper").leverage_mode = "flexible"
+        session.get(SimulationAccount, TRADFI).allocation = {"revision": stamp + 1, "targets": {symbol: {
+            "weight": weight, "leverage": 2, "price": "100", "stop_price": "99"}}}
+        session.add(ContractExecution(id="awaiting-setting", environment="paper", symbol=symbol, action="LEVERAGE",
+                                      status="ACCEPTED", payload={"automatic": True, "leverage": 2},
+                                      created_at=utc_now(), updated_at=utc_now()))
+    assert await cycle("paper", client)
+    assert client.held[symbol] == 0 and client.orders[-1]["reduceOnly"] == "true"
+    client.set_leverage.assert_not_awaited()
+
+
+@pytest.mark.parametrize("weight,delta", [(".22999", 0), (".23", ".6"), (".17005", 0), (".17001", "-.6"), (".17", "-.6")])
+def test_live_mode_b_band_uses_exchange_units_after_rounding(weight, delta):
+    for side in (1, -1):
+        change, _, _ = execution.order_delta(
+            Decimal(4 * side), Decimal(weight) * side, Decimal(1000), Decimal(100), rule("BTCUSDT"), 2,
+            "flexible", rebalance=True,
+        )
+        assert change == side * Decimal(delta)

@@ -144,7 +144,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
       v-if="flexible"
       class="text-sm text-muted-foreground"
     >
-      开仓或加仓前逐合约核对交易所杠杆，确认后下单。
+      持仓中可调整杠杆，交易所确认后加减仓。保证金不足时先减仓，全平优先。
     </p>
     <p class="text-xs text-muted-foreground">
       {{ symbols.join(' · ') }}
@@ -152,7 +152,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
     <AppConfirmDialog
       v-model:open="modeDialog"
       :title="'切换' + account + '杠杆模式'"
-      :description="requestedMode === 'flexible' ? '策略将在下次开仓或加仓前逐合约设置 1–20× 杠杆。' : '下次策略调仓将使用交易所已确认的 1–10× 杠杆。'"
+      :description="requestedMode === 'flexible' ? '策略可在开仓及持仓中逐合约设置 1–20× 杠杆，交易所确认后加减仓。' : '下次策略调仓将使用交易所已确认的 1–10× 杠杆。'"
       confirm-text="确认切换"
       @confirm="submitMode"
     />

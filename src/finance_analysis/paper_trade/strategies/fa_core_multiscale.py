@@ -688,6 +688,7 @@ def select_portfolio(
     end: int = 0,
     drawdown: float = 0.0,
     leverages: dict | None = None,
+    held_distances: dict | None = None,
 ) -> dict[str, float]:
     """Select Top-K signed target weights (`[-max_slot, +max_slot]`) with hysteresis and risk parity."""
     if settings.get("declared_symbols"):
@@ -780,12 +781,14 @@ def select_portfolio(
         for (s, side, strength, item), weight in zip(chosen, weights):
             result[s] = side * weight * scale
             if leverages is not None:
-                z = features[s]["z_ret"]
+                distance = float(settings["sl_r"]) * item["r_unit"]
+                if side == incumbents.get(s) and held_distances and s in held_distances:
+                    distance = held_distances[s]
                 leverages[s] = flexible_leverage(
-                    s, float(settings["sl_r"]) * item["r_unit"], score=strength, threshold=entry_th,
+                    s, distance, score=strength, threshold=entry_th,
                     aligned=side * item.get("peer", item.get("macro_score", 0.) / 100), correlation=corr,
-                    normalized_returns=[z.get(end - i * HOUR, 0.) for i in reversed(range(24))],
-                    drawdown=drawdown,
+                    extension=item.get("meso_ext", 0.), max_ext=settings.get("max_ext_atr", 99.),
+                    drawdown=drawdown, **settings["leverage_parameters"],
                 )
         return result
 

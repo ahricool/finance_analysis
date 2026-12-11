@@ -1,7 +1,6 @@
-"""Frozen v2 pre-order leverage policy. Zero means the protective distance precludes an increase."""
+"""Frozen v3 pre-order leverage policy. Zero means the protective distance precludes an increase."""
 import math
 from decimal import Decimal
-from statistics import fmean
 
 
 CLUSTERS = {
@@ -23,30 +22,62 @@ def safety_ceiling(distance):
     return min(20, math.floor(.95 / (2 * d)), math.floor(1 / (.01 * (1 + 2 * d) + 2 * d + .001)))
 
 
-def drawdown_brake(drawdown):
-    return 1 - .75 * min(1., max(0., (drawdown - .10) / .15))
+def drawdown_brake(drawdown, start=.05, full=.22, floor=.25):
+    return 1. - (1. - floor) * min(1., max(0., (drawdown - start) / (full - start)))
 
 
-def flexible_leverage(symbol, distance, *, score, threshold, aligned, correlation, normalized_returns,
-                      drawdown, strength=.85, exchange_max_leverage=20):
-    base = 3 if CLUSTERS[symbol] == 0 else 12 if symbol in {"XAUUSDT", "QQQUSDT", "SPYUSDT", "EWYUSDT"} else 5
-    conviction = .65 + .85 * min(1., max(0., (score - threshold) / .55))
-    consensus = 1.1 if aligned > .15 else .85 if aligned < -.15 else 1.
-    recent = list(normalized_returns)[-24:]
-    realized = fmean(map(abs, recent)) if recent else math.nan
-    regime = min(1.15, max(.55, 1 / max(.85, realized))) if math.isfinite(realized) else .8
-    raw = base * strength * conviction * consensus * regime * drawdown_brake(drawdown) / max(1., correlation)
-    return min(safety_ceiling(distance), symbol_cap(symbol), exchange_max_leverage, max(1, int(raw + .5)))
+def flexible_leverage(symbol, distance, *, score, threshold, aligned=0., correlation=1., extension=0.,
+                      max_ext=0., drawdown=0., risk_budget_sl=.34, brake_start=.05, brake_full=.22,
+                      brake_floor=.25, exchange_max_leverage=20):
+    if not math.isfinite(distance) or distance <= 0:
+        return 0
+    d = max(.008, float(distance))
+    ceiling = min(safety_ceiling(d), symbol_cap(symbol), exchange_max_leverage)
+    if ceiling < 1:
+        return 0
+    confidence = .65 + .95 * min(1., max(0., (score - threshold) / .55))
+    confidence *= 1.30 if aligned >= .15 else .70 if aligned <= -.15 else 1.
+    if max_ext > .5:
+        excess = max(0., abs(extension) / max_ext - .55)
+        confidence *= 1. - min(.30, excess / .45 * .30)
+    if correlation > .1:
+        confidence *= min(1.45, max(.60, 1. + .50 * (1. / correlation - 1.)))
+    raw = risk_budget_sl / d * confidence * drawdown_brake(drawdown, brake_start, brake_full, brake_floor)
+    return min(ceiling, max(1, int(raw + .5)))
 
 
-def turtle_leverage(symbol, distance, *, unit, channel_strength, drawdown, basis_distance=None, exchange_max_leverage=20):
-    stage = (.55, 1., 1.4)[unit - 1]
-    quality = .7 + .6 * min(1., max(0., (channel_strength - .8) / 2.8))
-    raw = 3 * .5 * stage * quality * drawdown_brake(drawdown)
+def turtle_leverage(symbol, distance, *, unit, channel_strength, drawdown, basis_distance=None, risk_budget_sl=.24,
+                    brake_start=.05, brake_full=.22, brake_floor=.25, exchange_max_leverage=20):
+    stage = (.65, 1.15, 1.50)[unit - 1]
+    quality = .65 + .95 * min(1., max(0., (channel_strength - .8) / 2.8))
+    raw = risk_budget_sl * 7.2 * stage * quality * drawdown_brake(drawdown, brake_start, brake_full, brake_floor)
     ceiling = safety_ceiling(distance)
     if basis_distance is not None and basis_distance > 0:
         ceiling = min(ceiling, safety_ceiling(basis_distance))
     return min(ceiling, symbol_cap(symbol), exchange_max_leverage, max(1, int(raw + .5)))
+
+
+def rebalance_quantity(current, desired, mark):
+    """Signed contract units after applying Mode B's band to marked gross notional."""
+    held = abs(current * mark)
+    if current * desired > 0 and abs((desired - current) * mark) < Decimal(".15") * max(held, Decimal(1)):
+        return current
+    return desired
+
+
+def resized_basis(current, target, basis, fill):
+    """Average entry price after a same-direction increase. A trim retains its cost basis."""
+    if abs(target) > abs(current):
+        return (current * basis + (target - current) * fill) / target
+    return basis
+
+
+def holding_ceiling(side, mark, basis, stop, slip=Decimal(0)):
+    """Stress the current mark, existing cost basis and adverse execution price."""
+    if min(mark, basis, stop) <= 0 or side * (mark - stop) <= 0:
+        return 0
+    fill = mark * (1 + side * slip)
+    return safety_ceiling(max(side * (price - stop) / price for price in (mark, basis, fill)))
 
 
 def _pairwise_corr_signed(z_a: dict[int, float], z_b: dict[int, float], da: int, db: int, cov_shrink: float) -> float:

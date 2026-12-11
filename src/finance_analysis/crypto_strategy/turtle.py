@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from finance_analysis.contracts.metrics import DAY, MINUTE
-from finance_analysis.crypto_strategy.catalog import CATALOG, TURTLE
+from finance_analysis.crypto_strategy.catalog import CATALOG, TURTLE, leverage_parameters
 from finance_analysis.crypto_strategy.flexible_leverage import turtle_leverage
 from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa
@@ -144,7 +144,8 @@ def advance(session, account, snapshots, quotes, positions, equity, now, tradabl
             stop = fa.tighten_stop_price(D(trade.profile["stop_price"]), stop, side)
         estimated_fill = px * (1 + side * D(".00015"))
         lev = turtle_leverage(sym, abs(estimated_fill - stop) / estimated_fill, unit=units+1, channel_strength=signal_lv.strength,
-                              drawdown=drawdown, basis_distance=side*(trade.entry-stop)/trade.entry if trade else None)
+                              drawdown=drawdown, basis_distance=side*(trade.entry-stop)/trade.entry if trade else None,
+                              **leverage_parameters(TURTLE))
         if trade is None:
             trade = SimulationTrade(strategy=account.strategy, symbol=sym, opened=now, quantity=side * size,
                                     entry=px, stage=0)

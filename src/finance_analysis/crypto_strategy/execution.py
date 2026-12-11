@@ -7,7 +7,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR
 
 from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP
-from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, safety_ceiling, symbol_cap
+from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, rebalance_quantity, safety_ceiling, symbol_cap
 from finance_analysis.crypto_strategy.leverage import exchange_leverages
 from finance_analysis.integrations.crypto.binance_demo import DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveReadError
@@ -38,7 +38,7 @@ def active_position(positions, symbol):
     return row
 
 
-def order_delta(actual, weight, equity, price, rule, leverage, leverage_mode="fixed"):
+def order_delta(actual, weight, equity, price, rule, leverage, leverage_mode="fixed", *, rebalance=False):
     if actual * weight < 0:
         return -actual, True, "exit"
     target = D(0)
@@ -49,6 +49,8 @@ def order_delta(actual, weight, equity, price, rule, leverage, leverage_mode="fi
         target = sized_quantity(rule, abs(weight) * equity * leverage, price)
         if weight < 0:
             target = -target
+    if rebalance and actual * weight > 0:
+        target = rebalance_quantity(actual, target, price)
     delta = target - actual
     return delta, actual * delta < 0, "target"
 
@@ -63,6 +65,30 @@ def bracket_leverage(response, symbol, ceiling, base_notional, held_notional):
                for b in brackets):
             return leverage
     raise ValueError("当前仓位缺少可用的交易所杠杆档位")
+
+
+async def safe_target_leverage(client, target, symbol, level, weight, equity, price, actual, positions):
+    if not target.get("flexible_eligible", True) or not target.get("stop_price"):
+        raise ValueError("策略保护距离不支持加仓")
+    stop = D(target["stop_price"])
+    side = 1 if weight > 0 else -1
+    ceiling = min(level, safety_ceiling(side * (price - stop) / price))
+    if actual:
+        held = active_position(positions, symbol)
+        basis = D(held.get("entryPrice") or 0)
+        if not basis.is_finite() or basis <= 0:
+            raise ValueError("等待同步持仓开仓均价")
+        mark = D(held.get("markPrice") or 0)
+        if not mark.is_finite() or mark <= 0:
+            raise ValueError("等待同步持仓标记价格")
+        ceiling = min(ceiling, safety_ceiling(side * (mark - stop) / mark))
+        basis_distance = side * (basis - stop) / basis
+        if basis_distance > 0:
+            ceiling = min(ceiling, safety_ceiling(basis_distance))
+    if ceiling < 1:
+        raise ValueError("策略保护距离不支持当前杠杆")
+    return bracket_leverage(await client.leverage_brackets(symbol), symbol, ceiling,
+                            abs(weight * equity), max(abs(actual * price), abs(actual * mark)) if actual else D(0))
 
 
 def position_notional(row):
@@ -83,6 +109,18 @@ def check_margin(account, equity, positions, owned, additional_margin):
         raise ValueError("等待释放组合仓位额度")
     if additional_margin > D(account["availableBalance"]):
         raise ValueError("账户可用保证金不足")
+
+
+def check_flexible_budget(account, equity, positions, symbol, actual, price, leverage, increase, cap):
+    equity = min(equity, D(account["totalMarginBalance"]))
+    used = sum(position_notional(p) for p in positions if D(p["positionAmt"]))
+    if used + increase > equity * cap:
+        raise ValueError("组合毛敞口达到策略上限")
+    additional = increase / leverage
+    if actual:
+        held = active_position(positions, symbol)
+        additional += max(D(0), max(position_notional(held), abs(actual * price)) / leverage - D(held["positionInitialMargin"]))
+    check_margin(account, equity, positions, {p["symbol"] for p in positions}, additional)
 
 
 async def record_order(env, row, order):
@@ -322,6 +360,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             await asyncio.to_thread(commands.transition, env, row["id"], "EXPIRED", "策略杠杆请求已过期", expected="QUEUED")
     pending = [r for r in pending if r["id"] not in automatic]
     locked = reconciling | {r["symbol"] for r in pending if r["status"] != "WORKING"}
+    order_locks = reconciling | {r["symbol"] for r in pending if r["action"] != "LEVERAGE" and r["status"] != "WORKING"}
     ours = {r["id"] for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
     other_algos = [a for a in view["open_algos"] if a.get("clientAlgoId") not in ours]
 
@@ -378,7 +417,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         return (0 if current and (current * weight <= 0 or trim) else 1, symbol)
 
     for symbol in sorted(set(targets) | set(owned), key=priority):
-        if symbol in locked:
+        if symbol in order_locks:
             continue
         try:
             target = targets.get(symbol, {})
@@ -386,6 +425,9 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             actual = position_amount(view["positions"], symbol)
             if actual != owned.get(symbol, D(0)):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所持仓与策略成交记录不一致")
+                continue
+            closing = bool(actual and actual * weight <= 0)
+            if symbol in locked and not closing:
                 continue
             root = commands.exchange_key(env, model["period"], model["revision"], symbol, "target")
             if root in done:
@@ -404,78 +446,72 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 if type(level) is not int or not 1 <= level <= 20:
                     raise ValueError("等待策略发布有效杠杆")
                 leverage = min(level, symbol_cap(symbol))
-            delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode)
+            qty_rev = commands.quantity_revision(model, target)
+            quantity_filled = (actual * weight > 0 and qty_rev is not None
+                               and sym_filled_rev.get(symbol, 0) >= int(qty_rev))
+            confirmed = leverages.get(symbol)
+            flexible_target = mode == "flexible" and bool(weight) and not closing
+            if quantity_filled and (not flexible_target or confirmed == leverage):
+                continue
+            # A trim-first fill can outlive its portfolio revision when another symbol changes.
+            # Its quantity is final, but a still-current leverage instruction needs reconciliation.
+            rebalance = flexible_target and target.get("rebalance", False)
+            hold_quantity = flexible_target and actual and (quantity_filled or target.get("hold_quantity"))
+            if hold_quantity:
+                delta, reducing, leg = D(0), False, "target"
+            else:
+                delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, rebalance=rebalance)
             if not reducing and not model["enabled"]:
                 continue
-            qty_rev = commands.quantity_revision(model, target)
-            if (
-                qty_rev is not None
-                and actual != 0
-                and weight != 0
-                and actual * weight > 0
-                and sym_filled_rev.get(symbol, 0) >= int(qty_rev)
-            ):
-                # Model quantity for this symbol did not change since our last fill; skip pure price/funding drift.
-                continue
-            if not delta or commands.exchange_key(env, model["period"], model["revision"], symbol, leg) in done:
+            if commands.exchange_key(env, model["period"], model["revision"], symbol, leg) in done:
                 continue
             effective_rev = int(qty_rev) if qty_rev is not None else model["revision"]
-            if not reducing and (effective_rev < model["activated"] or millis() - effective_rev > 180_000):
+            fresh = effective_rev >= model["activated"] and 0 <= millis() - effective_rev <= 180_000
+            if not delta and (not flexible_target or confirmed == leverage):
+                continue
+            if not reducing and not fresh:
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "等待策略下一次决策")
                 continue
-            if not reducing and abs(price / D(target["price"]) - 1) > D(".02"):
+            price_ok = closing or not weight or abs(price / D(target["price"]) - 1) <= D(".02")
+            if not reducing and not price_ok:
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所报价偏离模型参考价超过 2%")
                 continue
-            if mode == "flexible" and not reducing:
-                if not target.get("flexible_eligible", True) or not target.get("stop_price"):
-                    raise ValueError("策略保护距离不支持加仓")
-                stop = D(target["stop_price"])
-                direction = 1 if weight > 0 else -1
-                distance = direction * (price - stop) / price
-                ceiling = min(leverage, safety_ceiling(distance))
-                if actual:
-                    position = active_position(view["positions"], symbol)
-                    basis = D(position.get("entryPrice") or 0)
-                    if not basis.is_finite() or basis <= 0:
-                        raise ValueError("等待同步持仓开仓均价")
-                    basis_distance = direction * (basis - stop) / basis
-                    if basis_distance > 0:
-                        ceiling = min(ceiling, safety_ceiling(basis_distance))
-                if ceiling < 1:
-                    raise ValueError("策略保护距离不支持当前杠杆")
-                leverage = bracket_leverage(await client.leverage_brackets(symbol), symbol, ceiling,
-                                            abs(weight * equity), abs(actual * price))
-                delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode)
-                if not delta:
-                    continue
+            adjust = flexible_target and model["enabled"] and fresh and price_ok
+            latest = await client.positions()
+            if position_amount(latest, symbol) != actual:
+                continue
+            if adjust and (not reducing or confirmed != leverage):
+                try:
+                    leverage = await safe_target_leverage(client, target, symbol, leverage, weight, equity, price, actual, latest)
+                    if not hold_quantity:
+                        delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, rebalance=rebalance)
+                    adjust = confirmed != leverage
+                    if adjust or (delta and not reducing):
+                        increase = abs(delta) * price if not reducing else D(0)
+                        check_flexible_budget(view["account"], equity, latest, symbol, actual, price, leverage, increase, cap)
+                except (ValueError, ArithmeticError, KeyError):
+                    if not reducing:
+                        raise
+                    # The partial trim releases collateral even if repricing the entire holding cannot yet fit.
+                    adjust, leverage, leg = False, confirmed, "trim_before_leverage"
+            else:
+                adjust = False
+                if delta and not reducing:
+                    check_margin(view["account"], equity, latest, owned, abs(delta) * price / leverage)
+            if not delta and not adjust:
+                continue
             order = {"symbol": symbol, "type": "MARKET", "side": "BUY" if delta > 0 else "SELL",
                      "positionSide": "BOTH", "quantity": format(abs(delta), "f"), "newOrderRespType": "RESULT"}
             if reducing:
                 order["reduceOnly"] = "true"
-            validate_order(rule, order, price)
-            latest = await client.positions()
-            if position_amount(latest, symbol) != actual:
-                continue
-            if not reducing:
-                additional = abs(delta) * price / leverage
-                if mode == "flexible":
-                    equity_now = min(equity, D(view["account"]["totalMarginBalance"]))
-                    used = sum(position_notional(p) for p in latest if D(p["positionAmt"]))
-                    if used + abs(delta) * price > equity_now * cap:
-                        raise ValueError("组合毛敞口达到策略上限")
-                    # Repricing the existing position at a lower leverage consumes collateral too.
-                    if actual:
-                        held = active_position(latest, symbol)
-                        additional += max(D(0), abs(actual * price) / leverage - D(held["positionInitialMargin"]))
-                    check_margin(view["account"], equity_now, latest, {p["symbol"] for p in latest}, additional)
-                else:
-                    check_margin(view["account"], equity, latest, owned, additional)
+            if delta:
+                validate_order(rule, order, price)
             if any(r["symbol"] == symbol and r.get("clientAlgoId") not in ours
                    for r in await client.open_orders() + await client.open_orders(True)):
                 continue
             if not await leader.renew():
                 return False
-            if mode == "flexible" and not reducing and leverages.get(symbol) != leverage:
+            if adjust:
                 row = await asyncio.to_thread(commands.queue_auto_leverage, env, model, symbol, leverage)
                 if row:
                     await manual_leverage(env, client, leader, row, set(pool), leverages)

@@ -1,4 +1,6 @@
 import json
+import os
+from uuid import uuid4
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -347,15 +349,41 @@ async def test_inline_contract_bars_read_one_symbol_and_keep_closed_daily_histor
     assert await crypto.bars(symbol, "1m") == [forming]
 
 
-def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history():
+@pytest.fixture(params=["sqlite", "postgresql"])
+def pool_migration_engine(request):
+    if request.param == "sqlite":
+        engine = create_engine("sqlite://")
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+        return
+    url = os.environ.get("TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("dedicated TEST_POSTGRES_URL required")
+    admin = create_engine(url)
+    schema = "strategy_pool_" + uuid4().hex
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f"CREATE SCHEMA {schema}")
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        admin.dispose()
+
+
+def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history(pool_migration_engine):
     from finance_analysis.crypto_strategy.catalog import CATALOG
-    engine = create_engine("sqlite://")
+    engine = pool_migration_engine
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
     config.attributes["connection"] = engine
     with engine.begin() as connection:
         connection.exec_driver_sql("CREATE TABLE futures_contract (symbol TEXT PRIMARY KEY, category TEXT, "
-                                   "underlying_symbol TEXT, created_at DATETIME)")
+                                   "underlying_symbol TEXT, created_at TIMESTAMP)")
         connection.exec_driver_sql("INSERT INTO futures_contract VALUES ('BNBUSDT','custom','USER.OTHER',NULL)")
         for env in ("paper", "live"):
             connection.exec_driver_sql(f"CREATE TABLE {env}_trade_control (id INTEGER PRIMARY KEY, enabled BOOLEAN)")
@@ -371,4 +399,3 @@ def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history():
                 assert connection.exec_driver_sql(f"SELECT enabled, leverage_mode FROM {env}_trade_control").one() == (1, "fixed")
         command.downgrade(config, "0116_us_contract_pool")
         assert "leverage_mode" not in {c["name"] for c in inspect(engine).get_columns("live_trade_control")}
-    engine.dispose()

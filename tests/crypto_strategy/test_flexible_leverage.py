@@ -1,4 +1,7 @@
+import hashlib
 import math
+from decimal import Decimal as D
+from pathlib import Path
 
 import pytest
 
@@ -10,12 +13,12 @@ from finance_analysis.paper_trade.strategies.fa_core_multiscale import WRAPPER_M
 
 
 @pytest.mark.parametrize("key,size,fixed,flex,dd", [
-    (DUAL_ALPHA_BETA, 10, 74.0084104261211, 138.25350408969737, 21.921974951816193),
-    (CORR_SWING, 15, 25.22960026597836, 32.95270344176655, 32.62722897308185),
-    (TURTLE, 5, 85.34176256813612, 109.44863258731124, 28.99755202352966),
-    (TRADFI, 10, 108.05089335782827, 495.357873236547, 26.443768784610366),
+    (DUAL_ALPHA_BETA, 10, 74.0084104261211, 490.45571084027364, 26.172862961932907),
+    (CORR_SWING, 15, 25.22960026597836, 180.51562488511883, 19.860482170375505),
+    (TURTLE, 5, 85.34176256813612, 89.37643286806598, 28.773026285006132),
+    (TRADFI, 10, 108.05089335782827, 956.0546493235993, 27.558395227206013),
 ])
-def test_v2_catalog(key, size, fixed, flex, dd):
+def test_v3_catalog(key, size, fixed, flex, dd):
     preset = CATALOG[key]
     pool = preset["declared_symbols"]
     assert isinstance(pool, tuple) and len(pool) == len(set(pool)) == size
@@ -35,30 +38,46 @@ def test_v2_catalog(key, size, fixed, flex, dd):
                 assert rolling["min"] <= rolling["median"] <= rolling["max"]
 
 
-def test_option2_gross_caps():
-    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 2, CORR_SWING: 4, TURTLE: 2, TRADFI: 2}
+def test_v3_receipt_and_winner_parameters():
+    from finance_analysis.crypto_strategy import catalog
+    receipt = Path(catalog.__file__).with_name("research_v2.json")
+    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "5dcd1be8f1f9283127c04614ca809a14c060e2a7cf5ab90a66a6a8d7f68b50f5"
+    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 3, CORR_SWING: 6, TURTLE: 2, TRADFI: 3}
+    for key, budget, mode in ((DUAL_ALPHA_BETA, .34, "B"), (CORR_SWING, .30, "B"),
+                              (TURTLE, .24, "A"), (TRADFI, .34, "A")):
+        start, full = (.10, .25) if key == TRADFI else (.05, .22)
+        cfg = catalog.config(key)
+        assert cfg["leverage_parameters"] == dict(risk_budget_sl=budget, brake_start=start, brake_full=full, brake_floor=.25)
+        assert cfg["adjust_mode"] == mode
+        for dd, expected in [(0, 1), (start, 1), ((start + full) / 2, .625), (full, .25), (.5, .25)]:
+            assert drawdown_brake(dd, start, full) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("drawdown,multiplier", [(0., 1.), (.10, 1.), (.18, .60), (.25, .25), (.40, .25)])
-def test_option2_drawdown_brake(drawdown, multiplier):
-    assert drawdown_brake(drawdown) == pytest.approx(multiplier)
+@pytest.mark.parametrize("overrides,expected", [
+    ({}, 4), ({"score": .95}, 8), ({"aligned": .15}, 5), ({"aligned": -.15}, 3),
+    ({"correlation": .4}, 6), ({"correlation": 5}, 2), ({"correlation": .1}, 4),
+    ({"extension": -2, "max_ext": 2}, 3), ({"extension": 20, "max_ext": 2}, 3),
+    ({"drawdown": .22}, 1), ({"distance": .025}, 8), ({"exchange_max_leverage": 2}, 2),
+])
+def test_a3_confidence_and_inverse_stop(overrides, expected):
+    kwargs = {"distance": .05, "score": .4, "threshold": .4, "risk_budget_sl": .30, **overrides}
+    assert flexible_leverage("BTCUSDT", **kwargs) == expected
 
 
-def test_frozen_leverage_factors_and_both_liquidation_guards():
-    inputs = dict(score=.95, threshold=.4, correlation=1., aligned=.2, normalized_returns=[.5]*24, drawdown=0.)
-    assert flexible_leverage("QQQUSDT", .01, **inputs) == 19
-    assert flexible_leverage("BTCUSDT", .01, **inputs) == 5
-    assert flexible_leverage("XAUUSDT", .01, strength=3., **inputs) == 20
-    assert flexible_leverage("MUUSDT", .01, strength=3., **inputs) == 10
-    assert flexible_leverage("QQQUSDT", .01, **{**inputs, "correlation": 2}) == 10
-    assert flexible_leverage("QQQUSDT", .01, **{**inputs, "drawdown": .18}) == 12
-    assert flexible_leverage("QQQUSDT", .01, exchange_max_leverage=4, **inputs) == 4
+def test_liquidation_ceiling_symbol_limit_and_turtle_stages():
     for d in (.023, .11, .48, 1.):
-        level = flexible_leverage("QQQUSDT", d, strength=10., **inputs)
-        assert level == min(20, math.floor(.95/(2*d)), math.floor(1/(.01*(1+2*d)+2*d+.001)))
-    assert safety_ceiling(0) == safety_ceiling(math.nan) == 0
-    assert [turtle_leverage("BTCUSDT", .01, unit=u, channel_strength=4., drawdown=0.) for u in (1, 2, 3)] == [1, 2, 3]
-    assert turtle_leverage("BTCUSDT", .01, unit=3, channel_strength=4., drawdown=0., basis_distance=.5) == 0
+        assert flexible_leverage("BTCUSDT", d, score=1., threshold=.2, risk_budget_sl=2.) == min(
+            20, math.floor(.95/(2*d)), math.floor(1/(.01*(1+2*d)+2*d+.001)))
+    for d in (0, -1, math.nan, math.inf):
+        assert flexible_leverage("BTCUSDT", d, score=1., threshold=.2) == safety_ceiling(d) == 0
+    assert flexible_leverage("MUUSDT", .001, score=1., threshold=.2) == 10
+    assert flexible_leverage("BTCUSDT", .001, score=.2, threshold=.2, risk_budget_sl=.04) == 3
+    def turtle(stage, **kwargs):
+        return turtle_leverage("BTCUSDT", .01, unit=stage, channel_strength=3.6, drawdown=0., **kwargs)
+    assert [turtle(i) for i in (1, 2, 3)] == [2, 3, 4]
+    assert turtle(3, basis_distance=.20) == 2
+    assert turtle(3, basis_distance=.5) == 0
+    assert turtle(3, risk_budget_sl=.34) == 6
 
 
 @pytest.mark.parametrize("side", [1, -1])
@@ -83,13 +102,42 @@ def test_tradfi_recovery_requires_recent_pullback_and_closed_hours(side):
     assert features("SOXLUSDT", rows, end) is None
 
 
-def test_dual_sleeves_only_net_compatible_flexible_orders():
-    from finance_analysis.crypto_strategy.dual_alpha_beta import flexible_sleeve_positions
-    first = {"qty": "3", "mark_px": "100", "stop_px": "95", "leverage": 8}
-    second = {**first, "qty": "-1", "stop_px": "105", "leverage": 0}
-    sleeves = {"alpha": {"positions": {"QQQUSDT": first}}, "beta": {"positions": {"QQQUSDT": second}}}
-    assert flexible_sleeve_positions(sleeves)["QQQUSDT"] == (3, 100, 95, 8)
-    second["leverage"] = 8
-    assert flexible_sleeve_positions(sleeves)["QQQUSDT"] == (2, 100, 95, 8)
-    second["qty"] = "-3"
-    assert flexible_sleeve_positions(sleeves) == {}
+@pytest.mark.parametrize("sign", [1, -1])
+def test_dual_sleeves_adopt_safe_common_setting_preserve_peer_units_and_respect_band(sign):
+    from finance_analysis.crypto_strategy.dual_alpha_beta import _adjust_sleeve, flexible_sleeve_positions
+    symbol = "QQQUSDT"
+    mark = D(100)
+    # A new sleeve with a lower setting joins the peer. The peer's basis independently caps both at 4×.
+    stop = 99 if sign == 1 else 101
+    basis = 110 if sign == 1 else 91
+    peer = {"qty": str(sign * 2), "entry": str(basis), "mark_px": "100", "stop_px": str(stop), "leverage": 8}
+    new = dict(peer, qty=str(sign), entry="100", leverage=0)
+    sleeves = {"alpha": {"initial_cap": "1000", "realized": "0", "positions": {symbol: peer}},
+               "beta": {"initial_cap": "1000", "realized": "0", "positions": {symbol: new}}}
+    quotes = {symbol: {"price": str(mark)}}
+    _adjust_sleeve(sleeves, "beta", symbol, mark, 6, D(sign), quotes)
+    level = safety_ceiling(sign * (basis - stop) / basis)
+    assert new["leverage"] == peer["leverage"] == level
+    assert D(peer["flex_units"]) == 16 * sign
+    assert D(new["flex_units"]) == level * sign
+    margin, _, protective_stop, shared = flexible_sleeve_positions(sleeves)[symbol]
+    assert margin * shared == (16 + level) * sign and protective_stop == stop
+    for drift, expected_ratio in [(".1499", "1"), (".15", "1.15")]:
+        target = D(sign) * (1 + D(drift))
+        _adjust_sleeve(sleeves, "beta", symbol, mark, level, target, quotes)
+        assert D(new["flex_units"]) == level * sign * D(expected_ratio)
+    units = D(new["flex_units"])
+    _adjust_sleeve(sleeves, "beta", symbol, mark, 2, units / 2, quotes)
+    assert D(new["flex_units"]) == units and D(peer["flex_units"]) == sign * 16
+    assert peer["leverage"] == new["leverage"] == 2
+
+
+def test_dual_repricing_cannot_spend_collateral_on_offsetting_sleeves():
+    from finance_analysis.crypto_strategy.dual_alpha_beta import _adjust_sleeve
+    symbol = "QQQUSDT"
+    held = {"qty": "1", "entry": "100", "mark_px": "100", "stop_px": "99", "leverage": 10, "flex_units": "4"}
+    new = dict(held, qty="-1", stop_px="101", leverage=0, flex_units="0")
+    sleeves = {"alpha": {"initial_cap": "50", "realized": "0", "positions": {symbol: held}},
+               "beta": {"initial_cap": "100", "realized": "0", "positions": {symbol: new}}}
+    _adjust_sleeve(sleeves, "beta", symbol, D(100), 2, D(-1), {symbol: {"price": "100"}})
+    assert held["leverage"] == 10 and new["flex_units"] == "0"

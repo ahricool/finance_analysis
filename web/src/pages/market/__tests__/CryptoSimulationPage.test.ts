@@ -24,12 +24,12 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
       strategy_key: 'fa_corr_swing_12h_1x',
       name: 'FA 相关性波段 12h',
       research_id: 'M02_RealizedCorr_Only',
-      research_round: '2026-12-11-codex-fa-1to20x-refactor/v2',
+      research_round: '2026-12-11-codex-fa-1to20x-refactor/v3',
       category: '多尺度跨资产趋势多因子',
       direction: '多空双向（单向净仓）',
-      cadence: '每 12 小时整点评估选仓 · 每 5 秒止损/棘轮盯市',
+      cadence: '每 12 小时重估杠杆，名义偏差达到 15% 时调仓 · 每 5 秒止损/棘轮盯市',
       universe: '15 个声明合约',
-      exposure: '总敞口上限 1.00×',
+      exposure: '灵活毛敞口上限 6×',
       summary: '12 小时相关性风险预算波段。',
     },
     rules: [
@@ -37,7 +37,7 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
       { key: 'stop_loss', label: '止损条件', text: '初始硬止损 3.20R。' },
     ],
     declared_symbols: ['BTCUSDT', 'SPYUSDT'],
-      research: { fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 32.95, max_dd_pct: 32.63, sharpe: 0.90, calmar: 1.01, eval_minutes: 720, scope: '全池' },
+      research: { fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 180.52, max_dd_pct: 19.86, sharpe: 2.11, calmar: 9.09, eval_minutes: 720, scope: '全池' },
     status: 'RUNNING',
     started: 1000,
     evaluated: 2000,
@@ -92,7 +92,7 @@ it('displays active and waiting portfolio accounts, open positions, polling and 
     await tab('提醒设置');
     expect(wrapper.text()).toContain('消息通知');
     await tab('历史回测');
-    expect(wrapper.text()).toContain('+32.95%');
+    expect(wrapper.text()).toContain('+180.52%');
     await tab('当前持仓');
     expect(wrapper.text()).toContain('BTCUSDT');
     expect(wrapper.text()).toContain('1档锁盈');

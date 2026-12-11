@@ -14,7 +14,7 @@ it.each(['paper', 'live'] as const)('confirms mode changes and displays both lev
   const view: ExecutionView = {
     leverage_mode: 'fixed', strategy_symbols: ['QQQUSDT'], declared_symbols: ['QQQUSDT'],
     leverages: { QQQUSDT: 2 }, fresh: true, leverage_batch: null, commands: [],
-    target: { strategy: 'soxl_us_open_micro_flag_1x', revision: 1, gross_cap: 2,
+    target: { strategy: 'soxl_us_open_micro_flag_1x', revision: 1, gross_cap: 3,
       targets: { QQQUSDT: { weight: '.10', leverage: 12 } } },
   };
   const next: ExecutionView = { ...view, leverage_mode: 'flexible' };
@@ -36,6 +36,7 @@ it.each(['paper', 'live'] as const)('confirms mode changes and displays both lev
     await flushPromises();
     expect(changeLeverageMode).toHaveBeenCalledWith(environment, 'flexible');
     expect(panel.find('input[type="range"]').exists()).toBe(false);
+    expect(panel.text()).toContain('保证金不足时先减仓，全平优先');
     const cells = panel.getComponent(PaperTable).findAll('tbody td').map(cell => cell.text());
     expect(cells.slice(-4)).toEqual(['10.00', '12×', '2×', '120.00']);
   } finally {

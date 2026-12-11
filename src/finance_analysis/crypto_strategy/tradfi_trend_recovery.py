@@ -33,5 +33,5 @@ def features(symbol, hourly, end):
                  and side * (log.iloc[-1] - log.iloc[-4]) > 0 and quality > .20)
     return {"symbol": symbol, "hold_score": float(hold.iloc[-1]), "allow_entry": bool(recovered),
             "entry_score": side * (.40 + .30 * quality) if recovered else 0.,
-            "r_unit": min(.13, max(.007, vol * math.sqrt(24))), "peer": side * quality,
+            "r_unit": min(.13, max(.007, vol * math.sqrt(24))), "peer": 0.,
             "cluster": CLUSTERS[symbol], "pair_group": 0, "wrapper_mult": 1.}

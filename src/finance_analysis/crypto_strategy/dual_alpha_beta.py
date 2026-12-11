@@ -14,8 +14,10 @@ import logging
 import math
 import time
 
-from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA
-from finance_analysis.crypto_strategy.flexible_leverage import CLUSTERS, flexible_leverage, realized_corr_mult as _realized_corr_mult
+from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA, FLEX_GROSS_CAP, leverage_parameters
+from finance_analysis.crypto_strategy.flexible_leverage import (
+    CLUSTERS, flexible_leverage, holding_ceiling, rebalance_quantity, resized_basis, realized_corr_mult as _realized_corr_mult,
+)
 from finance_analysis.contracts.metrics import DAY, HOUR, MINUTE
 from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.integrations.crypto.binance import BinanceClient
@@ -763,7 +765,6 @@ def compute_asset_snapshot(
         "ext_atr": ext_atr_cur,
         "ext_by_close": ext_by_close,
         "z_ret": z_map,
-        "recent_z": [z_map.get(end - i * HOUR, 0.) for i in range(24, 0, -1)],
     }
 
 
@@ -889,6 +890,8 @@ def select_sleeve_targets(
     drawdown: float,
     frozen_clusters: dict[int, int] | None = None,
     frozen_gross_weight: float = 0.0,
+    held_distances: dict | None = None,
+    portfolio_drawdown: float | None = None,
     max_picks: int | None = None,
 ) -> tuple[dict[str, float], dict[str, dict]]:
     """Select Top-K targets & strictly <= 1.00x unleveraged weights for one sleeve (exact research parity)."""
@@ -973,9 +976,10 @@ def select_sleeve_targets(
         f = feats[sym]
         r = (f["r_down"] if side > 0 else f["r_up"]) if spec.use_semi_vol else f["r_yz"]
         audit[sym]["leverage"] = flexible_leverage(
-            sym, spec.sl_r * max(.008, r), score=score, threshold=spec.entry_th,
+            sym, (held_distances or {}).get((sym, side), spec.sl_r * max(.008, r)), score=score, threshold=spec.entry_th,
             aligned=side * sleeve_score(f, peer_spec)[1], correlation=corr_mult,
-            normalized_returns=f["recent_z"], drawdown=drawdown,
+            extension=f["ext_atr"], max_ext=spec.max_ext_atr,
+            drawdown=drawdown if portfolio_drawdown is None else portfolio_drawdown, **leverage_parameters(DUAL_ALPHA_BETA),
         )
     s_c2 = sum((w * av) ** 2 for w, av in zip(raw_weights, ann_vols, strict=True))
     raw_port_vol = math.sqrt(max(s_c2, 1e-8)) * corr_mult
@@ -1471,16 +1475,83 @@ def _net_protective_stop(sleeves: dict[str, dict], sym: str, net_side: int) -> s
     return str(chosen)
 
 
+def _flex_units(pos):
+    # Upgrade existing sleeve state at its last assigned setting.
+    return D(pos.get("flex_units", D(pos["qty"]) * int(pos.get("leverage", 0))))
+
+
+def _adjust_sleeve(sleeves, sleeve_key, symbol, mark, proposed, desired_margin_units, quotes):
+    """Update one sleeve's signed gross units and the symbol-wide exchange setting atomically."""
+    pos = sleeves[sleeve_key]["positions"][symbol]
+    legs = [s["positions"][symbol] for s in sleeves.values() if symbol in s["positions"]]
+    level = proposed
+    for leg in legs:
+        if leg is not pos and not _flex_units(leg):
+            continue
+        side = 1 if D(leg["qty"]) > 0 else -1
+        level = min(level, holding_ceiling(side, mark, D(leg.get("flex_basis", leg["entry"])), D(leg["stop_px"]), SLIP_RATE))
+    if level < 1:
+        return
+    # Binance sees the net position, while the model must fund the gross legs
+    # of both sleeves even when they offset on the exchange.
+    gross = margin = own_gross = own_margin = D(0)
+    equity = sum(_sleeve_equity(s, quotes) for s in sleeves.values())
+    own_equity = _sleeve_equity(sleeves[sleeve_key], quotes)
+    if min(equity, own_equity) <= 0:
+        return
+    changing = False
+    for key, sleeve in sleeves.items():
+        for sym, leg in sleeve["positions"].items():
+            units = _flex_units(leg)
+            if not units:
+                continue
+            notional = abs(units) * D(quotes.get(sym, {}).get("price", leg["mark_px"]))
+            existing = int(leg["leverage"])
+            collateral = notional / (level if sym == symbol else existing)
+            gross += notional
+            margin += collateral
+            if key == sleeve_key:
+                own_gross += notional
+                own_margin += collateral
+            if sym == symbol and level != existing:
+                changing = True
+    cap = FLEX_GROSS_CAP[DUAL_ALPHA_BETA]
+    if changing and (margin > equity or gross > cap * equity):
+        return
+    current = _flex_units(pos)
+    held = abs(current) * mark
+    cost = SLIP_RATE + fee_rate_for(symbol) * (1 + SLIP_RATE)
+    desired = abs(desired_margin_units) * level * mark
+    for headroom, limit in ((cap * equity - gross, cap), ((equity - margin) * level, level),
+                            (cap * own_equity - own_gross, cap), ((own_equity - own_margin) * level, level)):
+        # The fill cost reduces the equity available to support its final notional.
+        room = held + headroom / (1 + limit * cost if headroom >= 0 else 1 - limit * cost)
+        desired = min(desired, max(D(0), room))
+    side = 1 if D(pos["qty"]) > 0 else -1
+    units = rebalance_quantity(current, side * desired / mark, mark)
+    if not current and not units:
+        return
+    delta = abs(units) * mark - held
+    post_equity = equity - abs(delta) * cost
+    if gross + delta > cap * post_equity + D("1e-12") or margin + delta / level > post_equity + D("1e-12"):
+        return
+    basis = D(pos.get("flex_basis", pos["entry"]))
+    pos["flex_basis"] = str(resized_basis(current, units, basis, mark * (1 + side * SLIP_RATE)))
+    for leg in legs:
+        leg.update(flex_units=str(units if leg is pos else _flex_units(leg)), leverage=level)
+
+
 def flexible_sleeve_positions(sleeves):
-    """Exclude rejected overlapping legs when projecting the two sleeves to one exchange position."""
+    """Project signed gross contracts from both sleeves into one base-margin target per symbol."""
     positions = {}
     for symbol in RESEARCH_FILL_ORDER:
-        legs = [s["positions"][symbol] for s in sleeves.values() if symbol in s["positions"]
-                and s["positions"][symbol].get("leverage", 0) > 0]
-        qty = sum((D(p["qty"]) for p in legs), D(0))
-        if qty:
-            stops = [D(p["stop_px"]) for p in legs if D(p["qty"]) * qty > 0]
-            positions[symbol] = (qty, D(legs[0]["mark_px"]), min(stops) if qty > 0 else max(stops), legs[0]["leverage"])
+        legs = [s["positions"][symbol] for s in sleeves.values() if symbol in s["positions"]]
+        units = sum((_flex_units(p) for p in legs), D(0))
+        if units:
+            active = [p for p in legs if _flex_units(p) * units > 0]
+            level = int(active[0]["leverage"])
+            stops = [D(p["stop_px"]) for p in active]
+            positions[symbol] = (units / level, D(active[0]["mark_px"]), min(stops) if units > 0 else max(stops), level)
     return positions
 
 
@@ -1789,79 +1860,30 @@ def advance(
     any_boundary_attempted = False
     any_boundary_computed = False
 
+    # Both sleeves observe the same boundary book. A later stop in one sleeve must
+    # not change the other sleeve's leverage or drawdown at the earlier opening price.
+    end_s = hour_now
+    due = {spec.key for spec in SLEEVE_SPECS if native_in_snaps and now <= end_s + PORTFOLIO_WINDOW_MS
+           and end_s % (spec.eval_hours * HOUR) == 0 and sleeves[spec.key].get("decision", 0) != end_s}
+    active_native = [sym for sym in native_in_snaps if due and not _is_proven_closed_at_boundary(
+        snapshots[sym], closed_1m_by_sym[sym], end_s, now)]
+    bpx = _get_boundary_px(end_s) if due else {}
+    all_fresh = bool(active_native) and all(_hourly_is_fresh_for(snapshots[s], end_s) for s in active_native)
+    ready = all_fresh and (now >= end_s + MINUTE or all(s in bpx for s in active_native))
     for spec in SLEEVE_SPECS:
         s_state = sleeves[spec.key]
         _settle_pending_funding_claims(s_state, snapshots, now, account)
-
-        period_ms = spec.eval_hours * HOUR
-        end_s = (now // period_ms) * period_ms
-        in_window = (
-            bool(native_in_snaps)
-            and end_s <= now <= end_s + PORTFOLIO_WINDOW_MS
-            and int(s_state.get("decision", 0)) != end_s
-        )
-
-        if not in_window:
-            eq_s = _sleeve_equity(s_state, valid_quotes)
-            pk_s = D(s_state.get("peak_equity", s_state["initial_cap"]))
-            if eq_s > pk_s:
-                s_state["peak_equity"] = str(eq_s)
+        if ready:
             for ev in _advance_sleeve_stops_and_funding(
                 s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
+                max_bar_ts=end_s - MINUTE, allow_live=False, funding_cutoff_min=end_s,
             ):
                 _emit(ev)
+
+    for spec in SLEEVE_SPECS:
+        if spec.key not in due or not ready:
             continue
-
-        # Exclude symbols explicitly proven closed at `end_s` from blocking active symbols' freshness/readiness.
-        proven_closed = {
-            s for s in native_in_snaps
-            if _is_proven_closed_at_boundary(snapshots[s], closed_1m_by_sym[s], end_s, now)
-        }
-        active_native = [s for s in native_in_snaps if s not in proven_closed]
-        bpx = _get_boundary_px(end_s)
-        all_fresh = (
-            bool(active_native)
-            and all(_hourly_is_fresh_for(snapshots[s], end_s) for s in active_native)
-        )
-        boundary_ready = (now >= end_s + MINUTE) or all(s in bpx for s in active_native)
-
-        if not all_fresh or not boundary_ready:
-            # Wait for fresh signals, NEVER delay protection: keep monitoring held positions forward in time.
-            # If a protective exit fires post-boundary, mark this boundary skipped to prevent time-travel/double-exit.
-            eq_s = _sleeve_equity(s_state, valid_quotes)
-            pk_s = D(s_state.get("peak_equity", s_state["initial_cap"]))
-            if eq_s > pk_s:
-                s_state["peak_equity"] = str(eq_s)
-            wait_fills = _advance_sleeve_stops_and_funding(
-                s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
-            )
-            for ev in wait_fills:
-                _emit(ev)
-            if wait_fills:
-                s_state["decision"] = end_s
-                last_audit[spec.key] = {
-                    "end": end_s,
-                    "skipped": "POST_BOUNDARY_PROTECTIVE_FILL",
-                    "wait_reason": "STALE_HOURLY" if not all_fresh else "BOUNDARY_BAR_UNREADY",
-                }
-                audit_updated = True
-            continue
-
-        # Phase 1: Advance strictly pre-boundary bars (`< end_s`) & funding up to `end_s` (settlement precedes open).
-        for ev in _advance_sleeve_stops_and_funding(
-            s_state,
-            spec,
-            snapshots,
-            valid_quotes,
-            ext_maps,
-            now,
-            account,
-            max_bar_ts=end_s - MINUTE,
-            allow_live=False,
-            funding_cutoff_min=end_s,
-        ):
-            _emit(ev)
-
+        s_state = sleeves[spec.key]
         any_boundary_attempted = True
 
         # Phase 2: Rebalance at exact boundary open `O[end_s]`.
@@ -1904,7 +1926,8 @@ def advance(
 
             eq_quotes = {sym: {"price": str(bpx[sym]), "timestamp": end_s} for sym in bpx}
             for sym, q in valid_quotes.items():
-                eq_quotes.setdefault(sym, q)
+                if int(q["timestamp"]) <= end_s:
+                    eq_quotes.setdefault(sym, q)
             eq_s = _sleeve_equity(s_state, eq_quotes)
             pk_s = max(D(s_state.get("peak_equity", s_state["initial_cap"])), eq_s)
             s_state["peak_equity"] = str(pk_s)
@@ -1930,12 +1953,18 @@ def advance(
                 if (has_explicit_eligible and sym not in eligible) or sym not in bpx
             }
 
+            portfolio_equity = sum((_sleeve_equity(s, eq_quotes) for s in sleeves.values()), D(0))
+            portfolio_peak = max(D(state.get("portfolio_peak", initial_equity)), portfolio_equity)
+            state["portfolio_peak"] = str(portfolio_peak)
+            held_distances = {(sym, side): float(side * (bpx[sym] - D(s_state["positions"][sym]["stop_px"])) / bpx[sym])
+                              for sym, side in incumbents.items()}
             targets, audit = select_sleeve_targets(
                 f_map,
                 spec,
                 incumbents,
                 blocked_new=blocked_new,
-                drawdown=dd_s,
+                drawdown=dd_s, held_distances=held_distances,
+                portfolio_drawdown=float(1 - portfolio_equity / portfolio_peak),
                 frozen_clusters=frozen_clusters,
                 frozen_gross_weight=frozen_gw,
                 max_picks=max(0, spec.top_k - len(frozen_syms)),
@@ -1963,6 +1992,25 @@ def advance(
                         sleeve=spec.key, symbol=sym, dq=-qty, exec_price=exec_p, fee=fee,
                         reason=rsn, event_time=end_s, quote_time=end_s,
                     ))
+
+            peer_positions = sleeves["beta" if spec.key == "alpha" else "alpha"]["positions"]
+            for sym in targets.keys() & peer_positions.keys():
+                peer = peer_positions[sym]
+                peer_units = _flex_units(peer)
+                if peer_units:
+                    side = 1 if peer_units > 0 else -1
+                    ceiling = holding_ceiling(side, bpx[sym], D(peer.get("flex_basis", peer["entry"])),
+                                              D(peer["stop_px"]), SLIP_RATE)
+                    audit[sym]["leverage"] = min(audit[sym]["leverage"], ceiling)
+            frozen_flex = sum(abs(_flex_units(s_state["positions"][sym])) * D(s_state["positions"][sym]["mark_px"])
+                              for sym in frozen_syms)
+            available_gross = max(0., FLEX_GROSS_CAP[DUAL_ALPHA_BETA] - float(frozen_flex / eq_s)) if eq_s > 0 else 0.
+            desired_gross = sum(abs(w) * audit[sym]["leverage"] for sym, w in targets.items())
+            gross_scale = min(1., available_gross / desired_gross) if desired_gross else 1.
+            for sym in incumbents:
+                if sym in targets and sym in s_state["positions"]:
+                    margin_units = D(str(targets[sym] * gross_scale)) * eq_s / bpx[sym]
+                    _adjust_sleeve(sleeves, spec.key, sym, bpx[sym], audit[sym]["leverage"], margin_units, eq_quotes)
 
             # Open new positions (`open_close_only=True`) in research symbol order within post-fee <= 1.00x sleeve cap
             for sym in RESEARCH_FILL_ORDER:
@@ -2008,14 +2056,9 @@ def advance(
                 stop_px = exec_p - D(side) * D(str(spec.sl_r)) * r_px
                 # Start `peak_bar = end_s - MINUTE` and `live_quote_time = end_s - 1` so the opening minute
                 # itself is fully monitored; `last_funding_min = end_s` excludes same-minute pre-open settlement.
-                level = audit[sym]["leverage"]
-                peer = sleeves["beta" if spec.key == "alpha" else "alpha"]["positions"].get(sym, {})
-                shared = int(peer.get("leverage", 0))
-                if shared:
-                    level = shared if shared <= level else 0
                 s_state["positions"][sym] = {
                     "qty": str(qty),
-                    "leverage": level,
+                    "leverage": 0,
                     "entry": str(exec_p),
                     "opened": end_s,
                     "r_px": str(r_px),
@@ -2036,6 +2079,7 @@ def advance(
                     "ext_atr_hour": end_s,
                     "mark_px": str(exec_p),
                 }
+                _adjust_sleeve(sleeves, spec.key, sym, raw_px, audit[sym]["leverage"], qty * D(str(gross_scale)), eq_quotes)
                 _emit(FillEvent(
                     sleeve=spec.key, symbol=sym, dq=qty, exec_price=exec_p, fee=fee,
                     reason="ENTRY", event_time=end_s, quote_time=end_s,
@@ -2051,12 +2095,22 @@ def advance(
             audit_updated = True
             account.decision = max(int(account.decision or 0), end_s)
 
-        # Phase 3: Monitor opening minute `end_s` and all subsequent bars/quotes up to `now`.
+    # Apply opening-minute and later protection after both boundary decisions, including
+    # on ticks when data is still arriving. A stop during a wait prevents a later rewind.
+    for spec in SLEEVE_SPECS:
+        s_state = sleeves[spec.key]
+        if spec.key not in due or not ready:
+            s_state["peak_equity"] = str(max(D(s_state.get("peak_equity", s_state["initial_cap"])),
+                                             _sleeve_equity(s_state, valid_quotes)))
         _ensure_ext_maps(set(s_state["positions"]))
-        for ev in _advance_sleeve_stops_and_funding(
-            s_state, spec, snapshots, valid_quotes, ext_maps, now, account,
-        ):
+        events = _advance_sleeve_stops_and_funding(s_state, spec, snapshots, valid_quotes, ext_maps, now, account)
+        for ev in events:
             _emit(ev)
+        if events and spec.key in due and not ready:
+            s_state["decision"] = end_s
+            last_audit[spec.key] = {"end": end_s, "skipped": "POST_BOUNDARY_PROTECTIVE_FILL",
+                                    "wait_reason": "STALE_HOURLY" if not all_fresh else "BOUNDARY_BAR_UNREADY"}
+            audit_updated = True
 
     if any_boundary_computed or audit_updated:
         state["last_decision"] = last_audit
@@ -2069,5 +2123,7 @@ def advance(
     _apply_fill_events_to_net_trades(
         session, account, open_trades, [item[3] for item in fill_events], sleeves, valid_quotes, now,
     )
+    state["portfolio_peak"] = str(max(D(state.get("portfolio_peak", initial_equity)),
+                                      sum((_sleeve_equity(s, valid_quotes) for s in sleeves.values()), D(0))))
     state["sleeves"] = sleeves
     account.signal_state = state

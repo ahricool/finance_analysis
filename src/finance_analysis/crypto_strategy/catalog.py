@@ -11,7 +11,7 @@ TURTLE = "turtle_border_pyramid_1x"
 DUAL_ALPHA_BETA = "fa_dual_alpha_beta_1x"
 
 TRADFI = "soxl_us_open_micro_flag_1x"
-RESEARCH_ROUND = "2026-12-11-codex-fa-1to20x-refactor/v2"
+RESEARCH_ROUND = "2026-12-11-codex-fa-1to20x-refactor/v3"
 _METRICS = json.loads(Path(__file__).with_name("research_v2.json").read_text())
 
 
@@ -92,12 +92,23 @@ _PRESET_OVERRIDES = {
 }
 
 
+FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 3, CORR_SWING: 6, TURTLE: 2, TRADFI: 3}
+RISK_BUDGET_SL = {DUAL_ALPHA_BETA: .34, CORR_SWING: .30, TURTLE: .24, TRADFI: .34}
+
+
+def leverage_parameters(key):
+    return {"risk_budget_sl": RISK_BUDGET_SL[key], "brake_start": .10 if key == TRADFI else .05,
+            "brake_full": .25 if key == TRADFI else .22, "brake_floor": .25}
+
+
 def config(key):
     return {
         "strategy_type": key,
         "declared_symbols": CATALOG[key]["declared_symbols"],
         "name": SIMULATION_CATALOG[key]["name"],
         "direction": "BOTH",
+        "adjust_mode": "B" if key in (DUAL_ALPHA_BETA, CORR_SWING) else "A",
+        "leverage_parameters": leverage_parameters(key),
         **_PRESET_OVERRIDES[key],
     }
 
@@ -108,7 +119,6 @@ _IDENTITY = {
     TURTLE: ("B2_Channel_Pyramid", "通道突破"),
     TRADFI: ("TradFi_EMA72_Recovery_4h", "跨周期趋势恢复"),
 }
-FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 2, CORR_SWING: 4, TURTLE: 2, TRADFI: 2}
 
 
 def strategy_metadata(key):
@@ -135,7 +145,7 @@ def strategy_rules(key):
         exit_rule = "触及通道保护价清仓。"
         stop = "Wilder 20 日 ATR 为 N，2N 保护与反向 10 日边界单向收紧。"
         profit = "随 10 日通道追踪盈利。"
-        sizing = "每单位承担权益 0.75% 的 2N 风险，单合约基础保证金最多 35%，三个单元的杠杆乘数为 0.55、1、1.4。"
+        sizing = "每单位承担权益 0.75% 的 2N 风险，单合约基础保证金最多 35%，三个单元的杠杆乘数为 0.65、1.15、1.50。"
     else:
         stop = f"初始保护距离 {float(cfg['sl_r']):g}R。"
         profit = (f"浮盈 {float(cfg['t1_trig_r']):g}R 锁定 {float(cfg['t1_lock_r']):g}R，"
@@ -148,7 +158,7 @@ def strategy_rules(key):
             exit_rule = f"持仓分低于各自阈值 {alpha.hold_th:.2f} / {beta.hold_th:.2f}、方向反转或排名淘汰时退出。"
             stop += "Alpha 用方向性半波动，Beta 用 Yang–Zhang 风险。"
             sizing = (f"两个等额袖套分别复利，单席上限 {alpha.max_slot_lev:.0%} / {beta.max_slot_lev:.0%}。"
-                      "灵活模式中同合约后开袖套沿用兼容的已有倍数，无法共用则跳过该袖套的新仓。")
+                      "两袖套共享合约倍数，按各自的保护价、持仓成本与当前标记价取共同安全上限。")
         else:
             entry = ("12h 多尺度趋势结合回调恢复、压缩突破、订单流及资金费。" if key == CORR_SWING else
                      "对数 EMA24/120 确定方向，72h 波动归一化强度超过 0.20。前六小时曾在 EMA72 逆侧，现已收复且近三小时收益同向。")
@@ -158,14 +168,18 @@ def strategy_rules(key):
                       f"目标波动率 {cfg['target_port_vol']:.0%}。")
             if key == TRADFI:
                 stop += "风险单位为小时波动率乘 √24，限制在 0.7%–13%。"
-        sizing += " 品种基准为头部币 3、XAU/QQQ/SPY/EWY 12、其余 5，再按确信度、方向共识、24h 波动与实测组合相关性定档。"
+        sizing += " A3_Core_Auto 以风险预算除以保护距离，再按确信度、方向共识、伸展程度与组合相关性调整。"
+    policy = cfg["leverage_parameters"]
+    sizing += f" 风险预算 {policy['risk_budget_sl']:.2f}。"
+    sizing += ("模式 B 在决策时重新定档，目标名义仓位偏离现仓达到 15% 时调仓，带内仅核对杠杆。"
+               if cfg["adjust_mode"] == "B" else "模式 A 在入场时定档。" if key == TRADFI else "模式 A 在入场及金字塔加仓时定档，风险预算乘以 7.2。")
     meta = strategy_metadata(key)
     rows = [
         ("entry", "进场条件", entry), ("exit", "退出条件", exit_rule),
         ("stop_loss", "止损条件", stop), ("take_profit", "止盈条件", profit),
         ("sizing", "仓位与风险控制", sizing + meta["exposure"]
-         + " 回撤从 10% 至 25% 时，倍数乘数线性降至 0.25。双倍止损距离和维持保证金共同限制倍数，个股最高 10×。"),
-        ("execution", "执行口径", "模拟按基础保证金权重建仓。Demo / Live 新增风险前核对交易所杠杆档位与确认倍数，保证金最多占权益 100%。"),
+         + f" 回撤从 {policy['brake_start']:.0%} 至 {policy['brake_full']:.0%} 时，倍数乘数线性降至 {policy['brake_floor']:.2f}。双倍止损距离和维持保证金共同限制倍数，个股最高 10×。"),
+        ("execution", "执行口径", "模拟按基础保证金权重建仓。Demo / Live 可在持仓中直接调整杠杆，确认后加减仓；调低倍数前保证金不足时先减仓，平仓优先。保证金最多占权益 100%。"),
         ("research", "研究来源", f"{RESEARCH_ROUND} · {_IDENTITY[key][0]}。15 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
          "8 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。"),
     ]

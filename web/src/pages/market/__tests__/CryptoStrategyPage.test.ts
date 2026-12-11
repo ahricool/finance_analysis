@@ -20,18 +20,18 @@ it('renders code-owned historical results, detail metadata, and structured rules
       description: '每 12 小时按相关性和风险预算选择最多四个合约',
       backtest: null,
       declared_symbols: ['BTCUSDT', 'SPYUSDT'],
-      research: { windows_3_5_10d: { flexible: windows, fixed_1x: windows }, flexible_avg_leverage: 1.47, flexible_max_leverage: 8, fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 32.95, max_dd_pct: 32.63, sharpe: 0.90, calmar: 1.01, eval_minutes: 720, scope: '相关性波段 12h M02 · 15 个合约' },
+      research: { windows_3_5_10d: { flexible: windows, fixed_1x: windows }, flexible_avg_leverage: 2.17, flexible_max_leverage: 16, fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 180.52, max_dd_pct: 19.86, sharpe: 2.11, calmar: 9.09, eval_minutes: 720, scope: '相关性波段 12h M02 · 15 个合约' },
       metadata: {
         strategy_key: 'fa_corr_swing_12h_1x',
         name: 'FA 相关性波段 12h',
         research_id: 'M02_RealizedCorr_Only',
-        research_round: '2026-12-11-codex-fa-1to20x-refactor/v2',
+        research_round: '2026-12-11-codex-fa-1to20x-refactor/v3',
         research_url: 'https://data.ahri.cool/research/2026-11-30-futures-review-opt/',
         category: '12h 实测相关性风险预算波段',
         direction: '多空双向（单向净仓）',
-        cadence: '每 12 小时整点评估选仓 · 每 5 秒止损/棘轮盯市',
+        cadence: '每 12 小时重估杠杆，名义偏差达到 15% 时调仓 · 每 5 秒止损/棘轮盯市',
         universe: '15 个声明合约',
-        exposure: '总敞口上限 1.00× · 单槽上限 42%',
+        exposure: '灵活毛敞口上限 6× · 单槽上限 42%',
         summary: '对应 2026-11-30 二次复核锁定的单擎冠军 M02。',
       },
       rules: [
@@ -48,14 +48,14 @@ it('renders code-owned historical results, detail metadata, and structured rules
   const rows = wrapper.findAll('article');
   expect(rows).toHaveLength(2);
   expect(rows[0].text()).toContain('fa_corr_swing_12h_1x');
-  expect(rows[0].text()).toContain('+32.95%');
+  expect(rows[0].text()).toContain('+180.52%');
   expect(rows[0].text()).toContain('固定 1× 年化');
-  expect(rows[0].findAll('dd.text-market-up').map(cell => cell.text())).toEqual(['+32.95%', '+25.23%']);
-  expect(rows[0].findAll('dd.text-amber-700').map(cell => cell.text())).toContain('32.63%');
-  expect(rows[0].text()).toContain('1.47× / 8×');
+  expect(rows[0].findAll('dd.text-market-up').map(cell => cell.text())).toEqual(['+180.52%', '+25.23%']);
+  expect(rows[0].findAll('dd.text-amber-700').map(cell => cell.text())).toContain('19.86%');
+  expect(rows[0].text()).toContain('2.17× / 16×');
   expect(rows[0].text()).toContain('声明标的池 · 2');
   expect(rows[0].text()).toContain('SPYUSDT');
-  expect(rows[0].text()).toContain('0.90');
+  expect(rows[0].text()).toContain('2.11');
   for (const day of [3, 5, 10]) expect(rows[0].text()).toContain(day + '日收益 / 最大回撤');
   expect(rows[0].text()).toContain('2.75% / 1.25%');
   expect(rows[0].text()).toContain('滚动中位 · 20 窗');

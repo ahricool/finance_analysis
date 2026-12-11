@@ -16,6 +16,7 @@ from finance_analysis.crypto_strategy import dual_alpha_beta, tradfi_trend_recov
 from finance_analysis.crypto_strategy.catalog import (
     CORR_SWING,
     DUAL_ALPHA_BETA,
+    FLEX_GROSS_CAP,
     INTERVAL_SECONDS,
     SIMULATION_CATALOG,
     SYMBOL,
@@ -26,6 +27,7 @@ from finance_analysis.crypto_strategy.catalog import (
     strategy_metadata,
     strategy_rules,
 )
+from finance_analysis.crypto_strategy.flexible_leverage import holding_ceiling, rebalance_quantity, resized_basis
 from finance_analysis.database import DatabaseManager
 from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.notification import simulation as alerts
@@ -472,6 +474,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         if hourly:
             bars = dual_alpha_beta._parse_hourly_bars(hourly, end)
             closes[sym] = {b[0] + fa_core.HOUR: b[4] for b in bars if b[6] > 0}
+    held_distances = {}
+    if strategy == CORR_SWING:
+        for sym, trade in rebalanceable.items():
+            stop = (trade.profile or {}).get("stop_price")
+            if stop is not None:
+                mark = D(valid_quotes[sym]["price"])
+                held_distances[sym] = float(incumbents[sym] * (mark - D(stop)) / mark)
     levels = {}
     targets = fa_core.select_portfolio(
         scored,
@@ -482,7 +491,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         initial_pair_groups=frozen_pgs,
         blocked_symbols=frozen_syms | unexecutable_new,
         hourly_closes=closes,
-        leverages=levels,
+        leverages=levels, held_distances=held_distances,
         end=end,
         drawdown=drawdown,
     )
@@ -560,6 +569,31 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             slot_caps[sym] = s_cap
             desired_notional[sym] = min(D(str(f"{abs(w):.8f}")), s_cap) * equity
 
+    # The 1× ledger retains its original open/close sizing. Store the flexible
+    # contract count separately so Mode B can resize without changing fixed accounts.
+    flex_scale = D(1)
+    if strategy == CORR_SWING:
+        gross = sum((abs(D(str(w))) * levels.get(sym, 0) for sym, w in targets.items()), D(0))
+        frozen_units_gross = sum(abs(D((t.profile or {}).get("flex_units", t.quantity * int((t.profile or {}).get("leverage", 0)))))
+                                 * _trade_mark_price(t) for t in frozen_trades)
+        available_gross = max(D(0), equity * FLEX_GROSS_CAP[strategy] - frozen_units_gross)
+        if gross and equity > 0:
+            flex_scale = min(D(1), available_gross / (equity * gross))
+        for sym, trade in rebalanceable.items():
+            profile = dict(trade.profile or {})
+            if sym not in desired_notional or not profile.get("stop_price"):
+                continue
+            mark = D(valid_quotes[sym]["price"])
+            side = incumbents[sym]
+            basis = D(profile.get("flex_basis", trade.entry))
+            level = min(levels.get(sym, 0), holding_ceiling(side, mark, basis, D(profile["stop_price"]),
+                                                           dual_alpha_beta.SLIP_RATE))
+            if level:
+                held_units = D(profile.get("flex_units", trade.quantity * int(profile.get("leverage", 0))))
+                desired_units = side * desired_notional[sym] * flex_scale * level / mark
+                units = rebalance_quantity(held_units, desired_units, mark)
+                basis = resized_basis(held_units, units, basis, mark * (1 + side * dual_alpha_beta.SLIP_RATE))
+                trade.profile = {**profile, "leverage": level, "flex_units": str(units), "flex_basis": str(basis)}
     reserved = frozen_gross
     if settings.get("open_close_only", False):
         # Preserve original size and ratchet on retained legs; allocate only remaining capacity to new legs.
@@ -723,6 +757,10 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 signed_quantity=signed_qty,
             )
             prof["leverage"] = levels.get(sym, 1)
+            if strategy == CORR_SWING:
+                side = 1 if w > 0 else -1
+                prof["flex_basis"] = str(px * (1 + side * dual_alpha_beta.SLIP_RATE))
+                prof["flex_units"] = str(signed_qty * flex_scale * prof["leverage"])
             prof["mark_price"] = str(px)
             prof["mark_time"] = q_ts
             session.add(SimulationTrade(
@@ -779,14 +817,25 @@ def publish_allocation(session, strategy, now):
     old = account.allocation or {}
     sleeves = (account.signal_state or {}).get("sleeves") if strategy == DUAL_ALPHA_BETA else None
     flex_positions = dual_alpha_beta.flexible_sleeve_positions(sleeves) if sleeves else {}
+    if strategy == CORR_SWING:
+        for row in rows:
+            profile = row.profile or {}
+            level = int(profile.get("leverage", 0))
+            if level and profile.get("stop_price"):
+                units = D(profile.get("flex_units", row.quantity * level))
+                flex_positions[row.symbol] = (units / level, _trade_mark_price(row), D(profile["stop_price"]), level)
+    separate_flex = bool(sleeves) or strategy == CORR_SWING
     flex_quantities = {s: str(q.normalize()) for s, (q, _, _, _) in flex_positions.items()}
     quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
     window_changed = strategy == CORR_SWING and old.get("decision") != account.decision
     qty_changed = not old or quantities != old.get("quantities") or any(
         "leverage" not in target for target in old.get("targets", {}).values())
     stops_changed = bool(old) and not qty_changed and not window_changed and _stops_tightened(old.get("targets") or {}, rows)
-    if sleeves:
-        qty_changed = qty_changed or flex_quantities != old.get("flexible_quantities")
+    if separate_flex:
+        qty_changed = qty_changed or flex_quantities != old.get("flexible_quantities") or any(
+            old.get("flexible_targets", {}).get(sym, {}).get("leverage") != level
+            for sym, (_, _, _, level) in flex_positions.items()
+        )
         flex_stops_changed = any(str(stop) != old.get("flexible_targets", {}).get(s, {}).get("stop_price")
                                  for s, (_, _, stop, _) in flex_positions.items())
         if qty_changed:
@@ -805,9 +854,9 @@ def publish_allocation(session, strategy, now):
             if stop is not None and _row_stop_tightened(old_targets, row):
                 updated_targets[row.symbol]["stop_price"] = str(stop)
                 changed = True
-        if sleeves:
-            old = {**old, "flexible_targets": {s: {**t, "stop_price": str(flex_positions[s][2])}
-                                              for s, t in old.get("flexible_targets", {}).items() if s in flex_positions}}
+        if separate_flex:
+            old = {**old, "flexible_targets": {s: ({**t, "stop_price": str(flex_positions[s][2])} if s in flex_positions else t)
+                                              for s, t in old.get("flexible_targets", {}).items()}}
             changed = True
         if changed:
             account.allocation = {**old, "targets": updated_targets}
@@ -830,20 +879,40 @@ def publish_allocation(session, strategy, now):
         target["leverage"] = max(1, min(20, level))
         target["flexible_eligible"] = level > 0 and profile.get("stop_price") is not None
         target["stop_price"] = profile.get("stop_price")
-        changed = old_quantities.get(row.symbol) != quantities[row.symbol]
         previous = old_targets.get(row.symbol, {})
+        changed = old_quantities.get(row.symbol) != quantities[row.symbol]
         target["qty_revision"] = revision if changed else int(previous.get("qty_revision") or old_rev or revision)
         targets[row.symbol] = target
     allocation = {"revision": revision, "decision": account.decision, "quantities": quantities, "targets": targets}
-    if sleeves:
+    if separate_flex:
+        # M02 used the common allocation before v3. Preserve its last instruction
+        # across a restart until a decision actually changes units or leverage.
+        prior_targets = old.get("flexible_targets", old_targets if strategy == CORR_SWING else {})
+        prior_quantities = old.get("flexible_quantities", old_quantities if strategy == CORR_SWING else {})
         flex_targets = {}
         for symbol, (qty, px, stop, level) in flex_positions.items():
             if equity <= 0 or symbol not in session.info.get("eligible_symbols", flex_positions):
                 continue
-            previous = old.get("flexible_targets", {}).get(symbol, {})
-            same_qty = old.get("flexible_quantities", {}).get(symbol) == flex_quantities[symbol]
-            flex_targets[symbol] = {"weight": str(qty * px / equity), "price": str(px), "stop_price": str(stop),
-                                    "leverage": level, "qty_revision": previous.get("qty_revision", revision) if same_qty else revision}
+            previous = prior_targets.get(symbol, {})
+            previous_qty = prior_quantities.get(symbol)
+            if previous_qty == flex_quantities[symbol] and level == previous.get("leverage"):
+                flex_targets[symbol] = {**previous, "stop_price": str(stop)}
+                continue
+            weight = str(qty * px / equity)
+            flex_targets[symbol] = {"weight": weight, "price": str(px), "stop_price": str(stop), "leverage": level,
+                                    "qty_revision": revision}
+            if previous_qty is not None and previous.get("leverage"):
+                # Apply the band to the exchange account after its own sizing and lot rounding.
+                # A sleeve entry or exit still passes through to the net contract position.
+                flex_targets[symbol]["rebalance"] = (symbol in quantities and
+                                                     quantities[symbol] == old_quantities.get(symbol))
+                # Multiplying a repeating margin quantity back by its setting may round at Decimal precision.
+                old_units = D(previous_qty) * previous["leverage"]
+                if abs(qty * level - old_units) <= abs(old_units) * D("1e-24"):
+                    flex_targets[symbol]["hold_quantity"] = True
+        if strategy == CORR_SWING:
+            # Legacy holdings without a usable stop retain their target until the next scored decision.
+            flex_targets.update({s: t for s, t in targets.items() if s not in flex_positions and not t["flexible_eligible"]})
         allocation.update(flexible_targets=flex_targets, flexible_quantities=flex_quantities)
     account.allocation = allocation
 

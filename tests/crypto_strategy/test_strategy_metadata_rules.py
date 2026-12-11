@@ -46,9 +46,9 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
         assert by_key[key]["rules"] == rules
 
     assert "S1_DualAlphaBeta_50_50" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_id"]
-    assert "2026-12-11-codex-fa-1to20x-refactor/v2" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
+    assert "2026-12-11-codex-fa-1to20x-refactor/v3" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
     assert "M02_RealizedCorr_Only" in by_key[CORR_SWING]["metadata"]["research_id"]
-    assert "2026-12-11-codex-fa-1to20x-refactor/v2" in by_key[CORR_SWING]["metadata"]["research_round"]
+    assert "2026-12-11-codex-fa-1to20x-refactor/v3" in by_key[CORR_SWING]["metadata"]["research_round"]
     assert "B2_Channel_Pyramid" in by_key[TURTLE]["metadata"]["research_id"]
 
 

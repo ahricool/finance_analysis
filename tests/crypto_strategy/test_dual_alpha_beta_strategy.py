@@ -1798,3 +1798,30 @@ def test_pending_funding_claim_survives_over_2h_restart_until_cache_covers_windo
         assert acct.signal_state["sleeves"]["alpha"]["pending_funding"] == []
         assert abs(acct.realized - Decimal("-0.24")) < Decimal("1e-9")
         _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps_warm["BTCUSDT"]["quote"]})
+
+
+def test_shared_leverage_observes_both_sleeves_before_opening_minute_stop(db, monkeypatch):
+    factory, _ = db
+    end = (1_796_000_000_000 // DAY) * DAY
+    now = end + MINUTE + 5000
+    symbol = "BTCUSDT"
+    rows = _make_hourly_series(end, drift=.0012, vol=.003, buy_ratio=.66)
+    opening = rows[-1]["close"]
+    snap = {"symbol": symbol, "quote": {"price": str(opening), "timestamp": now},
+            "bars": [_make_1m_bar(end, opening, opening, opening * .5, opening)],
+            "hourly": rows, "hourly_synced_at": end, "daily": [], "funding_history": []}
+    peer_units = []
+    original = dab._adjust_sleeve
+    def observe(sleeves, sleeve_key, sym, *args):
+        if sleeve_key == "beta":
+            peer = sleeves["alpha"]["positions"].get(sym)
+            peer_units.append(Decimal(peer["flex_units"]) if peer else Decimal(0))
+        return original(sleeves, sleeve_key, sym, *args)
+    monkeypatch.setattr(dab, "_adjust_sleeve", observe)
+    with factory.begin() as session:
+        session.add(FuturesContract(symbol=symbol, category="COIN"))
+        session.flush()
+        advance_portfolio(session, DUAL_ALPHA_BETA, {symbol: snap}, now)
+        account = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert len(peer_units) == 1 and peer_units[0] > 0
+        assert all(symbol not in sleeve["positions"] for sleeve in account.signal_state["sleeves"].values())

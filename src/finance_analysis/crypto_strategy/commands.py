@@ -123,6 +123,15 @@ def _auto_leverage_current(session, env, switch, period_id, revision, symbol):
             and 0 <= utc_now().timestamp() * 1000 - stamp <= 180_000)
 
 
+def _budget_write_pending(session, env):
+    # An outstanding increase or a sent leverage change can consume the same free collateral.
+    return session.scalar(select(Command.id).where(
+        Command.environment == env, Command.status.in_(PENDING),
+        ((Command.action == "MARKET") & Command.payload["reduce_only"].as_boolean().is_not(True))
+        | ((Command.action == "LEVERAGE") & (Command.status != "QUEUED") & Command.payload["automatic"].as_boolean().is_(True)),
+    ).limit(1))
+
+
 def queue_auto_leverage(env, model, symbol, value):
     if type(value) is not int or not 1 <= value <= 20:
         raise ValueError("无效策略杠杆")
@@ -134,7 +143,7 @@ def queue_auto_leverage(env, model, symbol, value):
         existing = session.get(Command, key)
         if existing:
             return as_dict(existing) if existing.status == "QUEUED" else None
-        if session.scalar(select(Command.id).where(
+        if _budget_write_pending(session, env) or session.scalar(select(Command.id).where(
             Command.environment == env, Command.symbol == symbol, Command.status.in_(PENDING),
         ).limit(1)):
             return None
@@ -156,6 +165,8 @@ def claim_leverage(env, key):
             session, env, switch, row.period_id, row.revision, row.symbol,
         ):
             row.status, row.reason, row.updated_at = "BLOCKED", "策略或账户设置已变化", utc_now()
+            return False
+        if row.payload.get("automatic") and _budget_write_pending(session, env):
             return False
         if row.payload.get("batch_id") or row.payload.get("automatic"):
             period = selection(session, env)
@@ -316,18 +327,15 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
                 return None
             if (now.timestamp() * 1000 - effective_rev) > 180_000:
                 return None
-            # A pending market increase may still fill after the latest margin snapshot.
-            if session.scalar(select(Command.id).where(
-                Command.environment == env, Command.action == "MARKET", Command.status.in_(PENDING),
-                Command.payload["reduce_only"].as_boolean().is_not(True),
-            ).limit(1)):
+            if _budget_write_pending(session, env):
                 return None
         if env == "live" and not switch.enabled:
             return None
         blocking = TRACKED if protection else PENDING
-        if session.scalar(select(Command.id).where(
-            Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking),
-        ).limit(1)):
+        blockers = select(Command.id).where(Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking))
+        if payload["reduce_only"] and not protection and (leg in ("exit", "trim_before_leverage") or Decimal(payload.get("weight", 1)) == 0):
+            blockers = blockers.where(Command.action != "LEVERAGE")
+        if session.scalar(blockers.limit(1)):
             return None
         key = exchange_key(env, period.id, model["revision"], symbol, leg)
         existing = session.get(Command, key)

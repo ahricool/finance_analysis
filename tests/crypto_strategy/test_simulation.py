@@ -933,3 +933,71 @@ def test_tradfi_recovery_publishes_only_active_declared_contract_and_protects_ex
         trade = session.scalar(select(SimulationTrade))
         assert trade.closed == now + 5000 and trade.profit < 0
     engine.dispose()
+
+
+def test_m02_holding_reprices_on_12h_boundary_and_only_resizes_at_deadband(monkeypatch):
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    sessions = _prod_session_factory(engine)
+    symbol = "BTCUSDT"
+    end = 22_000 * 720 * sim.MINUTE
+    opened = end - sim.MINUTE
+    choices = iter([(3, .14), (3, .15333334), (3, .14)])
+    def choose(scored, incumbents, settings, **kwargs):
+        assert incumbents == {symbol: 1}
+        assert kwargs["held_distances"][symbol] > 0
+        level, weight = next(choices)
+        kwargs["leverages"][symbol] = level
+        return {symbol: weight}
+    monkeypatch.setattr(sim.fa_core, "select_portfolio", choose)
+    with sessions.begin() as session:
+        account = SimulationAccount(strategy=sim.CORR_SWING, started=opened, evaluated=opened,
+                                    realized=D(0), status="RUNNING")
+        profile = sim.fa_core.exit_profile(.03, sim.config(sim.CORR_SWING), D(100),
+                                           entry_time=opened, signed_quantity=D(2))
+        session.add_all([account, SimulationTrade(strategy=sim.CORR_SWING, symbol=symbol, opened=opened,
+                         quantity=D(2), entry=D(100), stage=0, profile={
+                             **profile, "mark_price": "100", "mark_time": opened, "leverage": 2,
+                         })])
+        sim.publish_allocation(session, sim.CORR_SWING, opened)
+    for i, expected_units in enumerate([D(4), D("4.6000002"), D("4.6000002")]):
+        boundary = end + i * 720 * sim.MINUTE
+        now = boundary + 20_000
+        snap = _make_trending_snapshot(symbol, boundary, slope=0.)
+        snap["quote"] = {"price": 100., "timestamp": now}
+        with sessions.begin() as session:
+            sim.advance_portfolio(session, sim.CORR_SWING, {symbol: snap}, now)
+            sim.publish_allocation(session, sim.CORR_SWING, now)
+            account = session.get(SimulationAccount, sim.CORR_SWING)
+            row = session.scalar(select(SimulationTrade).where(SimulationTrade.closed.is_(None)))
+            assert row.quantity == 2 and D(row.profile["flex_units"]) == expected_units
+            target = account.allocation["flexible_targets"][symbol]
+            assert target["leverage"] == 3 and target["rebalance"]
+            assert abs(D(target["weight"]) * 30 - expected_units) < D("1e-24")
+            assert bool(target.get("hold_quantity")) == (i == 0)
+            assert target["qty_revision"] == (now if i < 2 else now - 720 * sim.MINUTE)
+            assert account.allocation["targets"][symbol]["qty_revision"] == opened
+            # A subsequent ordinary quote inside the same window retains the decision and quantity revision.
+            snap["quote"]["timestamp"] = now + 5000
+            sim.advance_portfolio(session, sim.CORR_SWING, {symbol: snap}, now + 5000)
+            sim.publish_allocation(session, sim.CORR_SWING, now + 5000)
+            assert account.allocation["flexible_targets"][symbol]["qty_revision"] == target["qty_revision"]
+    engine.dispose()
+
+
+def test_first_v3_m02_publication_preserves_legacy_holding_instruction():
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    symbol = "BTCUSDT"
+    with _prod_session_factory(engine).begin() as session:
+        target = {"weight": ".2", "leverage": 2, "price": "100", "stop_price": "95", "qty_revision": 100}
+        account = SimulationAccount(strategy=sim.CORR_SWING, started=50, decision=100, evaluated=200,
+                                    realized=D(0), status="RUNNING", allocation={
+                                        "revision": 100, "decision": 100, "quantities": {symbol: "2"}, "targets": {symbol: target}})
+        session.add_all([account, SimulationTrade(strategy=sim.CORR_SWING, symbol=symbol, opened=100,
+                         quantity=D(2), entry=D(100), stage=0, profile={
+                             "stop_price": "95", "mark_price": "101", "leverage": 2,
+                         })])
+        sim.publish_allocation(session, sim.CORR_SWING, 200)
+        assert account.allocation["flexible_targets"][symbol] == target
+    engine.dispose()
