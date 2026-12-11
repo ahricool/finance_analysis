@@ -181,6 +181,8 @@ async def test_account_drawdown_still_executes_shared_strategy_target(risk_db, e
             allocation={"revision": rev, "targets": {"ETHUSDT": {"weight": "0.25", "price": "100", "qty_revision": rev}}},
         ))
     view = _flat_snapshot("800", [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "1"}])
+    view["symbol_config"] = [{"symbol": "ETHUSDT", "leverage": 1}]
+    view["account"]["availableBalance"] = "700"
     view["open_orders"] = [{"symbol": "BTCUSDT", "orderId": "801"}]
     view["open_algos"] = [{"symbol": "BTCUSDT", "algoId": "901", "clientAlgoId": "existing-stop"}]
     exchange = AsyncMock()

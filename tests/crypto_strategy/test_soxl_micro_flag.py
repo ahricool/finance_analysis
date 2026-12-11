@@ -162,7 +162,7 @@ def test_ledger_and_venue_targets_match_replay(side, reason, day):
                 changes.append((ts, weight, stop, event))
                 for equity in (D(500), D(2500)):  # Paper and Live consume the frozen signed model weight.
                     actual = D(previous[0]) * equity / price
-                    delta, reducing, _ = execution.order_delta(actual, D(weight), equity, price, RULE)
+                    delta, reducing, _ = execution.order_delta(actual, D(weight), equity, price, RULE, leverage=1)
                     assert abs((actual + delta) * price / equity - weight) < D("1e-10")
                     if not weight:
                         assert reducing and actual + delta == 0

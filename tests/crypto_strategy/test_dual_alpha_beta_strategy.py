@@ -591,7 +591,8 @@ def test_p1_3_paper_trade_follows_2pct_single_sleeve_exit_without_drifting_untou
 
         async def positions(self):
             return [
-                {"symbol": k, "positionAmt": str(v), "positionSide": "BOTH", "markPrice": "100"}
+                {"symbol": k, "positionAmt": str(v), "positionSide": "BOTH", "markPrice": "100",
+                 "positionInitialMargin": str(abs(v) * 100)}
                 for k, v in self.held.items() if v
             ]
 
@@ -638,7 +639,7 @@ def test_p1_3_paper_trade_follows_2pct_single_sleeve_exit_without_drifting_untou
             return {
                 "sync_started": execution.millis(),
                 "configuration": {"dualSidePosition": False, "canTrade": True},
-                "account": {"totalMarginBalance": "1000"},
+                "account": {"totalMarginBalance": "1000", "availableBalance": "1000"},
                 "positions": await self.positions(),
                 "open_orders": [],
                 "open_algos": list(self.algos),

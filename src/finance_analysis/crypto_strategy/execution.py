@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
 from finance_analysis.crypto_strategy import commands, risk, soxl_micro_flag
+from finance_analysis.crypto_strategy.leverage import exchange_leverages
 from finance_analysis.integrations.crypto.binance_demo import DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveReadError
 from finance_analysis.paper_trade.strategy import D, contract_rule, filters, sized_quantity, validate_order
@@ -28,15 +29,32 @@ def position_amount(positions, symbol):
     return sum((D(p["positionAmt"]) for p in rows), D(0))
 
 
-def order_delta(actual, weight, equity, price, rule):
-    target = sized_quantity(rule, abs(weight) * equity, price) if weight else D(0)
-    if weight < 0:
-        target = -target
-    opposite = actual * target < 0
-    delta = -actual if opposite else target - actual
-    reducing = actual * delta < 0
-    leg = "exit" if opposite else "target"
-    return delta, reducing, leg
+def order_delta(actual, weight, equity, price, rule, leverage):
+    if actual * weight < 0:
+        return -actual, True, "exit"
+    target = D(0)
+    if weight:
+        if leverage is None or not 1 <= leverage <= 10:
+            raise ValueError("请同步合约杠杆并确认倍数在 1 至 10 之间")
+        target = sized_quantity(rule, abs(weight) * equity * leverage, price)
+        if weight < 0:
+            target = -target
+    delta = target - actual
+    return delta, actual * delta < 0, "target"
+
+
+def check_margin(account, equity, positions, owned, additional_margin):
+    used = D(0)
+    for position in positions:
+        if position["symbol"] in owned and D(position["positionAmt"]):
+            margin = D(position["positionInitialMargin"])
+            if margin <= 0:
+                raise ValueError("等待同步持仓初始保证金")
+            used += margin
+    if used + additional_margin > min(equity, D(account["totalMarginBalance"])):
+        raise ValueError("等待释放组合仓位额度")
+    if additional_margin > D(account["availableBalance"]):
+        raise ValueError("账户可用保证金不足")
 
 
 async def record_order(env, row, order):
@@ -56,8 +74,8 @@ async def reconcile(env, client, row, view):
     if row["action"] == "STOP":
         return await reconcile_stop(env, client, row, view)
     if row["action"] == "LEVERAGE":
-        current = next((r.get("leverage") for r in view.get("symbol_config", []) if r["symbol"] == row["symbol"]), None)
-        if current is not None and int(current) == row["payload"]["leverage"]:
+        current = exchange_leverages(view).get(row["symbol"])
+        if current == row["payload"]["leverage"]:
             await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED")
         elif millis() - datetime.fromisoformat(row["updated_at"]).timestamp() * 1000 > 90_000:
             await asyncio.to_thread(commands.transition, env, row["id"], "UNCONFIRMED", "核对时交易所杠杆与请求不符")
@@ -271,7 +289,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     if queued:
         tradable = {r["symbol"] for r in rules if r.get("status") == "TRADING"}
         strategy_symbols = tradable.intersection(view.get("strategy_symbols", []))
-        current = {r["symbol"]: int(r["leverage"]) for r in view.get("symbol_config", []) if r.get("leverage")}
+        current = exchange_leverages(view)
         # Each write changes only its own contract; refresh the account between small groups.
         for row in queued[:4]:
             if millis() - view.get("sync_started", millis()) > 90_000:
@@ -303,12 +321,15 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     equity = D(frozen_equity or view["account"]["totalMarginBalance"])
     if equity <= 0:
         return False
+    leverages = exchange_leverages(view)
     # Reductions release capital before opening additional legs. A reversal is two independently reconciled orders.
     def priority(symbol):
         weight = D(targets.get(symbol, {}).get("weight", 0))
         current = owned.get(symbol, D(0))
         ref = D(targets.get(symbol, {}).get("price", 0))
-        return (0 if current and (current * weight <= 0 or abs(current * ref) > abs(weight * equity)) else 1, symbol)
+        leverage = leverages.get(symbol)
+        trim = leverage is not None and abs(current * ref) > abs(weight * equity * leverage)
+        return (0 if current and (current * weight <= 0 or trim) else 1, symbol)
 
     for symbol in sorted(set(targets) | set(owned), key=priority):
         if symbol in locked:
@@ -331,7 +352,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             price = D(quote["price"])
             if price <= 0 or abs(millis() - int(quote["time"])) > 60_000:
                 continue
-            delta, reducing, leg = order_delta(actual, weight, equity, price, rule)
+            leverage = leverages.get(symbol)
+            delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage)
             if not reducing and not model["enabled"]:
                 continue
             qty_rev = target.get("qty_revision")
@@ -362,17 +384,14 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             if position_amount(latest, symbol) != actual:
                 continue
             if not reducing:
-                gross = sum((abs(owned[p["symbol"]]) * D(p.get("markPrice") or targets[p["symbol"]]["price"])
-                             for p in latest if p["symbol"] in owned), D(0))
-                if gross + abs(delta) * price > min(equity, D(view["account"]["totalMarginBalance"])):
-                    await asyncio.to_thread(commands.record_block, env, model, symbol, "等待释放组合仓位额度")
-                    continue
+                check_margin(view["account"], equity, latest, owned, abs(delta) * price / leverage)
             if any(r["symbol"] == symbol and r.get("clientAlgoId") not in ours
                    for r in await client.open_orders() + await client.open_orders(True)):
                 continue
             if not await leader.renew():
                 return False
-            payload = {"weight": str(weight), "equity": str(equity), "reduce_only": reducing, "order": order}
+            payload = {"weight": str(weight), "equity": str(equity), "leverage": leverage,
+                       "reduce_only": reducing, "order": order}
             key = await asyncio.to_thread(commands.claim_order, env, model, symbol, leg, payload)
             if not key:
                 continue
