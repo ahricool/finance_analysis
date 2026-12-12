@@ -143,42 +143,21 @@ def db(monkeypatch):
     engine.dispose()
 
 
-def test_p1_4_native14_whitelist_and_exact_research_clusters():
-    """P1-4: Exact native-14 whitelist and exact research SYMBOL_CLUSTER (NVDA/MU/SNDK/QQQ=3, SKHYNIX=4, SPCX/ANT=5)."""
-    assert dab.PRIMARY_14_SYMBOLS == frozenset({
-        "BTCUSDT", "ETHUSDT", "SOLUSDT", "ZECUSDT",
-        "XAUUSDT", "XAGUSDT", "CLUSDT",
-        "NVDAUSDT", "MUUSDT", "SNDKUSDT", "QQQUSDT", "SKHYNIXUSDT", "SPCXUSDT", "ANTUSDT",
-    })
-    assert dab.SYMBOL_CLUSTER["NVDAUSDT"] == 3
-    assert dab.SYMBOL_CLUSTER["MUUSDT"] == 3
-    assert dab.SYMBOL_CLUSTER["SNDKUSDT"] == 3
-    assert dab.SYMBOL_CLUSTER["QQQUSDT"] == 3
-    assert dab.SYMBOL_CLUSTER["SKHYNIXUSDT"] == 4
-    assert dab.SYMBOL_CLUSTER["SPCXUSDT"] == 5
-    assert dab.SYMBOL_CLUSTER["ANTUSDT"] == 5
-
+def test_declared_macro_pool_and_frozen_clusters():
+    assert dab.RESEARCH_FILL_ORDER == (
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XAUUSDT", "XAGUSDT", "CLUSDT",
+        "QQQUSDT", "SPYUSDT", "EWYUSDT",
+    )
     end = 1_796_000_000_000 // HOUR * HOUR
     rows_bull = _make_hourly_series(end, n_bars=800, drift=0.0012, vol=0.0025, buy_ratio=0.68)
     base = dab.compute_asset_snapshot("NVDAUSDT", rows_bull, _make_funding_series(end, rate=0.00005), end)
     assert base is not None
 
-    # Include 4 cluster-3 symbols + SKHYNIX (cluster 4) + wrapper + unknown non-whitelist coin
-    feats = {
-        "NVDAUSDT": {**base, "symbol": "NVDAUSDT"},
-        "MUUSDT": {**base, "symbol": "MUUSDT"},
-        "SNDKUSDT": {**base, "symbol": "SNDKUSDT"},
-        "QQQUSDT": {**base, "symbol": "QQQUSDT"},
-        "SKHYNIXUSDT": {**base, "symbol": "SKHYNIXUSDT"},
-        "SOXLUSDT": {**base, "symbol": "SOXLUSDT"},
-        "DOGEUSDT": {**base, "symbol": "DOGEUSDT"},
-    }
+    feats = {s: {**base, "symbol": s} for s in ("QQQUSDT", "SPYUSDT", "EWYUSDT", "XAUUSDT", "NVDAUSDT", "SOXLUSDT", "DOGEUSDT")}
     targets, _ = dab.select_sleeve_targets(feats, dab.ALPHA_SPEC, {}, blocked_new=set(), drawdown=0.0)
-    assert "SOXLUSDT" not in targets, "Leveraged wrapper must be excluded"
-    assert "DOGEUSDT" not in targets, "Non-whitelist symbol must be excluded"
-    cl3 = [s for s in targets if dab.SYMBOL_CLUSTER[s] == 3]
-    assert len(cl3) == 2, "NVDA/MU/SNDK/QQQ share cluster 3 and must be capped at 2 slots"
-    assert "SKHYNIXUSDT" in targets, "SKHYNIXUSDT is independent cluster 4 and must NOT be blocked by cluster 3 cap"
+    assert set(targets) <= set(dab.RESEARCH_FILL_ORDER)
+    assert len([s for s in targets if dab.SYMBOL_CLUSTER[s] == 3]) == 2
+    assert "XAUUSDT" in targets
     assert sum(abs(w) for w in targets.values()) <= 1.000001
 
 
@@ -213,7 +192,7 @@ def test_sortino_semivol_funding_causality_and_trailing_quiet_bar():
 def test_reopened_contract_exits_when_preceding_hour_has_no_risk_observation(db):
     factory, _ = db
     base = (1_796_000_000_000 // DAY) * DAY
-    symbol = "NVDAUSDT"
+    symbol = "QQQUSDT"
     with factory.begin() as session:
         session.add(FuturesContract(symbol=symbol, category="EQUITY"))
     for hour in (8, 16):
@@ -734,11 +713,11 @@ def test_p1_5_research_fees_slippage_idempotent_funding_and_beta_dd_sizing(db):
     b_open = _make_1m_bar(t_08, px0, px0 * 1.001, px0 * 0.999, px0, turnover=500_000.0)
 
     with factory.begin() as session:
-        session.add(FuturesContract(symbol="NVDAUSDT", category="STOCK"))
+        session.add(FuturesContract(symbol="QQQUSDT", category="STOCK"))
     with factory.begin() as session:
         snaps = {
-            "NVDAUSDT": {
-                "symbol": "NVDAUSDT",
+            "QQQUSDT": {
+                "symbol": "QQQUSDT",
                 "quote": {"price": str(px0), "timestamp": t_08 + MINUTE + 4_000},
                 "bars": [b_open],
                 "daily": [],
@@ -750,21 +729,21 @@ def test_p1_5_research_fees_slippage_idempotent_funding_and_beta_dd_sizing(db):
         }
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps, t_08 + MINUTE + 5_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
-        pos = acct.signal_state["sleeves"]["alpha"]["positions"]["NVDAUSDT"]
+        pos = acct.signal_state["sleeves"]["alpha"]["positions"]["QQQUSDT"]
         qty = Decimal(pos["qty"])
         expected_entry = dab.exec_price_with_slip(Decimal(str(px0)), 1)
-        expected_fee = abs(qty) * expected_entry * Decimal("0.00025")
+        expected_fee = abs(qty) * expected_entry * Decimal("0.0004")
         assert Decimal(pos["entry"]) == expected_entry
         assert abs(acct.realized - (-expected_fee)) < Decimal("1e-9")
-        _assert_ledger_conserved(session, acct, {"NVDAUSDT": snaps["NVDAUSDT"]["quote"]})
+        _assert_ledger_conserved(session, acct, {"QQQUSDT": snaps["QQQUSDT"]["quote"]})
 
     # Settle funding at t_16 with explicit mark_price=200.0, then replay another tick (restart) -> MUST settle ONCE!
     fund_event = {"timestamp": t_16, "rate": 0.001, "mark_price": 200.0}
     bar_16 = _make_1m_bar(t_16, px0, px0 * 1.001, px0 * 0.999, px0, turnover=500_000.0)
     with factory.begin() as session:
         snaps_f1 = {
-            "NVDAUSDT": {
-                "symbol": "NVDAUSDT",
+            "QQQUSDT": {
+                "symbol": "QQQUSDT",
                 "quote": {"price": str(px0), "timestamp": t_16 + 10_000},
                 "bars": [bar_16],
                 "daily": [],
@@ -778,20 +757,20 @@ def test_p1_5_research_fees_slippage_idempotent_funding_and_beta_dd_sizing(db):
         expected_fpnl = -qty * Decimal("200.0") * Decimal("0.001")
         realized_after_1 = acct.realized
         assert abs(realized_after_1 - (-expected_fee + expected_fpnl)) < Decimal("1e-9")
-        _assert_ledger_conserved(session, acct, {"NVDAUSDT": snaps_f1["NVDAUSDT"]["quote"]})
+        _assert_ledger_conserved(session, acct, {"QQQUSDT": snaps_f1["QQQUSDT"]["quote"]})
 
     # Second tick with identical funding_history (simulating restart/replay) MUST NOT double-settle!
     with factory.begin() as session:
         snaps_f2 = {
-            "NVDAUSDT": {
-                **snaps_f1["NVDAUSDT"],
+            "QQQUSDT": {
+                **snaps_f1["QQQUSDT"],
                 "quote": {"price": str(px0), "timestamp": t_16 + 20_000},
             }
         }
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps_f2, t_16 + 22_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
         assert acct.realized == realized_after_1, "Funding must be strictly timestamp-idempotent!"
-        _assert_ledger_conserved(session, acct, {"NVDAUSDT": snaps_f2["NVDAUSDT"]["quote"]})
+        _assert_ledger_conserved(session, acct, {"QQQUSDT": snaps_f2["QQQUSDT"]["quote"]})
 
     # Verify Beta 5% DD throttling reduces target weight cleanly relative to 0% DD (below 0.52 slot cap)
     f = dab.compute_asset_snapshot("BTCUSDT", rows, [], t_08)
@@ -811,13 +790,13 @@ def test_p1_6_traded_minute_proof_zero_volume_blocks_open_close_and_live_stop(db
     px0 = rows[-1]["close"]
 
     with factory.begin() as session:
-        session.add(FuturesContract(symbol="NVDAUSDT", category="STOCK"))
+        session.add(FuturesContract(symbol="QQQUSDT", category="STOCK"))
     with factory.begin() as session:
         # Boundary bar has turnover == 0 (closed weekend market) even though live quote is 1s fresh!
         zero_bar = _make_1m_bar(t_08, px0, px0, px0, px0, turnover=0.0, closed=True)
         snaps_closed = {
-            "NVDAUSDT": {
-                "symbol": "NVDAUSDT",
+            "QQQUSDT": {
+                "symbol": "QQQUSDT",
                 "quote": {"price": str(px0), "timestamp": t_08 + MINUTE + 4_000},
                 "bars": [zero_bar],
                 "daily": [],
@@ -828,13 +807,13 @@ def test_p1_6_traded_minute_proof_zero_volume_blocks_open_close_and_live_stop(db
         }
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps_closed, t_08 + MINUTE + 5_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
-        assert "NVDAUSDT" not in acct.signal_state["sleeves"]["alpha"]["positions"], "Must NOT open on zero-volume minute!"
+        assert "QQQUSDT" not in acct.signal_state["sleeves"]["alpha"]["positions"], "Must NOT open on zero-volume minute!"
 
     # Also verify live 5s stop AND boundary exit are BLOCKED when market has zero turnover (closed/halted)
     with factory.begin() as session:
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
         st = copy.deepcopy(acct.signal_state)
-        st["sleeves"]["alpha"]["positions"]["NVDAUSDT"] = {
+        st["sleeves"]["alpha"]["positions"]["QQQUSDT"] = {
             "qty": "2.0", "entry": "100.0", "opened": t_08, "r_px": "5.0",
             "peak_px": "100.0", "bar_peak_px": "100.0", "live_peak_px": "100.0",
             "peak_bar": t_08, "stop_px": "90.0", "bar_stop_px": "90.0", "live_stop_px": "90.0",
@@ -843,15 +822,15 @@ def test_p1_6_traded_minute_proof_zero_volume_blocks_open_close_and_live_stop(db
         }
         acct.signal_state = st
         session.add(SimulationTrade(
-            strategy=DUAL_ALPHA_BETA, symbol="NVDAUSDT", opened=t_08, entry=Decimal("100.0"),
+            strategy=DUAL_ALPHA_BETA, symbol="QQQUSDT", opened=t_08, entry=Decimal("100.0"),
             quantity=Decimal("2.0"), profile={"mark_price": "100.0", "mark_time": t_08, "stop_price": "90.0"}, stage=0,
         ))
 
     with factory.begin() as session:
         zero_bar_2 = _make_1m_bar(t_08 + 2 * MINUTE, 100.0, 100.0, 100.0, 100.0, turnover=0.0, closed=True)
         snaps_halted = {
-            "NVDAUSDT": {
-                "symbol": "NVDAUSDT",
+            "QQQUSDT": {
+                "symbol": "QQQUSDT",
                 "quote": {"price": "50.0", "timestamp": t_08 + 3 * MINUTE + 4_000},  # Pierces stop 90, but market closed!
                 "bars": [zero_bar_2],
                 "daily": [],
@@ -862,7 +841,7 @@ def test_p1_6_traded_minute_proof_zero_volume_blocks_open_close_and_live_stop(db
         }
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps_halted, t_08 + 3 * MINUTE + 5_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
-        assert "NVDAUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"], "Closed-market quote must NOT trigger stop!"
+        assert "QQQUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"], "Closed-market quote must NOT trigger stop!"
 
     # At next 8h boundary (16:00) with bearish hourly signal but zero-volume boundary bar, incumbent stays FROZEN (no close!)
     t_16 = base_day + 16 * HOUR
@@ -871,8 +850,8 @@ def test_p1_6_traded_minute_proof_zero_volume_blocks_open_close_and_live_stop(db
     with factory.begin() as session:
         zero_bar_16 = _make_1m_bar(t_16, px_bear, px_bear, px_bear, px_bear, turnover=0.0, closed=True)
         snaps_bear_closed = {
-            "NVDAUSDT": {
-                "symbol": "NVDAUSDT",
+            "QQQUSDT": {
+                "symbol": "QQQUSDT",
                 "quote": {"price": str(px_bear), "timestamp": t_16 + MINUTE + 4_000},
                 "bars": [zero_bar_16],
                 "daily": [],
@@ -883,7 +862,7 @@ def test_p1_6_traded_minute_proof_zero_volume_blocks_open_close_and_live_stop(db
         }
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps_bear_closed, t_16 + MINUTE + 5_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
-        assert "NVDAUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"], "Zero-volume boundary must NOT close frozen incumbent!"
+        assert "QQQUSDT" in acct.signal_state["sleeves"]["alpha"]["positions"], "Zero-volume boundary must NOT close frozen incumbent!"
 
 
 def test_p1_7_nonblocking_background_hourly_cache_freshness_barrier_and_recovery(db):
@@ -1715,7 +1694,7 @@ def test_scaled_min_fill_threshold_and_research_fill_order(db, monkeypatch):
     with factory.begin() as session:
         session.add(FuturesContract(symbol="BTCUSDT", category="COIN"))
         session.add(FuturesContract(symbol="ETHUSDT", category="COIN"))
-        session.add(FuturesContract(symbol="ANTUSDT", category="STOCK"))
+        session.add(FuturesContract(symbol="QQQUSDT", category="ETF"))
         # Seed Alpha already using 495.35 of 500 USDT (~99.07%), leaving ~4.65 USDT (below old 10 USDT floor, above 0.025 scaled floor!)
         session.add(SimulationAccount(
             strategy=DUAL_ALPHA_BETA, started=t_08 - HOUR, evaluated=t_08 - 1_000, realized=Decimal(0),
@@ -1744,14 +1723,14 @@ def test_scaled_min_fill_threshold_and_research_fill_order(db, monkeypatch):
             quantity=Decimal("4.9535"), profile={"mark_price": "100.0", "mark_time": t_08 - 1_000, "stop_price": "80.0"}, stage=0,
         ))
 
-    # Make ANTUSDT rank HIGHER than ETHUSDT in targets, while RESEARCH_FILL_ORDER puts ETHUSDT BEFORE ANTUSDT!
+    # Make QQQUSDT rank HIGHER than ETHUSDT in targets, while RESEARCH_FILL_ORDER puts ETHUSDT BEFORE QQQUSDT!
     # With only ~4.65 USDT remaining gross budget, ETHUSDT (earlier in RESEARCH_FILL_ORDER) must get filled first!
     def fake_snap(sym, *a, **kw):
-        mult = 1.2 if sym == "ANTUSDT" else 0.8
+        mult = 1.2 if sym == "QQQUSDT" else 0.8
         return {
             "symbol": sym, "close": 100.0, "r_yz": 0.02, "r_down": 0.02, "r_up": 0.02,
             "st_score": 1.0, "ewmac": 0.8 * mult, "tsmom": 0.8 * mult, "ofi": 0.5, "carry_net": 0.0,
-            "ann_fr": 0.0, "ext_atr": 0.0, "z_ret": {},
+            "ann_fr": 0.0, "ext_atr": 0.0, "z_ret": {}, "recent_z": [0.] * 24,
         }
 
     monkeypatch.setattr(dab, "compute_asset_snapshot", fake_snap)
@@ -1762,13 +1741,13 @@ def test_scaled_min_fill_threshold_and_research_fill_order(db, monkeypatch):
                 "symbol": sym, "quote": {"price": "100.0", "timestamp": t_08 + MINUTE + 4_000},
                 "bars": [bar], "daily": [], "hourly": [], "hourly_synced_at": t_08, "funding_history": [],
             }
-            for sym in ("BTCUSDT", "ETHUSDT", "ANTUSDT")
+            for sym in ("BTCUSDT", "ETHUSDT", "QQQUSDT")
         }
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps, t_08 + MINUTE + 5_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
         alpha_pos = acct.signal_state["sleeves"]["alpha"]["positions"]
-        assert "ETHUSDT" in alpha_pos, "4.65 USDT residual fill must NOT be skipped & ETH precedes ANT in RESEARCH_FILL_ORDER!"
-        assert "ANTUSDT" not in alpha_pos, "Tight residual gross budget must be consumed in RESEARCH_FILL_ORDER (ETH before ANT)!"
+        assert "ETHUSDT" in alpha_pos, "4.65 USDT residual fill must NOT be skipped & ETH precedes QQQ in RESEARCH_FILL_ORDER!"
+        assert "QQQUSDT" not in alpha_pos, "Tight residual gross budget must be consumed in RESEARCH_FILL_ORDER (ETH before QQQ)!"
 
 
 def test_pending_funding_claim_survives_over_2h_restart_until_cache_covers_window(db):
@@ -1819,3 +1798,30 @@ def test_pending_funding_claim_survives_over_2h_restart_until_cache_covers_windo
         assert acct.signal_state["sleeves"]["alpha"]["pending_funding"] == []
         assert abs(acct.realized - Decimal("-0.24")) < Decimal("1e-9")
         _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps_warm["BTCUSDT"]["quote"]})
+
+
+def test_shared_leverage_observes_both_sleeves_before_opening_minute_stop(db, monkeypatch):
+    factory, _ = db
+    end = (1_796_000_000_000 // DAY) * DAY
+    now = end + MINUTE + 5000
+    symbol = "BTCUSDT"
+    rows = _make_hourly_series(end, drift=.0012, vol=.003, buy_ratio=.66)
+    opening = rows[-1]["close"]
+    snap = {"symbol": symbol, "quote": {"price": str(opening), "timestamp": now},
+            "bars": [_make_1m_bar(end, opening, opening, opening * .5, opening)],
+            "hourly": rows, "hourly_synced_at": end, "daily": [], "funding_history": []}
+    peer_units = []
+    original = dab._adjust_sleeve
+    def observe(sleeves, sleeve_key, sym, *args):
+        if sleeve_key == "beta":
+            peer = sleeves["alpha"]["positions"].get(sym)
+            peer_units.append(Decimal(peer["flex_units"]) if peer else Decimal(0))
+        return original(sleeves, sleeve_key, sym, *args)
+    monkeypatch.setattr(dab, "_adjust_sleeve", observe)
+    with factory.begin() as session:
+        session.add(FuturesContract(symbol=symbol, category="COIN"))
+        session.flush()
+        advance_portfolio(session, DUAL_ALPHA_BETA, {symbol: snap}, now)
+        account = session.get(SimulationAccount, DUAL_ALPHA_BETA)
+        assert len(peer_units) == 1 and peer_units[0] > 0
+        assert all(symbol not in sleeve["positions"] for sleeve in account.signal_state["sleeves"].values())

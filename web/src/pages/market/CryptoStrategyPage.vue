@@ -9,10 +9,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
 import StrategyResearchPanel from '@/components/crypto-strategy/StrategyResearchPanel.vue';
+import { researchMetrics } from '@/utils/strategyResearch';
+import DeclaredSymbols from '@/components/crypto-strategy/DeclaredSymbols.vue';
+import ResearchWindows from '@/components/crypto-strategy/ResearchWindows.vue';
 import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
 import StrategyMetadataSummary from '@/components/strategies/StrategyMetadataSummary.vue';
 import StrategyRulesPanel from '@/components/strategies/StrategyRulesPanel.vue';
-import { signedValue, performanceTone } from '@/utils/cryptoSimulation';
 
 const selected = ref<HistoricalStrategy | null>(null);
 const tab = ref('performance');
@@ -22,14 +24,7 @@ const error = ref<ParsedApiError | null>(null);
 const loading = ref(true);
 const controller = new AbortController();
 const rows = computed(() => presets.value.map(item => {
-  const research = item.research;
-  const metrics = research || item.backtest != null ? [
-    { label: '年化收益率', value: research ? signedValue(research.cagr_pct) + '%' : '—', color: performanceTone(research?.cagr_pct ?? null) },
-    { label: '最大回撤', value: research ? research.max_dd_pct.toFixed(2) + '%' : '—' },
-    { label: '回测净收益', hint: '按 1,000 USDT 初始权益回测', value: signedValue(item.backtest), unit: item.backtest == null ? '' : 'USDT' },
-    { label: '夏普比率', value: research?.sharpe.toFixed(2) ?? '—' },
-    { label: 'Calmar 比率', value: research?.calmar.toFixed(2) ?? '—' },
-  ] : [];
+  const metrics = researchMetrics(item.research);
   return { item, metrics };
 }));
 async function load() {
@@ -89,7 +84,12 @@ onBeforeUnmount(() => controller.abort());
           >
             {{ item.research ? `${item.research.scope} · ${item.research.eval_minutes}m 窗口` : item.metadata?.universe }}
           </p>
+          <DeclaredSymbols :symbols="item.declared_symbols" />
         </template>
+        <ResearchWindows
+          class="px-4 pb-3"
+          :windows="item.research?.windows_3_5_10d"
+        />
         <template #empty>
           <p class="text-sm text-muted-foreground">
             暂无回测数据

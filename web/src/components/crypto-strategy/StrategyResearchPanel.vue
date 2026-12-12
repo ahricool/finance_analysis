@@ -1,16 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { StrategyResearch } from '@/api/cryptoStrategy';
-import { signedValue, performanceTone } from '@/utils/cryptoSimulation';
+import { researchMetrics } from '@/utils/strategyResearch';
+import ResearchWindows from './ResearchWindows.vue';
 import StrategyMetricGrid from './StrategyMetricGrid.vue';
 const props = withDefaults(defineProps<{ research?: StrategyResearch | null; backtest?: number | null }>(), { research: null, backtest: null });
-const metrics = computed(() => [
-  { label: '年化收益率', value: props.research ? signedValue(props.research.cagr_pct) + '%' : '—', color: performanceTone(props.research?.cagr_pct ?? null) },
-  { label: '最大回撤', value: props.research ? props.research.max_dd_pct.toFixed(2) + '%' : '—', color: 'text-amber-700 dark:text-amber-400' },
-  { label: '回测净收益', value: signedValue(props.backtest), unit: props.backtest == null ? '' : 'USDT' },
-  { label: '夏普比率', value: props.research?.sharpe.toFixed(2) ?? '—' },
-  { label: 'Calmar 比率', value: props.research?.calmar.toFixed(2) ?? '—' },
-]);
+const metrics = computed(() => researchMetrics(props.research));
 </script>
 <template>
   <section class="min-w-0 space-y-4">
@@ -22,6 +17,7 @@ const metrics = computed(() => [
     </div>
     <template v-if="research || backtest != null">
       <StrategyMetricGrid :metrics="metrics" />
+      <ResearchWindows :windows="research?.windows_3_5_10d" />
       <div
         v-if="research"
         class="grid grid-cols-2 gap-3 rounded-xl border bg-muted/20 p-4 text-sm"

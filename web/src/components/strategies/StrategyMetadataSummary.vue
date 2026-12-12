@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { ExternalLink } from 'lucide-vue-next';
+import DeclaredSymbols from '@/components/crypto-strategy/DeclaredSymbols.vue';
 import { Badge } from '@/components/ui/badge';
 
 export interface StrategyMetadataLike {
@@ -17,6 +18,7 @@ export interface StrategyMetadataLike {
   direction?: string;
   cadence?: string;
   universe?: string;
+  declared_symbols?: string[];
   exposure?: string;
   summary?: string;
 }
@@ -75,6 +77,7 @@ const summaryText = computed(() => props.metadata?.summary ?? props.fallbackDesc
         研究原型：<span class="font-mono text-foreground">{{ researchId }}</span>
       </span>
     </div>
+    <DeclaredSymbols :symbols="metadata?.declared_symbols" />
     <p
       v-if="summaryText"
       class="line-clamp-2 text-xs leading-relaxed text-muted-foreground sm:line-clamp-none"

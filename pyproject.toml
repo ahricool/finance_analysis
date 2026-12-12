@@ -51,6 +51,9 @@ finance-analysis-trader = "finance_analysis.trader.__main__:main"
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.package-data]
+"finance_analysis.crypto_strategy" = ["research_v2.json"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

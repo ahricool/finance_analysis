@@ -35,6 +35,14 @@ describe('web UI governance guards', () => {
     expect(violations).toEqual([]);
   });
 
+  it('uses the shared branded switch and confirmation dialog for leverage mode', () => {
+    const panel = readFileSync(join(srcRoot, 'components/paper-trade/ContractExecutionPanel.vue'), 'utf8');
+    expect(panel).toContain("from '@/components/ui/switch'");
+    expect(panel).toMatch(/<Switch\b/);
+    expect(panel).toContain('v-model:open="modeDialog"');
+    expect(readFileSync(join(srcRoot, 'components/ui/switch/Switch.vue'), 'utf8')).toContain('data-[state=checked]:bg-brand');
+  });
+
   it('keeps input-terminal out of application source', () => {
     const violations = sourceFiles.filter((filePath) => inputTerminalPattern.test(readFileSync(filePath, 'utf8')));
     expect(violations).toEqual([]);

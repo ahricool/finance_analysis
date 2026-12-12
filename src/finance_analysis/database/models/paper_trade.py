@@ -27,6 +27,8 @@ class PaperAccountSnapshot(Base):
 class PaperTradeControl(Base):
     __tablename__ = "paper_trade_control"
 
+    leverage_mode = Column(String(16), nullable=False, server_default="fixed", default="fixed")
+
     id = Column(Integer, primary_key=True)
     account_alias = Column(String(128), nullable=True)
     enabled = Column(Boolean, nullable=False, default=False)

@@ -12,7 +12,7 @@ import AppPagination from '@/components/app/AppPagination.vue';
 
 import type { ContractQuote } from '@/api/contracts';
 
-export interface Column { key: string; label: string; numeric?: boolean; time?: boolean }
+export interface Column { key: string; label: string; numeric?: boolean; time?: boolean; suffix?: string }
 const props = defineProps<{ rows: Row[]; columns: Column[]; contracts?: Map<string, ContractQuote> }>();
 const contractTable = computed(() => props.columns.some(col => col.key === 'symbol'));
 function contractSymbol(row: Row) { return contractTable.value && typeof row.symbol === 'string' ? row.symbol : ''; }
@@ -48,6 +48,7 @@ const labels: Record<string, string> = {
 function display(row: Row, column: Column) {
   const value = sortField(row, column.key);
   if (value == null || value === '') return '—';
+  if (column.suffix) return String(value) + column.suffix;
   if (column.time) {
     return formatFullDateTimeWithTimezone(typeof value === 'number' ? value : String(value));
   }

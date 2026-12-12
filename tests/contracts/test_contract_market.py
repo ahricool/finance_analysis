@@ -1,4 +1,6 @@
 import json
+import os
+from uuid import uuid4
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -126,7 +128,9 @@ def test_old_tables_removed_and_default_seed_runs_once_on_fresh_and_existing_db(
             )
             assert "futures_metric_sample" in inspect(connection).get_table_names()
             symbols = set(connection.execute(text("SELECT symbol FROM futures_contract")).scalars())
-            assert len(symbols) == 220 and "BTCUSDT" in symbols and "BTCUSD_PERP" not in symbols
+            from finance_analysis.crypto_strategy.catalog import CATALOG
+            assert all(set(p["declared_symbols"]) <= symbols for p in CATALOG.values())
+            assert len(symbols) == 222 and "BTCUSDT" in symbols and "BTCUSD_PERP" not in symbols
             targets = dict(connection.execute(text("SELECT symbol, underlying_symbol FROM futures_contract")).all())
             assert targets["BTCUSDT"] == "BTC.CRYPTO"
             assert targets["NVDAUSDT"] == "NVDA.US"
@@ -137,12 +141,21 @@ def test_old_tables_removed_and_default_seed_runs_once_on_fresh_and_existing_db(
             assert targets["STXXUSDT"] == "STX.US"
             assert connection.scalar(text("SELECT category FROM futures_contract WHERE symbol = 'SPYUSDT'")) == "ETF"
             assert all(targets.values())
+            for base in ("BTC", "ETH", "SOL", "BNB", "XRP"):
+                symbol = base + "USDT"
+                assert targets[symbol] == base + ".CRYPTO"
+                assert connection.scalar(text("SELECT category FROM futures_contract WHERE symbol = :symbol"),
+                                         {"symbol": symbol}) == "加密货币"
+            for env in ("paper", "live"):
+                columns = inspect(connection).get_columns(env + "_trade_control")
+                mode = next(c for c in columns if c["name"] == "leverage_mode")
+                assert not mode["nullable"] and "fixed" in mode["default"]
             if existing:
                 assert connection.execute(text("SELECT task_type FROM task")).scalars().all() == ["other"]
             connection.execute(text("DELETE FROM futures_contract WHERE symbol IN ('BTCUSDT', 'SPYUSDT')"))
             connection.commit()
             command.upgrade(config, "head")
-            assert connection.execute(text("SELECT COUNT(*) FROM futures_contract")).scalar() == 218
+            assert connection.execute(text("SELECT COUNT(*) FROM futures_contract")).scalar() == 220
         engine.dispose()
 
 
@@ -158,7 +171,7 @@ def test_us_pool_upgrade_preserves_existing_contract_and_respects_removed_legacy
         connection.execute(text("INSERT INTO futures_contract (symbol, category, underlying_symbol, created_at) "
                                 "VALUES ('SPYUSDT', 'custom', 'CUSTOM.US', '2026-01-01')"))
     command.stamp(config, "0115_retire_fa_presets")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0116_us_contract_pool")
     with engine.connect() as connection:
         assert connection.execute(text("SELECT category, underlying_symbol, created_at FROM futures_contract "
                                        "WHERE symbol = 'SPYUSDT'")).one() == ("custom", "CUSTOM.US", "2026-01-01")
@@ -334,3 +347,55 @@ async def test_inline_contract_bars_read_one_symbol_and_keep_closed_daily_histor
     redis.get.return_value = json.dumps([pending, forming])
     assert await crypto.bars(symbol, "1m", include_current=True) == [pending, forming]
     assert await crypto.bars(symbol, "1m") == [forming]
+
+
+@pytest.fixture(params=["sqlite", "postgresql"])
+def pool_migration_engine(request):
+    if request.param == "sqlite":
+        engine = create_engine("sqlite://")
+        try:
+            yield engine
+        finally:
+            engine.dispose()
+        return
+    url = os.environ.get("TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("dedicated TEST_POSTGRES_URL required")
+    admin = create_engine(url)
+    schema = "strategy_pool_" + uuid4().hex
+    engine = create_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f"CREATE SCHEMA {schema}")
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        admin.dispose()
+
+
+def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history(pool_migration_engine):
+    from finance_analysis.crypto_strategy.catalog import CATALOG
+    engine = pool_migration_engine
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
+    config.attributes["connection"] = engine
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE futures_contract (symbol TEXT PRIMARY KEY, category TEXT, "
+                                   "underlying_symbol TEXT, created_at TIMESTAMP)")
+        connection.exec_driver_sql("INSERT INTO futures_contract VALUES ('BNBUSDT','custom','USER.OTHER',NULL)")
+        for env in ("paper", "live"):
+            connection.exec_driver_sql(f"CREATE TABLE {env}_trade_control (id INTEGER PRIMARY KEY, enabled BOOLEAN)")
+            connection.exec_driver_sql(f"INSERT INTO {env}_trade_control VALUES (1, TRUE)")
+    command.stamp(config, "0116_us_contract_pool")
+    for _ in range(2):
+        command.upgrade(config, "0117_strategy_pools_leverage")
+        with engine.connect() as connection:
+            rows = dict(connection.exec_driver_sql("SELECT symbol, category FROM futures_contract").all())
+            assert set(rows) == {s for preset in CATALOG.values() for s in preset["declared_symbols"]}
+            assert rows["BNBUSDT"] == "custom" and rows["XRPUSDT"] == "加密货币"
+            for env in ("paper", "live"):
+                assert connection.exec_driver_sql(f"SELECT enabled, leverage_mode FROM {env}_trade_control").one() == (1, "fixed")
+        command.downgrade(config, "0116_us_contract_pool")
+        assert "leverage_mode" not in {c["name"] for c in inspect(engine).get_columns("live_trade_control")}

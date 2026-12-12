@@ -20,6 +20,7 @@ READ_PATHS = frozenset(
         "/fapi/v3/positionRisk",
         "/fapi/v1/accountConfig",
         "/fapi/v1/symbolConfig",
+        "/fapi/v1/leverageBracket",
         "/fapi/v1/exchangeInfo",
         "/fapi/v2/ticker/price",
         "/fapi/v1/premiumIndex",
@@ -68,7 +69,7 @@ class DemoClient:
             (method == "GET" and path in READ_PATHS)
             or (method in {"POST", "DELETE"} and path in {"/fapi/v1/order", "/fapi/v1/algoOrder"})
             or (method == "POST" and path == "/fapi/v1/leverage" and type((params or {}).get("leverage")) is int
-                and 1 <= params["leverage"] <= 10)
+                and 1 <= params["leverage"] <= 20)
             or (method in {"POST", "PUT"} and path == "/fapi/v1/listenKey")
         )
         if not allowed:
@@ -123,6 +124,9 @@ class DemoClient:
 
     async def quote(self, symbol):
         return await self.request("GET", "/fapi/v2/ticker/price", {"symbol": symbol}, signed=False)
+
+    async def leverage_brackets(self, symbol):
+        return await self.request("GET", "/fapi/v1/leverageBracket", {"symbol": symbol})
 
     async def set_leverage(self, symbol, leverage):
         return await self.request("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": leverage})

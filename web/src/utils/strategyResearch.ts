@@ -1,0 +1,23 @@
+import type { StrategyResearch } from '@/api/cryptoStrategy';
+import { performanceTone, signedValue } from './cryptoSimulation';
+
+export function researchMetrics(r?: StrategyResearch | null) {
+  if (!r) return [];
+  const pct = (n?: number) => n == null ? '—' : n.toFixed(2) + '%';
+  const pair = (a?: number, b?: number) => [a, b].map(n => n?.toFixed(2) ?? '—').join(' / ');
+  const flexibleReturn = r.flexible_cagr_pct ?? r.cagr_pct;
+  const fixedReturn = r.fixed_1x_cagr_pct ?? null;
+  const drawdownColor = 'text-amber-700 dark:text-amber-400';
+  const avg = r.flexible_avg_leverage;
+  const max = r.flexible_max_leverage;
+  return [
+    { label: '灵活年化', value: signedValue(flexibleReturn) + '%', color: performanceTone(flexibleReturn) },
+    { label: '灵活最大回撤', value: pct(r.flexible_max_dd_pct ?? r.max_dd_pct), color: drawdownColor },
+    { label: '平均 / 最高杠杆', value: [avg == null ? '—' : avg.toFixed(2) + '×', max == null ? '—' : Math.round(max) + '×'].join(' / ') },
+    { label: '固定 1× 年化', value: fixedReturn == null ? '—' : signedValue(fixedReturn) + '%', color: performanceTone(fixedReturn) },
+    { label: '固定 1× 最大回撤', value: pct(r.fixed_1x_max_dd_pct), color: drawdownColor },
+    { label: '历史最大回撤（灵活 / 固定）', value: [pct(r.historical_max_dd_pct?.flexible), pct(r.historical_max_dd_pct?.fixed_1x)].join(' / '), color: drawdownColor },
+    { label: '灵活 Sharpe / Calmar', value: pair(r.sharpe, r.calmar) },
+    { label: '固定 Sharpe / Calmar', value: pair(r.fixed_1x_sharpe, r.fixed_1x_calmar) },
+  ];
+}

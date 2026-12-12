@@ -6,6 +6,7 @@ from decimal import Decimal
 import math
 
 from finance_analysis.crypto_strategy import swing_risk
+from finance_analysis.crypto_strategy.flexible_leverage import CLUSTERS, flexible_leverage, realized_corr_mult
 
 MINUTE = 60_000
 STEP_15M = 15 * MINUTE
@@ -18,15 +19,13 @@ WRAPPER_MULT = {
     "KORUUSDT": 3.0,
     "SNXXUSDT": 2.0,
     "SKHYUSDT": 2.0,
+    "TQQQUSDT": 3., "SQQQUSDT": 3., "TMFUSDT": 3., "TZAUSDT": 3.,
+    "TBTUSDT": 2., "UVXYUSDT": 1.5, "NVDLUSDT": 2., "NVDUSDT": 2.,
+    "TSLLUSDT": 2., "AMDLUSDT": 2., "DAMDUSDT": 2., "MSTUUSDT": 2.,
+    "MUUUSDT": 2., "MVLLUSDT": 2., "INTWUSDT": 2., "SKUUUSDT": 2., "SKDDUSDT": 2.,
+    "ANUUUSDT": 2., "ANDDUSDT": 2., "CSOPSKHYNIX2LUSDT": 2., "CSOPSAMSUNG2LUSDT": 2.,
 }
-CLUSTER_MAP = {
-    "BTCUSDT": 1, "ETHUSDT": 1, "SOLUSDT": 1, "ZECUSDT": 1,
-    "NVDAUSDT": 2, "MUUSDT": 2, "SNDKUSDT": 2, "QQQUSDT": 2,
-    "SOXLUSDT": 2, "SOXSUSDT": 2, "SNXXUSDT": 2, "SKHYUSDT": 2, "SKHYNIXUSDT": 2,
-    "KORUUSDT": 3, "SPCXUSDT": 3, "ANTUSDT": 3,
-    "XAUUSDT": 4, "XAGUSDT": 4,
-    "CLUSDT": 5,
-}
+CLUSTER_MAP = CLUSTERS
 PAIR_GROUP_MAP = {
     "SOXLUSDT": 1, "SOXSUSDT": 1,
     "SNDKUSDT": 2, "SNXXUSDT": 2,
@@ -559,6 +558,8 @@ def _median(vals: list[float]) -> float:
 
 def score_universe(features_list: list[dict], settings: dict) -> dict[str, dict]:
     """Compute cross-sectional FA hold_score, entry_score and eligibility across available contracts."""
+    if settings.get("declared_symbols"):
+        features_list = [f for f in features_list if f["symbol"] in settings["declared_symbols"]]
     if not features_list:
         return {}
 
@@ -686,8 +687,12 @@ def select_portfolio(
     hourly_closes: dict | None = None,
     end: int = 0,
     drawdown: float = 0.0,
+    leverages: dict | None = None,
+    held_distances: dict | None = None,
 ) -> dict[str, float]:
     """Select Top-K signed target weights (`[-max_slot, +max_slot]`) with hysteresis and risk parity."""
+    if settings.get("declared_symbols"):
+        scored = {s: scored[s] for s in settings["declared_symbols"] if s in scored}
     if not scored:
         return {}
     entry_th = float(settings.get("entry_th", 0.30))
@@ -717,8 +722,8 @@ def select_portfolio(
             if eff_hold >= hold_th:
                 side = float(cur_side)
                 rank = max(0.0, eff_hold) + inc_bonus
-                strength = max(0.0, eff_hold)
-            elif (-cur_side) * e_sc >= entry_th + 0.08 and item["allow_entry"] and (not long_only or -cur_side > 0):
+                strength = max(0.15, eff_hold)
+            elif (-cur_side) * e_sc >= entry_th + (0.08 if settings.get("require_hold_align", True) else 0.) and item["allow_entry"] and (not long_only or -cur_side > 0):
                 side = float(-cur_side)
                 rank = abs(e_sc)
                 strength = abs(e_sc)
@@ -736,7 +741,7 @@ def select_portfolio(
             strength = abs(e_sc)
         candidates.append((rank, sym, side, strength, item))
 
-    candidates.sort(key=lambda row: (-row[0], row[1]))
+    candidates.sort(key=lambda row: -row[0])
     chosen = []
     cl_used: dict[int, int] = dict(initial_clusters or {})
     pg_used: set[int] = set(initial_pair_groups or set())
@@ -756,6 +761,37 @@ def select_portfolio(
 
     if not chosen:
         return {}
+    if settings.get("declared_symbols"):
+        closes = hourly_closes or {}
+        vol = [max(.12, item["r_unit"] * math.sqrt(365.25)) for _, _, _, item in chosen]
+        raw = [(.75 + .25 * min(strength, 1.)) / v for (_, _, strength, _), v in zip(chosen, vol)]
+        features = {s: {"z_ret": swing_risk._standardized_returns(closes.get(s, {}), end)} for s, *_ in chosen}
+        corr = realized_corr_mult(features, [(s, side, sc) for s, side, sc, _ in chosen], raw, .6)
+        portfolio_vol = math.sqrt(sum((w * v)**2 for w, v in zip(raw, vol))) * corr
+        brake = 1 - .65 * _clip((drawdown - .04) / .18, 0, 1)
+        scale = settings["target_port_vol"] * brake / max(portfolio_vol, 1e-6)
+        weights = [min(max_slot, w * scale) for w in raw]
+        gross = 1.
+        if settings.get("require_hold_align", True):
+            gross = min(1., len(chosen) / max(2., top_k * .65))
+            if len(scored) >= 4 and strong_cnt / len(scored) < .15:
+                gross *= .65
+        scale = min(1., gross / sum(weights))
+        result = {}
+        for (s, side, strength, item), weight in zip(chosen, weights):
+            result[s] = side * weight * scale
+            if leverages is not None:
+                distance = float(settings["sl_r"]) * item["r_unit"]
+                if side == incumbents.get(s) and held_distances and s in held_distances:
+                    distance = held_distances[s]
+                leverages[s] = flexible_leverage(
+                    s, distance, score=strength, threshold=entry_th,
+                    aligned=side * item.get("peer", item.get("macro_score", 0.) / 100), correlation=corr,
+                    extension=item.get("meso_ext", 0.), max_ext=settings.get("max_ext_atr", 99.),
+                    drawdown=drawdown, **settings["leverage_parameters"],
+                )
+        return result
+
     raw_w = []
     for _, _, strength, item in chosen:
         ru = max(item["r_unit"], 0.012)
@@ -832,7 +868,8 @@ def exit_profile(
     entry_time: int | None = None,
     signed_quantity: Decimal | float | None = None,
 ) -> dict[str, str]:
-    ru = decimal(f"{_clip(float(r_unit), 0.012, 0.12):.8f}")
+    lo, hi = settings.get("risk_bounds", (.012, .12))
+    ru = decimal(f"{_clip(float(r_unit), lo, hi):.8f}")
     sl_r = decimal(settings.get("sl_r", "2.30"))
     t1_trig = decimal(settings.get("t1_trig_r", "2.15"))
     t1_lock = decimal(settings.get("t1_lock_r", "0.35"))

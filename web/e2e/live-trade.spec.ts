@@ -144,7 +144,7 @@ for (const env of ['paper', 'live'] as const) {
     await page.goto('/crypto/' + env + '-trade');
     await page.getByText('控制说明', { exact: true }).click();
     await expect(page.getByText('开仓、减仓和保护止损跟随所选策略模型。', { exact: false })).toBeVisible();
-    const panel = page.locator('section').filter({ has: page.getByRole('heading', { name: '统一合约杠杆' }) });
+    const panel = page.locator('section').filter({ has: page.getByRole('heading', { name: '合约杠杆', exact: true }) });
     await expect(panel.getByRole('row').filter({ hasText: 'BTCUSDT' }).getByRole('cell').last()).toHaveText('100.00');
     await expect(panel.getByRole('row').filter({ hasText: 'ETHUSDT' }).getByRole('cell').last()).toHaveText('—');
     const button = panel.getByRole('button', { name: '统一调整杠杆' });

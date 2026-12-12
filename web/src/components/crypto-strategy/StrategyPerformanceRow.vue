@@ -19,7 +19,7 @@ defineProps<{ metrics: Metric[] }>();
         >
           <dt
             class="metric-label"
-            :title="metric.hint"
+            :aria-description="metric.hint"
           >
             {{ metric.label }}
           </dt>

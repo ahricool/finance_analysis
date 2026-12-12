@@ -19,6 +19,7 @@ PRIVATE_READS = frozenset(
         "/fapi/v3/positionRisk",
         "/fapi/v1/accountConfig",
         "/fapi/v1/symbolConfig",
+        "/fapi/v1/leverageBracket",
         "/fapi/v1/openOrders",
         "/fapi/v1/openAlgoOrders",
         "/fapi/v1/allOrders",
@@ -136,8 +137,11 @@ class LiveReader:
 class LiveExecutionClient(LiveReader):
     """Trader-only writer; account sync and lookup still use the read-only request allowlist."""
 
+    async def leverage_brackets(self, symbol):
+        return await self._request("GET", "/fapi/v1/leverageBracket", {"symbol": symbol})
+
     async def set_leverage(self, symbol, leverage):
-        if type(leverage) is not int or not 1 <= leverage <= 10:
+        if type(leverage) is not int or not 1 <= leverage <= 20:
             raise ValueError("INVALID_LEVERAGE")
         return await self._send("POST", "/fapi/v1/leverage", {"symbol": symbol, "leverage": leverage}, signed=True)
 

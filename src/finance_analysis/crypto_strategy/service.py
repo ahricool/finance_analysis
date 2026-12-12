@@ -38,7 +38,7 @@ def switch(environment, strategy, actor):
             raise ValueError("策略要求单向持仓模式")
         unresolved = session.scalar(select(commands.Command.id).where(
             commands.Command.environment == environment,
-            commands.Command.action.in_(("MARKET", "LIQUIDATE", "STOP")),
+            commands.Command.action.in_(("MARKET", "LIQUIDATE", "STOP", "LEVERAGE")),
             commands.Command.status.in_(commands.TRACKED),
         ).limit(1))
         if unresolved:

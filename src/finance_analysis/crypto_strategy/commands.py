@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy import Numeric, func, or_, select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
+from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount
 from finance_analysis.database.models.crypto_strategy import (
@@ -51,7 +52,9 @@ def queue_leverage(env, symbol, leverage, request_id, actor):
     if type(leverage) is not int or not 1 <= leverage <= 10:
         raise ValueError("杠杆倍数必须是 1 至 10 的整数")
     with scope(env) as session:
-        control(session, env)
+        switch = control(session, env)
+        if switch.leverage_mode != "fixed":
+            raise ValueError("灵活模式由策略设定杠杆")
         risk_row = session.get(ContractRiskState, env, with_for_update=True)
         if risk_row and risk_row.liquidating:
             raise ValueError("账户正在执行风控清仓，请等待全部平仓核对完成后再调整杠杆")
@@ -96,17 +99,83 @@ def transition(env, key, status, reason=None, result=None, *, expected=None):
             row.payload = {**row.payload, **result}
 
 
+def allocation_targets(allocation, mode):
+    if mode == "flexible" and "flexible_targets" in allocation:
+        return allocation["flexible_targets"]
+    return allocation.get("targets", {})
+
+
+def _auto_leverage_current(session, env, switch, period_id, revision, symbol):
+    period = selection(session, env)
+    if not switch.enabled or switch.leverage_mode != "flexible" or not period or period.id != period_id:
+        return False
+    if symbol not in CATALOG[period.strategy]["declared_symbols"]:
+        return False
+    account = session.get(SimulationAccount, period.strategy)
+    allocation = account.allocation if account else {}
+    if not allocation or allocation.get("revision") != revision:
+        return False
+    target = allocation_targets(allocation, "flexible").get(symbol, {})
+    stamp = target.get("qty_revision", revision)
+    since = max(coerce_aware_utc(switch.updated_at), coerce_aware_utc(period.started_at))
+    risk = session.get(ContractRiskState, env, with_for_update=True)
+    return (not (risk and risk.liquidating) and bool(target) and stamp >= int(since.timestamp() * 1000)
+            and 0 <= utc_now().timestamp() * 1000 - stamp <= 180_000)
+
+
+def _budget_write_pending(session, env):
+    # An outstanding increase or a sent leverage change can consume the same free collateral.
+    return session.scalar(select(Command.id).where(
+        Command.environment == env, Command.status.in_(PENDING),
+        ((Command.action == "MARKET") & Command.payload["reduce_only"].as_boolean().is_not(True))
+        | ((Command.action == "LEVERAGE") & (Command.status != "QUEUED") & Command.payload["automatic"].as_boolean().is_(True)),
+    ).limit(1))
+
+
+def queue_auto_leverage(env, model, symbol, value):
+    if type(value) is not int or not 1 <= value <= 20:
+        raise ValueError("无效策略杠杆")
+    with scope(env) as session:
+        switch = control(session, env)
+        if not _auto_leverage_current(session, env, switch, model["period"], model["revision"], symbol):
+            return None
+        key = exchange_key(env, model["period"], model["revision"], symbol, f"leverage:{value}")
+        existing = session.get(Command, key)
+        if existing:
+            return as_dict(existing) if existing.status == "QUEUED" else None
+        if _budget_write_pending(session, env) or session.scalar(select(Command.id).where(
+            Command.environment == env, Command.symbol == symbol, Command.status.in_(PENDING),
+        ).limit(1)):
+            return None
+        now = utc_now()
+        row = Command(id=key, environment=env, period_id=model["period"], revision=model["revision"], symbol=symbol,
+                      action="LEVERAGE", status="QUEUED", payload={"automatic": True, "leverage": value},
+                      created_at=now, updated_at=now)
+        session.add(row)
+        return as_dict(row)
+
+
 def claim_leverage(env, key):
     with scope(env) as session:
-        control(session, env)
+        switch = control(session, env)
         row = session.get(Command, key, with_for_update=True)
         if not row or row.environment != env or row.status != "QUEUED":
             return False
-        if row.payload.get("batch_id") and session.scalar(select(FuturesContract.symbol).where(
-            FuturesContract.symbol == row.symbol,
-        ).with_for_update(read=True)) is None:
-            row.status, row.reason, row.updated_at = "BLOCKED", "合约已移出策略池", utc_now()
+        if row.payload.get("automatic") and not _auto_leverage_current(
+            session, env, switch, row.period_id, row.revision, row.symbol,
+        ):
+            row.status, row.reason, row.updated_at = "BLOCKED", "策略或账户设置已变化", utc_now()
             return False
+        if row.payload.get("automatic") and _budget_write_pending(session, env):
+            return False
+        if row.payload.get("batch_id") or row.payload.get("automatic"):
+            period = selection(session, env)
+            pool = CATALOG[period.strategy]["declared_symbols"] if period else ()
+            if row.symbol not in pool or not session.scalar(select(FuturesContract.symbol).where(
+                FuturesContract.symbol == row.symbol,
+            ).with_for_update(read=True)):
+                row.status, row.reason, row.updated_at = "BLOCKED", "合约已移出策略池", utc_now()
+                return False
         row.status, row.updated_at = "SENDING", utc_now()
         return True
 
@@ -123,8 +192,15 @@ def model_state(env):
         since = coerce_aware_utc(period.started_at)
         if switch and switch.updated_at:
             since = max(since, coerce_aware_utc(switch.updated_at))
-        return {"enabled": bool(switch and switch.enabled), "period": period.id, "strategy": period.strategy,
-                "evaluated": account.evaluated, "activated": int(since.timestamp() * 1000), **account.allocation}
+        allocation = account.allocation
+        pool = CATALOG[period.strategy]["declared_symbols"]
+        targets = {
+            symbol: {"leverage": 1, "flexible_eligible": "leverage" in t, **t}
+            for symbol, t in allocation_targets(allocation, switch.leverage_mode if switch else "fixed").items() if symbol in pool
+        }
+        return {**allocation, "targets": targets, "leverage_mode": switch.leverage_mode if switch else "fixed",
+                "enabled": bool(switch and switch.enabled), "period": period.id, "strategy": period.strategy,
+                "evaluated": account.evaluated, "activated": int(since.timestamp() * 1000)}
 
 
 def exchange_key(env, period, revision, symbol, leg):
@@ -221,6 +297,12 @@ def filled_revisions(env, period):
         return dict(rows.all())
 
 
+def quantity_revision(model, target):
+    if model.get("leverage_mode") == "flexible" or model["strategy"] == DUAL_ALPHA_BETA:
+        return target.get("qty_revision")
+    return None
+
+
 def claim_order(env, model, symbol, leg, payload, *, protection=False):
     """Serialize against account switch, risk state, strategy selection and concurrent claims."""
     with scope(env) as session:
@@ -236,25 +318,24 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
             return None
         now = utc_now()
         if not payload["reduce_only"]:
-            target = (account.allocation or {}).get("targets", {}).get(symbol) or {}
-            effective_rev = int(target.get("qty_revision") or model["revision"])
+            if switch.leverage_mode != model.get("leverage_mode", "fixed") or symbol not in CATALOG[period.strategy]["declared_symbols"]:
+                return None
+            target = allocation_targets(account.allocation, switch.leverage_mode).get(symbol, {})
+            effective_rev = int(quantity_revision(model, target) or model["revision"])
             allowed_since = max(coerce_aware_utc(period.started_at), coerce_aware_utc(switch.updated_at))
             if not switch.enabled or effective_rev < int(allowed_since.timestamp() * 1000):
                 return None
             if (now.timestamp() * 1000 - effective_rev) > 180_000:
                 return None
-            # A pending market increase may still fill after the latest margin snapshot.
-            if session.scalar(select(Command.id).where(
-                Command.environment == env, Command.action == "MARKET", Command.status.in_(PENDING),
-                Command.payload["reduce_only"].as_boolean().is_not(True),
-            ).limit(1)):
+            if _budget_write_pending(session, env):
                 return None
         if env == "live" and not switch.enabled:
             return None
         blocking = TRACKED if protection else PENDING
-        if session.scalar(select(Command.id).where(
-            Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking),
-        ).limit(1)):
+        blockers = select(Command.id).where(Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking))
+        if payload["reduce_only"] and not protection and (leg in ("exit", "trim_before_leverage") or Decimal(payload.get("weight", 1)) == 0):
+            blockers = blockers.where(Command.action != "LEVERAGE")
+        if session.scalar(blockers.limit(1)):
             return None
         key = exchange_key(env, period.id, model["revision"], symbol, leg)
         existing = session.get(Command, key)
