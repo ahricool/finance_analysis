@@ -1,6 +1,6 @@
 """Demo account facts and trading switch; legacy single-contract strategy/intent tables are retired."""
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, JSON, String
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Index, Integer, JSON, String
 
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.base import Base
@@ -8,6 +8,7 @@ from finance_analysis.database.base import Base
 
 class PaperExchangeRecord(Base):
     __tablename__ = "paper_exchange_record"
+    __table_args__ = (Index("ix_paper_records_window", "kind", "symbol", "timestamp"),)
 
     kind = Column(String(16), primary_key=True)
     symbol = Column(String(32), primary_key=True)
@@ -18,6 +19,7 @@ class PaperExchangeRecord(Base):
 
 class PaperAccountSnapshot(Base):
     __tablename__ = "paper_account_snapshot"
+    __table_args__ = (Index("ix_paper_snapshot_time", "observed_at"),)
 
     id = Column(Integer, primary_key=True)
     observed_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)

@@ -80,6 +80,11 @@ export const researchNavItems: NavDestination[] = [
   },
 ];
 
+export const strategyNavItems: NavDestination[] = [
+  { key: 'strategies', label: '策略模拟', to: '/strategies', icon: FlaskConical },
+  { key: 'performance', label: '绩效分析', to: '/strategies/performance', icon: ChartNoAxesCombined },
+];
+
 export const cryptoNavItems: NavDestination[] = [
   { key: 'crypto-contracts', label: '合约行情', to: '/crypto/contracts', icon: Bitcoin },
   { key: 'crypto-paper-trade', label: 'Paper Trade', to: '/crypto/paper-trade', icon: FlaskConical, adminOnly: true },
@@ -118,7 +123,7 @@ export const mainNavItems: MainNavItem[] = [
     activePathPrefix: '/research/',
     children: researchNavItems,
   },
-  { key: 'strategies', label: '策略', to: '/strategies', icon: FlaskConical, activePathPrefix: '/strategies' },
+  { key: 'strategies', label: '策略', to: '/strategies', icon: FlaskConical, activePathPrefix: '/strategies', children: strategyNavItems },
   {
     key: 'crypto',
     label: '加密货币',

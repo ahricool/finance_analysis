@@ -19,7 +19,7 @@ from finance_analysis.crypto_strategy import dual_alpha_beta as dab, execution, 
 from finance_analysis.crypto_strategy.catalog import DUAL_ALPHA_BETA, config
 from finance_analysis.crypto_strategy.simulation import INITIAL_EQUITY, advance_portfolio, publish_allocation
 from finance_analysis.database.models.contracts import FuturesContract
-from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
+from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade, SimulationFunding
 from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import LiveTradeControl
 from finance_analysis.database.models.paper_trade import PaperTradeControl
@@ -121,7 +121,7 @@ def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for table in (
         SimulationAccount,
-        SimulationTrade,
+        SimulationTrade, SimulationFunding,
         ContractExecution,
         ContractRiskState,
         CryptoStrategyPeriod,

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from finance_analysis.contracts.metrics import DAY, MINUTE
-from finance_analysis.crypto_strategy.catalog import CATALOG, TURTLE, leverage_parameters
+from finance_analysis.crypto_strategy.catalog import RESEARCH_ROUND, CATALOG, TURTLE, leverage_parameters
 from finance_analysis.crypto_strategy.flexible_leverage import turtle_leverage
 from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa
@@ -148,7 +148,7 @@ def advance(session, account, snapshots, quotes, positions, equity, now, tradabl
                               **leverage_parameters(TURTLE))
         if trade is None:
             trade = SimulationTrade(strategy=account.strategy, symbol=sym, opened=now, quantity=side * size,
-                                    entry=px, stage=0)
+                                    entry=px, stage=0, performance={"version": RESEARCH_ROUND, "reason": "通道试仓"})
             session.add(trade)
             positions[sym] = trade
         else:

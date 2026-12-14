@@ -105,7 +105,8 @@ router.include_router(signal_center.router, prefix="/signal-center", tags=["Sign
 from .endpoints import options_intelligence
 router.include_router(options_intelligence.router, prefix="/options-intelligence", tags=["Options Intelligence"])
 
-from .endpoints import stock_strategies
+from .endpoints import stock_strategies, performance
+router.include_router(performance.router, prefix="/performance", tags=["Strategy Performance"])
 from .endpoints import market_heatmap
 
 router.include_router(market_heatmap.router, prefix="/market-heatmap", tags=["Market Heatmap"])

@@ -5,7 +5,7 @@ import uuid
 from sqlalchemy import Numeric, func, or_, select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
-from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA
+from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA, RESEARCH_ROUND
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount
 from finance_analysis.database.models.crypto_strategy import (
@@ -363,7 +363,8 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
                 return None
         session.add(Command(id=key, environment=env, period_id=period.id, revision=model["revision"],
                             symbol=symbol, action="STOP" if protection else "MARKET", status="SENDING", created_at=now, updated_at=now,
-                            payload={**payload, "strategy": period.strategy}))
+                            payload={**payload, "strategy": period.strategy, "version": RESEARCH_ROUND,
+                                     "leg": leg, "mode": switch.leverage_mode}))
         return key
 
 

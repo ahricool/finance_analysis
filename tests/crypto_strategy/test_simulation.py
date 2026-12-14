@@ -114,8 +114,20 @@ def test_migration_matches_registered_metadata(monkeypatch):
         assert dict(connection.execute(select(legacy_intent.c.action, legacy_intent.c.status)).all()) == {
             "SIGNAL": "BLOCKED", "CLOSE": "QUEUED",
         }
-        for table in (SimulationAccount.__table__, SimulationTrade.__table__, ContractExecution.__table__):
+        from sqlalchemy.schema import CreateTable
+        from finance_analysis.database.models.live_trade import LiveAccountSnapshot, LiveExchangeRecord
+        from finance_analysis.database.models.crypto_simulation import SimulationFunding
+        for model in (LiveAccountSnapshot, LiveExchangeRecord):
+            connection.execute(CreateTable(model.__table__))
+        performance = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0118_strategy_performance").module
+        monkeypatch.setattr(performance, "op", module.op)
+        performance.upgrade()
+        for table in (SimulationAccount.__table__, SimulationTrade.__table__, ContractExecution.__table__,
+                      SimulationFunding.__table__):
             assert set(table.columns.keys()) == {c["name"] for c in inspect(connection).get_columns(table.name)}
+        performance.downgrade()
+        for model in (LiveAccountSnapshot, LiveExchangeRecord):
+            model.__table__.drop(connection)
         # 0113 drops legacy paper_strategy/paper_intent and creates contract_risk_state
         m0113 = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0113_contract_risk_state").module
         monkeypatch.setattr(m0113, "op", module.op)

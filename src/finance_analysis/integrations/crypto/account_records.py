@@ -44,4 +44,10 @@ def equity_history_point(payload):
     return {
         "account": {field: account[field] for field in fields if field in account},
         "synced_at": payload.get("synced_at"),
+        "flat_since_sync": payload.get("sync_started") if (
+            payload.get("complete") and payload.get("positions") == []
+            and not payload.get("open_orders") and not payload.get("open_algos")
+        ) else None,
+        "marks": {p["symbol"]: p["markPrice"] for p in payload.get("positions") or []
+                  if p.get("symbol") and p.get("markPrice")},
     }

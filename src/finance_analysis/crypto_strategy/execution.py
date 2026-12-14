@@ -518,6 +518,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                     return True
                 continue
             payload = {"weight": str(weight), "equity": str(equity), "leverage": leverage,
+                       "reference": str(price), "confirmed_leverage": confirmed,
                        "reduce_only": reducing, "order": order}
             key = await asyncio.to_thread(commands.claim_order, env, model, symbol, leg, payload)
             if not key:
