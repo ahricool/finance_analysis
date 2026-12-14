@@ -5,7 +5,7 @@ import type { Environment } from '@/api/cryptoStrategy';
 import StrategySelect from './StrategySelect.vue';
 
 defineProps<{ environment: Environment; heading: string; enabled: boolean; disabled: boolean; status: string }>();
-defineEmits<{ change: [enabled: boolean] }>();
+defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
 </script>
 
 <template>
@@ -34,7 +34,10 @@ defineEmits<{ change: [enabled: boolean] }>();
       <span :class="['size-2 shrink-0 rounded-full', enabled ? 'bg-brand' : 'bg-muted-foreground/50']" />
       {{ status }}
     </p>
-    <StrategySelect :environment="environment" />
+    <StrategySelect
+      :environment="environment"
+      @changed="$emit('strategyChanged')"
+    />
     <details class="mt-auto border-t pt-3 text-xs text-muted-foreground">
       <summary class="cursor-pointer font-medium">
         控制说明

@@ -14,6 +14,10 @@ const initial: LiveSnapshot = {
     open_algos: [{ symbol: 'BTCUSDT', algoId: '102', algoStatus: 'NEW' }],
     complete: true, synced_at: new Date().toISOString(),
   },
+  strategy_switches: [
+    { id: 1, time: new Date(Date.now() - 100_000).toISOString(), equity: '999', from_name: '甲', to_name: '乙' },
+    { id: 2, time: new Date(Date.now() - 80_000).toISOString(), equity: '1010', from_name: '乙', to_name: '丙' },
+  ],
   equity: [{ time: new Date(Date.now() - 60_000).toISOString(), equity: '1025.50' }], orders: [], algos: [], trades: [{ symbol: 'BTCUSDT', id: '123', side: 'BUY', source: 'EXTERNAL' }],
   income: [], realized_net: '25.50', control_events: [], strategy_count: 0,
 };
@@ -64,6 +68,9 @@ test('live account switch requires confirmation and is persisted through the FA 
   const toggle = page.getByRole('switch', { name: '自动交易' });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   await expect(page.locator('figure canvas')).toBeVisible();
+  await expect(page.getByTestId('equity-switch')).toContainText('乙 → 丙');
+  await page.getByRole('button', { name: '上一次策略切换' }).click();
+  await expect(page.getByTestId('equity-switch')).toContainText('甲 → 乙');
   await expect(page.locator('figcaption')).toContainText('USDT / USD');
   await expect(page.getByText('1025.50', { exact: true })).toBeVisible();
   await expect(page.getByText('Binance · LIVE · 真实账户')).toBeVisible();

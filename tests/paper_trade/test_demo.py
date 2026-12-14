@@ -453,3 +453,50 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()
         assert not connection.dialect.has_table(connection, CryptoStrategyPeriod.__tablename__)
+
+
+def test_snapshot_switches_use_settlement_skip_rollovers_and_isolate_accounts(db_repo, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from finance_analysis.crypto_strategy.catalog import CATALOG, CORR_SWING, TURTLE
+    from finance_analysis.crypto_strategy.service import switch_history
+    from finance_analysis.database.repositories import live_trade
+
+    monkeypatch.setattr(live_trade, "session_scope", repo.session_scope)
+
+    start = datetime(2026, 6, 1, tzinfo=UTC)
+
+    def period(environment, strategy, begin, end, equity):
+        return CryptoStrategyPeriod(
+            environment=environment, actor_id=1, strategy=strategy,
+            started_at=start + timedelta(minutes=begin), start_equity=100,
+            ended_at=start + timedelta(minutes=end) if end is not None else None,
+            end_equity=equity,
+        )
+
+    with repo.session_scope() as session:
+        session.add_all([
+            period("paper", CORR_SWING, 0, 1, 101),
+            period("live", TURTLE, 0, 2, 999),
+            period("paper", CORR_SWING, 1, 3, 123.25),
+            period("live", CORR_SWING, 2, None, None),
+            # Re-enabling a strategy with no fills moved its baseline after the actual switch.
+            period("paper", TURTLE, 7, 8, 124),
+            period("paper", CORR_SWING, 8, None, None),
+        ])
+    monkeypatch.setenv("BINANCE_DEMO_API_KEY", "")
+    monkeypatch.setenv("BINANCE_DEMO_API_SECRET", "")
+    app = FastAPI()
+    app.include_router(paper_trade.router, prefix="/paper")
+    app.dependency_overrides[require_admin] = lambda: object()
+    with TestClient(app) as client:
+        response = client.get("/paper")
+        assert response.status_code == 200
+        rows = response.json()["strategy_switches"]
+    assert len(rows) == 2
+    assert rows[0]["time"] == "2026-06-01T00:03:00Z"
+    assert float(rows[0]["equity"]) == 123.25
+    assert rows[0]["from_name"] == CATALOG[CORR_SWING]["name"]
+    assert rows[0]["to_name"] == rows[1]["from_name"] == CATALOG[TURTLE]["name"]
+    assert rows[1]["to_name"] == rows[0]["from_name"]
+    assert [float(row["equity"]) for row in switch_history("live")] == [999]

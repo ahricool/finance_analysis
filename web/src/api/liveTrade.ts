@@ -1,5 +1,5 @@
 import apiClient from './index';
-import type { EquityPoint } from './accountEquity';
+import type { EquityPoint, StrategySwitch } from './accountEquity';
 import type { Row } from './paperTrade';
 
 export interface LiveControl {
@@ -14,6 +14,7 @@ export interface LiveSnapshot {
   view: { account: Row; balances: Row[]; positions: Row[]; open_orders: Row[]; open_algos: Row[];
     complete: boolean; synced_at: string } | null;
   equity: EquityPoint[];
+  strategy_switches: StrategySwitch[];
   orders: Row[];
   algos: Row[];
   trades: Row[];

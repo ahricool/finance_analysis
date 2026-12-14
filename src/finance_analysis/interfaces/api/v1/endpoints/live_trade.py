@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 
 from finance_analysis.database.repositories import live_trade as repo
 from finance_analysis.crypto_strategy import commands, risk
+from finance_analysis.crypto_strategy.service import switch_history
 from finance_analysis.interfaces.api.v1.endpoints.account_equity import routes as equity_routes
 from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
 from finance_analysis.interfaces.api.deps import require_admin, private_no_store
@@ -60,6 +61,7 @@ def data():
         "control": risk.control_with_risk("live"),
         "view": view,
         "equity": equity,
+        "strategy_switches": switch_history("live"),
         "orders": orders,
         "algos": algos,
         "trades": trades,

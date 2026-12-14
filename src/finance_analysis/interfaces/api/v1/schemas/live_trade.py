@@ -1,5 +1,7 @@
 from pydantic import BaseModel, StrictBool
 
+from finance_analysis.interfaces.api.v1.schemas.account_equity import StrategySwitch
+
 
 class LiveControlUpdate(BaseModel):
     enabled: StrictBool
@@ -17,6 +19,7 @@ class LiveSnapshot(BaseModel):
     connection: dict
     view: dict | None
     equity: list[dict]
+    strategy_switches: list[StrategySwitch]
     orders: list[dict]
     algos: list[dict]
     trades: list[dict]

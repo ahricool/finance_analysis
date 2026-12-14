@@ -2,21 +2,21 @@
 import { computed, ref, watch } from 'vue';
 import { displayTimezoneLabel, formatLocalMinute, getDisplayTimezone, localDateTimeToUtcIso } from '@/utils/format';
 import { equityPresets, useAccountEquity } from '@/composables/useAccountEquity';
-import type { EquityPoint } from '@/api/accountEquity';
+import type { EquityPoint, StrategySwitch } from '@/api/accountEquity';
 import type { Environment } from '@/api/cryptoStrategy';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import AppDateTimePicker from '@/components/app/AppDateTimePicker.vue';
 import { Button } from '@/components/ui/button';
-import { ChartNoAxesCombined } from 'lucide-vue-next';
+import { ChartNoAxesCombined, ChevronLeft, ChevronRight } from 'lucide-vue-next';
 import VChart from 'vue-echarts';
 import { graphic, use } from 'echarts/core';
-import { LineChart } from 'echarts/charts';
+import { LineChart, ScatterChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { useTheme } from '@/composables/useTheme';
 
-use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
-const props = defineProps<{ environment: Environment; points: EquityPoint[]; unit: string }>();
+use([LineChart, ScatterChart, GridComponent, TooltipComponent, CanvasRenderer]);
+const props = defineProps<{ environment: Environment; points: EquityPoint[]; switches?: StrategySwitch[]; unit: string }>();
 const { range, points, reduced, loading, error, retry } = useAccountEquity(props);
 const editing = ref(false);
 const start = ref('');
@@ -78,11 +78,55 @@ const span = computed(() => {
   const to = formatLocalMinute(latest.value[0]).replace('T', ' ');
   return from === to ? to : [from, from.slice(0, 10) === to.slice(0, 10) ? to.slice(11) : to].join(' – ');
 });
+// Switches are settled independently of minute snapshots, including between two sampled points.
+const markers = computed(() => {
+  const selection = range.value;
+  const now = Date.now();
+  const startTime = typeof selection === 'number' ? now - selection : Date.parse(selection.start);
+  const endTime = typeof selection === 'number' ? now + 1 : Date.parse(selection.end);
+  return (props.switches ?? []).flatMap(event => {
+    const time = Date.parse(event.time);
+    const equity = event.equity?.trim() ? Number(event.equity) : NaN;
+    return time >= startTime && time < endTime && Number.isFinite(equity) ? [{ event, time, equity }] : [];
+  }).sort((a, b) => a.time - b.time || a.event.id - b.event.id);
+});
+const selectedId = ref<number>();
+watch([range, () => props.environment], () => { selectedId.value = undefined; });
+const selectedIndex = computed(() => {
+  const index = markers.value.findIndex(m => m.event.id === selectedId.value);
+  return index < 0 ? markers.value.length - 1 : index;
+});
+const selected = computed(() => markers.value[selectedIndex.value]);
+function selectMarker(index: number) {
+  selectedId.value = markers.value[index]?.event.id;
+}
+function onChartClick(params: { seriesId?: string; dataIndex: number }) {
+  if (params.seriesId === 'switches') selectMarker(params.dataIndex);
+}
+function switchTime(time: number) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: getDisplayTimezone(), year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).format(time);
+}
+function switchTooltip({ dataIndex }: { dataIndex: number }) {
+  const marker = markers.value[dataIndex];
+  if (!marker) return '';
+  const { event, time, equity } = marker;
+  const tip = document.createElement('div');
+  tip.style.whiteSpace = 'pre-line';
+  tip.textContent = [switchTime(time), event.from_name + ' → ' + event.to_name,
+    '切换权益  ' + amount.format(equity) + ' ' + props.unit].join('\n');
+  return tip;
+}
+
 const options = computed(() => {
   const formatter = new Intl.DateTimeFormat('zh-CN', {
     timeZone: getDisplayTimezone(), year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   });
-  const duration = (latest.value?.[0] ?? 0) - (first.value?.[0] ?? 0);
+  const from = Math.min(first.value?.[0] ?? Infinity, markers.value[0]?.time ?? Infinity);
+  const to = Math.max(latest.value?.[0] ?? -Infinity, markers.value.at(-1)?.time ?? -Infinity);
+  const duration = to - from;
   const tick = new Intl.DateTimeFormat('zh-CN', {
     timeZone: getDisplayTimezone(), hourCycle: 'h23',
     ...(duration <= 86_400_000 ? { hour: '2-digit', minute: '2-digit' }
@@ -95,7 +139,7 @@ const options = computed(() => {
   const line = dark ? '#80b4ff' : '#356cc1';
   return {
     animation: false, useUTC: true,
-    grid: { containLabel: true, left: 4, right: 14, top: 12, bottom: 6 },
+    grid: { containLabel: true, left: 4, right: 16, top: markers.value.length ? 40 : 12, bottom: 6 },
     tooltip: {
       trigger: 'axis', confine: true, backgroundColor: dark ? '#202936' : '#fff',
       textStyle: { color: ink }, axisPointer: { type: 'line', lineStyle: { color: line, type: 'dashed' } },
@@ -115,6 +159,15 @@ const options = computed(() => {
         { offset: 0, color: dark ? 'rgba(128,180,255,.23)' : 'rgba(53,108,193,.17)' },
         { offset: 1, color: 'rgba(80,140,220,0)' },
       ]) },
+    }, {
+      id: 'switches', name: '策略切换', type: 'scatter', symbol: 'pin', symbolSize: 34, clip: false, z: 5,
+      data: markers.value.map(({ time, equity }, index) => ({
+        value: [time, equity],
+        itemStyle: { color: index === selectedIndex.value ? '#7c3aed' : '#9472d7' },
+      })),
+      itemStyle: { opacity: 1, borderWidth: 1, borderColor: dark ? '#202936' : '#fff' },
+      label: { show: true, formatter: '换', color: '#fff', fontSize: 11, fontWeight: 600, position: 'inside' },
+      tooltip: { trigger: 'item', formatter: switchTooltip, confine: true },
     }],
   };
 });
@@ -194,8 +247,11 @@ const options = computed(() => {
       @action="retry++"
       @dismiss="error = undefined"
     />
-    <template v-if="latest">
-      <div class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums">
+    <template v-if="latest || (selected && !loading && !error)">
+      <div
+        v-if="latest"
+        class="mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 tabular-nums"
+      >
         <strong class="text-2xl font-semibold tracking-tight">{{ amount.format(latest[1]) }}</strong>
         <span
           v-if="change !== null"
@@ -212,7 +268,50 @@ const options = computed(() => {
         <VChart
           :option="options"
           autoresize
+          @click="onChartClick"
         />
+      </div>
+      <div
+        v-if="selected"
+        class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-3 text-xs"
+      >
+        <div class="flex items-center gap-1">
+          <span class="rounded-full bg-violet-600 px-1.5 py-0.5 font-medium text-white">换</span>
+          <span class="font-medium">策略切换</span>
+          <template v-if="markers.length > 1">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="上一次策略切换"
+              :disabled="selectedIndex === 0"
+              @click="selectMarker(selectedIndex - 1)"
+            >
+              <ChevronLeft />
+            </Button>
+            <span class="tabular-nums text-muted-foreground">{{ selectedIndex + 1 }}/{{ markers.length }}</span>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="下一次策略切换"
+              :disabled="selectedIndex === markers.length - 1"
+              @click="selectMarker(selectedIndex + 1)"
+            >
+              <ChevronRight />
+            </Button>
+          </template>
+        </div>
+        <div
+          class="flex flex-1 flex-wrap items-center gap-x-3 gap-y-1 basis-64"
+          aria-live="polite"
+          data-testid="equity-switch"
+        >
+          <span class="font-medium">{{ selected.event.from_name }} → {{ selected.event.to_name }}</span>
+          <time
+            class="text-muted-foreground tabular-nums"
+            :datetime="selected.event.time"
+          >{{ switchTime(selected.time) }}</time>
+          <span class="ml-auto tabular-nums">{{ amount.format(selected.equity) }} {{ unit }}</span>
+        </div>
       </div>
     </template>
     <div
