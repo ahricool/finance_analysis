@@ -65,7 +65,10 @@ from .contracts import FuturesContract, FuturesDailyBar, FuturesMetricSample
 from .dragon_tiger_flow import DragonTigerFlowBatch
 from .daily_forecast import DailyForecastAccuracyState, DailyForecastSnapshot
 
+from finance_analysis.database.models.factor_research import FactorResearch  # pragma: allowlist secret
+
 __all__ = [
+    "FactorResearch",
     "HoldingsReview",
     "WatchListTag",
     "DragonTigerFlowBatch",

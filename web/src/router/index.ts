@@ -64,6 +64,7 @@ const router = createRouter({
           component: () => import('@/pages/StrategiesLayout.vue'),
           children: [
             { path: '', name: 'strategies', component: () => import('@/pages/StockStrategiesPage.vue'), meta: { title: '策略模拟', marketScope: 'selectable' } },
+            { path: 'factors', name: 'factor-library', component: () => import('@/pages/FactorLibraryPage.vue'), meta: { title: '因子库', marketScope: 'selectable' } },
             { path: 'performance', name: 'performance', component: () => import('@/pages/PerformancePage.vue'), meta: { title: '绩效分析' } },
             { path: ':strategyKey', name: 'strategy-detail', component: () => import('@/pages/StockStrategiesPage.vue'), meta: { title: '策略详情', marketScope: 'selectable' } },
           ],

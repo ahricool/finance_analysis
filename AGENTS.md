@@ -564,3 +564,9 @@ Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活�
 `performance/` 统一计算已平仓绩效。策略导航下 `/strategies/performance` 经 `/api/v1/performance`
 读取共享模拟、已冻结回测及管理员可见的 Paper / Live 系统成交。缺失观测保留空值，执行参数与交易逻辑独立于分析。
 指标、研究账本导出与迁移见 `docs/strategy-performance.md`。
+
+## 因子库
+
+策略下 `/strategies/factors` 只读 `/api/v1/factors`。Agent 开展新因子研究前阅读
+[研究指南](docs/factor-library.md)及[首轮记录](docs/factor-round-01.md)。
+注册、时点验证、筛选、模拟和归档在 `factors/` 离线完成，不写交易状态。冻结成分、保留失败记录，已见窗口不得当作独立盲测。
