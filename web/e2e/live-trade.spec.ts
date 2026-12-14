@@ -14,7 +14,7 @@ const initial: LiveSnapshot = {
     open_algos: [{ symbol: 'BTCUSDT', algoId: '102', algoStatus: 'NEW' }],
     complete: true, synced_at: new Date().toISOString(),
   },
-  equity: [{ time: '2026-11-25T01:00:00Z', equity: '1025.50' }], orders: [], algos: [], trades: [{ symbol: 'BTCUSDT', id: '123', side: 'BUY', source: 'EXTERNAL' }],
+  equity: [{ time: new Date(Date.now() - 60_000).toISOString(), equity: '1025.50' }], orders: [], algos: [], trades: [{ symbol: 'BTCUSDT', id: '123', side: 'BUY', source: 'EXTERNAL' }],
   income: [], realized_net: '25.50', control_events: [], strategy_count: 0,
 };
 test('live account switch requires confirmation and is persisted through the FA API', async ({ page }) => {

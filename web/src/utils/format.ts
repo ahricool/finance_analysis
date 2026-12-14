@@ -100,6 +100,11 @@ function dateTimePartsInDisplayTimezone(date: Date) {
   ) as Record<string, string>;
 }
 
+export function formatLocalMinute(value: number) {
+  const parts = dateTimePartsInDisplayTimezone(new Date(value));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
 export const formatCompactDateTimeInDisplayTimezone = (value?: string | null, now = new Date()): string => {
   if (!value) return '—';
   const date = new Date(value);

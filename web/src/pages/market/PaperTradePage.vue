@@ -132,6 +132,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         @change="changeTradeControl"
       />
       <EquityChart
+        environment="paper"
         :points="data?.equity ?? []"
         unit="USDT"
       />
