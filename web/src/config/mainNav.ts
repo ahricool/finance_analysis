@@ -83,6 +83,7 @@ export const researchNavItems: NavDestination[] = [
 export const strategyNavItems: NavDestination[] = [
   { key: 'strategies', label: '策略模拟', to: '/strategies', icon: FlaskConical },
   { key: 'performance', label: '绩效分析', to: '/strategies/performance', icon: ChartNoAxesCombined },
+  { key: 'factor-library', label: '因子库', to: '/strategies/factors', icon: Sigma },
 ];
 
 export const cryptoNavItems: NavDestination[] = [

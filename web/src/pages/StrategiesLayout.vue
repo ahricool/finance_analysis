@@ -9,7 +9,7 @@ const route = useRoute();
   <div class="page-shell">
     <ModuleLayout
       :items="strategyNavItems"
-      :active-key="route.name === 'performance' ? 'performance' : 'strategies'"
+      :active-key="route.name === 'factor-library' ? 'factor-library' : route.name === 'performance' ? 'performance' : 'strategies'"
       label="策略页面导航"
     >
       <RouterView />

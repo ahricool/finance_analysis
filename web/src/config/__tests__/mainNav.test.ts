@@ -67,6 +67,7 @@ describe('main navigation', () => {
       'quant',
       'strategies',
       'performance',
+      'factor-library',
       'crypto-contracts',
       'crypto-paper-trade',
       'crypto-live-trade',
