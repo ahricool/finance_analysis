@@ -40,6 +40,12 @@ test('admin Demo page has independent status, strategy selection and no exchange
       }];
       return route.fulfill({ status: 204 });
     }
+    if (url.pathname === '/api/v1/crypto/paper-trade/strategy-periods') return route.fulfill({ json: selected ? [{
+      id: 4, strategy: selected, name: 'FA 正交双引擎 1×', started_at: '2026-06-01T00:00:00Z',
+      as_of: '2026-06-02T00:00:00Z', ended_at: null, start_equity: 1000, equity: 1001,
+      profit: 1, return_rate: 0.001, annualized_return: 0.44, max_drawdown: 0.01,
+      duration_seconds: 86400, holding_seconds: 3600, trade_count: 2, trades_per_day: 2,
+    }] : [] });
     if (url.pathname === '/api/v1/crypto/paper-trade/execution') return route.fulfill({ json: { leverages: { BTCUSDT: 20 }, fresh: true, commands: [], target: null } });
     if (url.pathname === '/api/v1/crypto/paper-trade/equity') {
       historyRequests.push(url);
@@ -112,6 +118,9 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await strategy.click();
   await page.getByRole('option', { name: 'FA 正交双引擎 1×' }).click();
   await expect.poll(() => selected).toBe('fa_dual_alpha_beta_1x');
+  const records = page.getByTestId('strategy-periods');
+  await expect(records.getByRole('row').last()).toContainText('+0.10%');
+  await expect(records.locator('+ section h2')).toHaveText('合约杠杆');
   await expect(figure.getByTestId('equity-switch')).toContainText('上一策略 → FA 正交双引擎 1×');
   expect(writes).toHaveLength(0);
   await expect(page.getByRole('button', { name: '撤单', exact: true })).toHaveCount(0);

@@ -3,6 +3,7 @@ import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { Button } from '@/components/ui/button';
+import StrategyPeriods from '@/components/paper-trade/StrategyPeriods.vue';
 import ContractExecutionPanel from '@/components/paper-trade/ContractExecutionPanel.vue';
 import TradeControlCard from '@/components/paper-trade/TradeControlCard.vue';
 import EquityChart from '@/components/paper-trade/EquityChart.vue';
@@ -32,6 +33,11 @@ const kpis = computed(() => [
   ['可用余额', account.value.availableBalance], ['保证金占用', account.value.totalInitialMargin],
   ['未实现盈亏', account.value.totalUnrealizedProfit], ['已同步净收益', data.value?.realized_net],
 ]);
+const periods = ref<InstanceType<typeof StrategyPeriods>>();
+function refreshPage() {
+  void periods.value?.refresh();
+  void refresh();
+}
 let timer: ReturnType<typeof setInterval>;
 let stopped = false;
 let refreshGeneration = 0;
@@ -60,7 +66,7 @@ async function mutate(run: () => Promise<unknown>, message: string) {
   busy.value = true;
   error.value = null;
   notice.value = '';
-  try { await run(); notice.value = message; await refresh(true); }
+  try { await run(); notice.value = message; void periods.value?.refresh(); await refresh(true); }
   catch (err) { error.value = getParsedApiError(err); await refresh(true); }
   finally { busy.value = false; }
 }
@@ -103,7 +109,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         <Button
           variant="outline"
           :disabled="loading"
-          @click="refresh()"
+          @click="refreshPage"
         >
           刷新
         </Button>
@@ -129,7 +135,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :enabled="globalEnabled"
         :disabled="busy || loading || !data || loadFailed || (!globalEnabled && (!connected || Boolean(data.trade_control.liquidating)))"
         :status="!data || loadFailed ? '开关状态未知' : data.trade_control.liquidating ? '清仓核对中' : globalEnabled ? '新增仓位已启用' : '新增仓位已关闭'"
-        @strategy-changed="refresh()"
+        @strategy-changed="refreshPage"
         @change="changeTradeControl"
       />
       <EquityChart
@@ -139,6 +145,12 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         unit="USDT"
       />
     </div>
+    <StrategyPeriods
+      ref="periods"
+      environment="paper"
+      :enabled="loadFailed ? undefined : data?.trade_control?.enabled"
+      :liquidating="data?.trade_control?.liquidating"
+    />
     <ContractExecutionPanel environment="paper" />
     <section class="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
       <div class="flex flex-wrap justify-between gap-3">

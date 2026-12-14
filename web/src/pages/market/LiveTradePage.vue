@@ -5,6 +5,7 @@ import EquityChart from '@/components/paper-trade/EquityChart.vue';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import AppConfirmDialog from '@/components/app/AppConfirmDialog.vue';
 import { Button } from '@/components/ui/button';
+import StrategyPeriods from '@/components/paper-trade/StrategyPeriods.vue';
 import ContractExecutionPanel from '@/components/paper-trade/ContractExecutionPanel.vue';
 import TradeControlCard from '@/components/paper-trade/TradeControlCard.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
@@ -42,6 +43,11 @@ const accountValues = computed(() => [
   ['可用余额', account.value.availableBalance], ['保证金占用', account.value.totalInitialMargin],
   ['未实现盈亏', account.value.totalUnrealizedProfit], ['已同步交易净收益', snapshot.value?.realized_net],
 ]);
+const periods = ref<InstanceType<typeof StrategyPeriods>>();
+function refreshPage() {
+  void periods.value?.refresh();
+  void refresh();
+}
 let timer: ReturnType<typeof setInterval>;
 let stopped = false;
 async function refresh() {
@@ -70,7 +76,7 @@ async function changeControl(value: boolean) {
       catch { control.value = null; }
     }
   } finally { updating.value = false; }
-  await refresh();
+  refreshPage();
 }
 function col(key: string, label: string, numeric = false, time = false): Column { return { key, label, numeric, time }; }
 const positions = [col('symbol','合约'),col('direction','方向'),col('positionSide','持仓模式'),col('positionAmt','数量',true),col('entryPrice','开仓均价',true),col('markPrice','标记价',true),col('leverage','杠杆',true),col('marginType','保证金模式'),col('positionInitialMargin','保证金',true),col('liquidationPrice','强平价',true),col('unRealizedProfit','未实现盈亏',true),col('fundingRate','资金费率',true),col('source','来源')];
@@ -106,7 +112,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         <Button
           variant="outline"
           :disabled="loading || updating"
-          @click="refresh"
+          @click="refreshPage"
         >
           刷新
         </Button>
@@ -125,7 +131,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :enabled="control?.enabled ?? false"
         :disabled="loading || updating || control == null || (!control.enabled && (!connected || Boolean(control.liquidating)))"
         :status="switchStatus"
-        @strategy-changed="refresh()"
+        @strategy-changed="refreshPage"
         @change="enabled => enabled ? (confirmingEnable = true) : changeControl(false)"
       />
       <EquityChart
@@ -141,6 +147,12 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
       description="所选策略将按账户权益的目标比例向币安真实账户下单。"
       confirm-text="确认开启"
       @confirm="changeControl(true)"
+    />
+    <StrategyPeriods
+      ref="periods"
+      environment="live"
+      :enabled="control?.enabled"
+      :liquidating="control?.liquidating"
     />
     <ContractExecutionPanel environment="live" />
     <section class="space-y-3 rounded-xl border bg-card p-4 sm:p-5">

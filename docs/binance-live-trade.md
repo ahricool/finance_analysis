@@ -78,3 +78,8 @@ BINANCE_LIVE_API_SECRET=
 实盘账户权益曲线默认显示最近 24 小时，长区间和自定义时间通过管理员只读接口
 `GET /api/v1/crypto/live-trade/equity` 查询实盘快照。[时间范围及采样规则](binance-paper-trade.md#账户权益曲线)与模拟盘一致。
 紫色「换」标记使用实盘账户的策略切换记录。点击可查看前后策略、切换时间和结算权益，左右按钮可以逐条浏览。
+
+## 策略执行记录
+
+管理员只读接口 `GET /api/v1/crypto/live-trade/strategy-periods` 仅查询本地实盘数据。
+「合约杠杆」上方展示当前与历史执行期的实盘账户表现，[计算规则](binance-paper-trade.md#策略执行记录)与模拟盘一致。收益包含外部交易和转账。

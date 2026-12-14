@@ -1,14 +1,17 @@
 """Shared admin endpoints, bound to the environment by the containing router."""
-from uuid import UUID
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from finance_analysis.crypto_strategy import commands, leverage as account_leverage
 from finance_analysis.crypto_strategy.catalog import FLEX_GROSS_CAP
 from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale
-from finance_analysis.crypto_strategy import commands, leverage as account_leverage
-from finance_analysis.interfaces.api.deps import require_admin
+from finance_analysis.crypto_strategy.period_performance import performance
+from finance_analysis.interfaces.api.deps import get_db, require_admin
+from finance_analysis.interfaces.api.v1.schemas.strategy_periods import StrategyPeriod
 
 
 class LeverageChange(BaseModel):
@@ -42,6 +45,10 @@ def routes(env):
                 "target": {**{k: model[k] for k in ("strategy", "revision", "targets")},
                            "weight_scale": str(flexible_weight_scale(model["targets"], FLEX_GROSS_CAP[model["strategy"]])),
                            "gross_cap": FLEX_GROSS_CAP[model["strategy"]]} if model else None}
+
+    @router.get("/strategy-periods")
+    def strategy_periods(db: Session = Depends(get_db)) -> list[StrategyPeriod]:
+        return performance(db, env)
 
     @router.get("/execution")
     def execution():
