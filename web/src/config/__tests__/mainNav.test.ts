@@ -66,6 +66,7 @@ describe('main navigation', () => {
       'macro',
       'quant',
       'strategies',
+      'performance',
       'crypto-contracts',
       'crypto-paper-trade',
       'crypto-live-trade',

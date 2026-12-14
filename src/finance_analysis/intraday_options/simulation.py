@@ -606,6 +606,8 @@ def transition(previous, symbol, result, quote, now, settings=None):
         elif usable:
             risk = abs(position["entry_price"] - position["invalidation"])
             gain = side * (price - position["entry_price"])
+            if "trough_gain" in position:
+                position["trough_gain"] = min(position["trough_gain"], gain)
             position["peak_gain"] = max(position["peak_gain"], gain)
             if position.get("exit_policy") == "v8_atr_ratchet":
                 if side * (price - position["protection"]) <= 0:
@@ -928,7 +930,7 @@ def transition(previous, symbol, result, quote, now, settings=None):
                 cutoff=exit_cutoff.isoformat(),
                 evidence=deepcopy(evidence[chosen["structure_id"]]),
                 entry_evidence=deepcopy(chosen),
-                peak_gain=0,
+                peak_gain=0, trough_gain=0,
                 last_price=price,
                 last_price_at=quote.event_time.isoformat(),
                 return_pct=0,

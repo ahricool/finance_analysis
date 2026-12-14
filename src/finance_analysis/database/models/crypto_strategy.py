@@ -21,7 +21,8 @@ class CryptoStrategyPeriod(Base):
 class ContractExecution(Base):
     """One durable exchange instruction. The exchange client ID is the primary key."""
     __tablename__ = "contract_execution"
-    __table_args__ = (Index("ix_contract_exec_env_status", "environment", "status"),)
+    __table_args__ = (Index("ix_contract_exec_env_status", "environment", "status"),
+                      Index("ix_execution_period_symbol", "period_id", "symbol"))
 
     id = Column(String(36), primary_key=True)
     environment = Column(String(8), nullable=False)

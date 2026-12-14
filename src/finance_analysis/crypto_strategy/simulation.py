@@ -19,6 +19,7 @@ from finance_analysis.crypto_strategy.catalog import (
     FLEX_GROSS_CAP,
     INTERVAL_SECONDS,
     SIMULATION_CATALOG,
+    RESEARCH_ROUND,
     SYMBOL,
     TRADFI,
     TURTLE,
@@ -266,6 +267,10 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         q = valid_quotes.get(t.symbol)
         if q is not None:
             m_px = D(q["price"])
+            if t.performance and t.entry > 0:
+                move = float((m_px / t.entry - 1) * (1 if t.quantity > 0 else -1))
+                t.performance = {**t.performance, "mfe": max(move, t.performance.get("mfe", 0)),
+                                 "mae": min(move, t.performance.get("mae", 0))}
             prof["mark_price"] = str(m_px)
             prof["mark_time"] = int(q["timestamp"])
             t.profile = prof
@@ -645,7 +650,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         session.add(SimulationTrade(
             strategy=strategy,
             symbol=sym,
-            opened=t.opened,
+            opened=t.opened, performance=t.performance,
             closed=now,
             quantity=closed_qty,
             entry=t.entry,
@@ -766,7 +771,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             session.add(SimulationTrade(
                 strategy=strategy,
                 symbol=sym,
-                opened=now,
+                opened=now, performance={"version": RESEARCH_ROUND, "reason": "组合选仓"},
                 entry=px,
                 quantity=signed_qty,
                 profile=prof,

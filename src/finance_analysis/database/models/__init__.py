@@ -167,6 +167,6 @@ from .crypto_strategy import ContractExecution, ContractRiskState, CryptoStrateg
 
 __all__.extend(["ContractExecution", "ContractRiskState", "CryptoStrategyPeriod"])
 
-from .crypto_simulation import SimulationAccount, SimulationTrade
+from .crypto_simulation import SimulationAccount, SimulationTrade, SimulationFunding
 
-__all__.extend(["SimulationAccount", "SimulationTrade"])
+__all__.extend(["SimulationAccount", "SimulationTrade", "SimulationFunding"])

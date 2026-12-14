@@ -1,5 +1,5 @@
 """Independent forward simulation accounts and their round-trip ledger."""
-from sqlalchemy import BigInteger, Column, ForeignKey, Integer, JSON, Numeric, String
+from sqlalchemy import BigInteger, Column, ForeignKey, Index, Integer, JSON, Numeric, String
 
 from finance_analysis.database.base import Base
 
@@ -33,4 +33,18 @@ class SimulationTrade(Base):
     profit = Column(Numeric)
     reason = Column(String(32))
     profile = Column(JSON)
+    performance = Column(JSON)
+    __table_args__ = (Index("ix_simulation_strategy_close", "strategy", "closed"),)
     stage = Column(Integer, nullable=False)
+
+
+class SimulationFunding(Base):
+    """Settlements, including late credits. Multiple sleeves may settle at the same timestamp."""
+    __tablename__ = "crypto_simulation_funding"
+    id = Column(Integer, primary_key=True)
+    strategy = Column(String(32), nullable=False)
+    symbol = Column(String(32), nullable=False)
+    timestamp = Column(BigInteger, nullable=False)
+    quantity = Column(Numeric, nullable=False)
+    cost = Column(Numeric, nullable=False)
+    __table_args__ = (Index("ix_sim_funding_window", "strategy", "timestamp"),)

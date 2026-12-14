@@ -173,7 +173,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
 
 <template>
   <div
-    class="page-shell min-w-0 space-y-5"
+    class="min-w-0 space-y-5"
     data-testid="stock-strategies-page"
   >
     <PageHeader

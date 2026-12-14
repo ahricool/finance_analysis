@@ -14,7 +14,7 @@ import logging
 import math
 import time
 
-from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA, FLEX_GROSS_CAP, leverage_parameters
+from finance_analysis.crypto_strategy.catalog import RESEARCH_ROUND, CATALOG, DUAL_ALPHA_BETA, FLEX_GROSS_CAP, leverage_parameters
 from finance_analysis.crypto_strategy.flexible_leverage import (
     CLUSTERS, flexible_leverage, holding_ceiling, rebalance_quantity, resized_basis, realized_corr_mult as _realized_corr_mult,
 )
@@ -1178,6 +1178,7 @@ def _settle_funding_up_to(
     closed_bars: list[tuple[int, float, float, float, float, float, float]],
     cutoff_min: int,
     account,
+    symbol: str | None = None,
 ) -> Decimal:
     """Idempotently settle funding events with `last_funding_min < floor_min(ts) <= cutoff_min`."""
     last_min = int(pos.get("last_funding_min", _floor_min(int(pos.get("last_funding_ts", pos["opened"])))))
@@ -1195,6 +1196,8 @@ def _settle_funding_up_to(
         fpnl = -qty * mp * D(str(rate))
         s_state["realized"] = str(D(s_state["realized"]) + fpnl)
         account.realized += fpnl
+        if symbol and "_funding_events" in s_state:
+            s_state["_funding_events"].append((symbol, raw_ts, qty, -fpnl))
         total_fpnl += fpnl
         last_min = f_min
         pos["last_funding_ts"] = raw_ts
@@ -1279,6 +1282,8 @@ def _settle_pending_funding_claims(
             fpnl = -qty * mp * D(str(rate))
             s_state["realized"] = str(D(s_state["realized"]) + fpnl)
             account.realized += fpnl
+            if "_funding_events" in s_state:
+                s_state["_funding_events"].append((sym, raw_ts, qty, -fpnl))
             start_min = f_min
         if start_min < end_min and now <= end_min + 14 * DAY:
             synced_at = snap.get("hourly_synced_at")
@@ -1356,7 +1361,7 @@ def _advance_sleeve_stops_and_funding(
                 break
             if bts <= peak_bar or bts < opened_min:
                 continue
-            _settle_funding_up_to(s_state, pos, funding_rows, closed_bars, min(bts, f_cutoff), account)
+            _settle_funding_up_to(s_state, pos, funding_rows, closed_bars, min(bts, f_cutoff), account, sym)
             if bq <= 0.0 or bc <= 0.0 or bo <= 0.0:
                 peak_bar = bts
                 continue
@@ -1392,7 +1397,7 @@ def _advance_sleeve_stops_and_funding(
 
         # 2) Settle funding up to `f_cutoff`; optionally run forward-only 5s live protection on active current minute.
         if hit_reason is None:
-            _settle_funding_up_to(s_state, pos, funding_rows, closed_bars, f_cutoff, account)
+            _settle_funding_up_to(s_state, pos, funding_rows, closed_bars, f_cutoff, account, sym)
             if allow_live:
                 q = valid_quotes.get(sym)
                 if q is not None:
@@ -1614,7 +1619,7 @@ def _apply_fill_events_to_net_trades(
             trade = SimulationTrade(
                 strategy=account.strategy,
                 symbol=sym,
-                opened=now,
+                opened=now, performance={"version": RESEARCH_ROUND, "reason": ev.reason},
                 entry=px,
                 quantity=new_q,
                 profile=prof,
@@ -1628,6 +1633,8 @@ def _apply_fill_events_to_net_trades(
             # Same-direction scale-in (e.g., second sleeve joined)
             account.realized -= fee
             new_entry = (abs(cur_q) * cur_trade.entry + abs(dq) * px) / abs(new_q)
+            if cur_trade.performance:
+                cur_trade.performance = {**cur_trade.performance, "scaled": True}
             cur_trade.entry = new_entry
             cur_trade.quantity = new_q
             prof = {**dict(cur_trade.profile or {}), "mark_price": str(px), "mark_time": ev.quote_time}
@@ -1671,7 +1678,7 @@ def _apply_fill_events_to_net_trades(
             session.add(SimulationTrade(
                 strategy=account.strategy,
                 symbol=sym,
-                opened=cur_trade.opened,
+                opened=cur_trade.opened, performance=cur_trade.performance,
                 closed=now,
                 quantity=closed_q,
                 entry=cur_trade.entry,
@@ -1715,7 +1722,7 @@ def _apply_fill_events_to_net_trades(
             new_trade = SimulationTrade(
                 strategy=account.strategy,
                 symbol=sym,
-                opened=now,
+                opened=now, performance={"version": RESEARCH_ROUND, "reason": ev.reason},
                 entry=px,
                 quantity=new_q,
                 profile=new_prof,
@@ -1872,6 +1879,7 @@ def advance(
     ready = all_fresh and (now >= end_s + MINUTE or all(s in bpx for s in active_native))
     for spec in SLEEVE_SPECS:
         s_state = sleeves[spec.key]
+        s_state["_funding_events"] = []
         _settle_pending_funding_claims(s_state, snapshots, now, account)
         if ready:
             for ev in _advance_sleeve_stops_and_funding(
@@ -2125,5 +2133,10 @@ def advance(
     )
     state["portfolio_peak"] = str(max(D(state.get("portfolio_peak", initial_equity)),
                                       sum((_sleeve_equity(s, valid_quotes) for s in sleeves.values()), D(0))))
+    from finance_analysis.database.models.crypto_simulation import SimulationFunding
+    for sleeve in sleeves.values():
+        for symbol, timestamp, quantity, cost in sleeve.pop("_funding_events", []):
+            session.add(SimulationFunding(strategy=account.strategy, symbol=symbol, timestamp=timestamp,
+                                          quantity=quantity, cost=cost))
     state["sleeves"] = sleeves
     account.signal_state = state

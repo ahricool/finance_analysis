@@ -59,8 +59,15 @@ const router = createRouter({
       path: '/',
       component: Shell,
       children: [
-        { path: 'strategies', name: 'strategies', component: () => import('@/pages/StockStrategiesPage.vue'), meta: { title: '策略模拟', marketScope: 'selectable' } },
-        { path: 'strategies/:strategyKey', name: 'strategy-detail', component: () => import('@/pages/StockStrategiesPage.vue'), meta: { title: '策略详情', marketScope: 'selectable' } },
+        {
+          path: 'strategies',
+          component: () => import('@/pages/StrategiesLayout.vue'),
+          children: [
+            { path: '', name: 'strategies', component: () => import('@/pages/StockStrategiesPage.vue'), meta: { title: '策略模拟', marketScope: 'selectable' } },
+            { path: 'performance', name: 'performance', component: () => import('@/pages/PerformancePage.vue'), meta: { title: '绩效分析' } },
+            { path: ':strategyKey', name: 'strategy-detail', component: () => import('@/pages/StockStrategiesPage.vue'), meta: { title: '策略详情', marketScope: 'selectable' } },
+          ],
+        },
         { path: 'notifications', name: 'notifications', component: () => import('@/pages/NotificationsPage.vue'), meta: { title: '消息中心' } },
         { path: '', redirect: { name: 'dashboard' } },
         {
