@@ -129,11 +129,13 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :enabled="globalEnabled"
         :disabled="busy || loading || !data || loadFailed || (!globalEnabled && (!connected || Boolean(data.trade_control.liquidating)))"
         :status="!data || loadFailed ? '开关状态未知' : data.trade_control.liquidating ? '清仓核对中' : globalEnabled ? '新增仓位已启用' : '新增仓位已关闭'"
+        @strategy-changed="refresh()"
         @change="changeTradeControl"
       />
       <EquityChart
         environment="paper"
         :points="data?.equity ?? []"
+        :switches="data?.strategy_switches ?? []"
         unit="USDT"
       />
     </div>

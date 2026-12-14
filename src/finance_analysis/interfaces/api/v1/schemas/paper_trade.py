@@ -1,5 +1,7 @@
 from pydantic import BaseModel, StrictBool
 
+from finance_analysis.interfaces.api.v1.schemas.account_equity import StrategySwitch
+
 
 class StrategyControl(BaseModel):
     enabled: StrictBool
@@ -22,6 +24,7 @@ class PaperSnapshot(BaseModel):
     connection: PaperConnection
     view: dict | None
     equity: list[dict]
+    strategy_switches: list[StrategySwitch]
     orders: list[dict]
     algos: list[dict]
     trades: list[dict]

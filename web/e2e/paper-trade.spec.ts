@@ -5,6 +5,7 @@ import type { PaperSnapshot } from '../src/api/paperTrade';
 const empty: PaperSnapshot = {
   connection: { status: 'NOT_CONFIGURED', stream_connected: false }, view: null,
   trade_control: { enabled: false, updated_at: null },
+  strategy_switches: [],
   equity: [], orders: [], algos: [], trades: [], income: [], realized_net: null,
 };
 
@@ -34,6 +35,9 @@ test('admin Demo page has independent status, strategy selection and no exchange
     } });
     if (url.pathname === '/api/v1/crypto/strategy/paper') {
       selected = route.request().postDataJSON().strategy;
+      snapshot.strategy_switches = [{
+        id: 3, time: new Date().toISOString(), equity: '5000.00', from_name: '上一策略', to_name: 'FA 正交双引擎 1×',
+      }];
       return route.fulfill({ status: 204 });
     }
     if (url.pathname === '/api/v1/crypto/paper-trade/execution') return route.fulfill({ json: { leverages: { BTCUSDT: 20 }, fresh: true, commands: [], target: null } });
@@ -95,6 +99,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await expect(page.getByText('5000.00', { exact: true })).toBeVisible();
   await expect(page.getByText('策略与控制', { exact: true })).toHaveCount(0);
   await expect(page.getByText('12345678901234567', { exact: true })).toBeVisible();
+  await figure.getByText('24小时').click();
   const toggle = page.getByTestId('paper-trading-switch');
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   await toggle.click();
@@ -107,6 +112,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await strategy.click();
   await page.getByRole('option', { name: 'FA 正交双引擎 1×' }).click();
   await expect.poll(() => selected).toBe('fa_dual_alpha_beta_1x');
+  await expect(figure.getByTestId('equity-switch')).toContainText('上一策略 → FA 正交双引擎 1×');
   expect(writes).toHaveLength(0);
   await expect(page.getByRole('button', { name: '撤单', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '平仓', exact: true })).toHaveCount(0);

@@ -6,6 +6,7 @@ import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 
 const props = defineProps<{ environment: Environment }>();
+const emit = defineEmits<{ changed: [] }>();
 const catalog = ref<Catalog>();
 const busy = ref(false);
 const error = ref<ParsedApiError | null>(null);
@@ -16,7 +17,11 @@ async function load() {
 async function change(value: string) {
   if (busy.value) return;
   busy.value = true;
-  try { await selectStrategy(props.environment, value); await load(); }
+  try {
+    await selectStrategy(props.environment, value);
+    emit('changed');
+    await load();
+  }
   catch (e) { error.value = getParsedApiError(e); }
   finally { busy.value = false; }
 }

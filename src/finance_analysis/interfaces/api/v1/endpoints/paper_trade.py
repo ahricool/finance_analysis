@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from redis.exceptions import RedisError
 
 from finance_analysis.crypto_strategy import commands, risk
+from finance_analysis.crypto_strategy.service import switch_history
 from finance_analysis.database.repositories import paper_trade as repo
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
 from finance_analysis.interfaces.api.v1.endpoints.account_equity import routes as equity_routes
@@ -65,6 +66,7 @@ def data():
         "trade_control": risk.control_with_risk("paper"),
         "view": view,
         "equity": equity,
+        "strategy_switches": switch_history("paper"),
         "orders": list(reversed(orders)),
         "algos": list(reversed(algos)),
         "trades": list(reversed(trades)),

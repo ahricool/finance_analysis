@@ -1,9 +1,10 @@
 """Serialize switches with the existing account control and freeze equity boundaries."""
 from decimal import Decimal
+from itertools import pairwise
 
 from sqlalchemy import select
 
-from finance_analysis.core.time import utc_now
+from finance_analysis.core.time import utc_isoformat, utc_now
 from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
@@ -49,6 +50,29 @@ def switch(environment, strategy, actor):
         session.add(
             Period(environment=environment, strategy=strategy, actor_id=actor, started_at=now, start_equity=equity)
         )
+
+
+def switch_history(environment):
+    """Use the outgoing settlement: enabling trading can later reset the incoming baseline."""
+    with commands.scope(environment) as session:
+        periods = session.execute(
+            select(Period.id, Period.strategy, Period.ended_at, Period.end_equity)
+            .where(Period.environment == environment)
+            .order_by(Period.id)
+        )
+        return [
+            {
+                "id": current.id,
+                "time": utc_isoformat(previous.ended_at),
+                "equity": str(previous.end_equity),
+                "from_name": CATALOG.get(previous.strategy, {}).get("name", previous.strategy),
+                "to_name": CATALOG.get(current.strategy, {}).get("name", current.strategy),
+            }
+            for previous, current in pairwise(periods)
+            if previous.strategy != current.strategy
+            and previous.ended_at is not None
+            and previous.end_equity is not None
+        ]
 
 
 def overview():

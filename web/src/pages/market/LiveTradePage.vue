@@ -125,11 +125,13 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :enabled="control?.enabled ?? false"
         :disabled="loading || updating || control == null || (!control.enabled && (!connected || Boolean(control.liquidating)))"
         :status="switchStatus"
+        @strategy-changed="refresh()"
         @change="enabled => enabled ? (confirmingEnable = true) : changeControl(false)"
       />
       <EquityChart
         environment="live"
         :points="snapshot?.equity ?? []"
+        :switches="snapshot?.strategy_switches ?? []"
         unit="USDT / USD"
       />
     </div>

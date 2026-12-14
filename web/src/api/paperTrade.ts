@@ -1,5 +1,5 @@
 import apiClient from './index';
-import type { EquityPoint } from './accountEquity';
+import type { EquityPoint, StrategySwitch } from './accountEquity';
 
 export type Row = Record<string, unknown>;
 export interface PaperView {
@@ -22,6 +22,7 @@ export interface PaperSnapshot {
   connection: { status: string; stream_connected: boolean; reason?: string | null };
   view: PaperView | null;
   equity: EquityPoint[];
+  strategy_switches: StrategySwitch[];
   orders: Row[];
   algos: Row[];
   trades: Row[];
