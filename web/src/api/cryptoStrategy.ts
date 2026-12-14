@@ -117,3 +117,26 @@ export async function changeLeverage(env: Environment, leverage: number, symbols
 export async function changeLeverageMode(env: Environment, leverage_mode: LeverageMode): Promise<ExecutionView> {
   return (await apiClient.put(`/api/v1/crypto/${env}-trade/leverage/mode`, { leverage_mode })).data;
 }
+
+export interface StrategyPeriod {
+  id: number;
+  strategy: string;
+  name: string;
+  started_at: string;
+  ended_at: string | null;
+  as_of: string | null;
+  start_equity: number;
+  equity: number | null;
+  profit: number | null;
+  return_rate: number | null;
+  annualized_return: number | null;
+  max_drawdown: number | null;
+  duration_seconds: number | null;
+  holding_seconds: number | null;
+  trade_count: number | null;
+  trades_per_day: number | null;
+}
+
+export async function loadStrategyPeriods(env: Environment, signal: AbortSignal) {
+  return (await apiClient.get<StrategyPeriod[]>(`/api/v1/crypto/${env}-trade/strategy-periods`, { signal })).data;
+}

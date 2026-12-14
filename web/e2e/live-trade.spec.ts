@@ -42,6 +42,12 @@ test('live account switch requires confirmation and is persisted through the FA 
       return route.fulfill({ status: 204 });
     }
     if (path === '/api/v1/crypto/contracts') return route.fulfill({ json: { items: [], symbol: null } });
+    if (url.pathname === '/api/v1/crypto/live-trade/strategy-periods') return route.fulfill({ json: selected ? [{
+      id: 4, strategy: selected, name: 'FA 正交双引擎 1×', started_at: '2026-06-01T00:00:00Z',
+      as_of: '2026-06-02T00:00:00Z', ended_at: null, start_equity: 1000, equity: 1001,
+      profit: 1, return_rate: 0.001, annualized_return: 0.44, max_drawdown: 0.01,
+      duration_seconds: 86400, holding_seconds: 3600, trade_count: 2, trades_per_day: 2,
+    }] : [] });
     if (path === base + '/execution') return route.fulfill({ json: { leverages: { ETHUSDT: 20 }, fresh: true, commands: [], target: null } });
     if (path === base) return route.fulfill({ json: state });
     if (path === base + '/control') {
@@ -65,6 +71,9 @@ test('live account switch requires confirmation and is persisted through the FA 
   await strategy.click();
   await page.getByRole('option', { name: 'FA 正交双引擎 1×' }).click();
   await expect.poll(() => selected).toBe('fa_dual_alpha_beta_1x');
+  const records = page.getByTestId('strategy-periods');
+  await expect(records.getByRole('row').last()).toContainText('+0.10%');
+  await expect(records.locator('+ section h2')).toHaveText('合约杠杆');
   const toggle = page.getByRole('switch', { name: '自动交易' });
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
   await expect(page.locator('figure canvas')).toBeVisible();
@@ -125,6 +134,7 @@ for (const env of ['paper', 'live'] as const) {
       if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
         loggedIn: true, user: { uid: 1, username: 'Tester', role: 'admin' },
       } });
+      if (url.pathname === endpoint + '/strategy-periods') return route.fulfill({ json: [] });
       if (url.pathname === endpoint + '/execution') return route.fulfill({ json: {
         fresh: true, leverages: { ETHUSDT: batch ? 2 : 20, BTCUSDT: 5, OUTSIDEUSDT: 8 },
         strategy_symbols: ['BTCUSDT', 'ETHUSDT'], leverage_batch: batch, commands: [],
