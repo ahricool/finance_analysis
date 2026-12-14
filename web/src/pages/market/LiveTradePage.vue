@@ -128,6 +128,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         @change="enabled => enabled ? (confirmingEnable = true) : changeControl(false)"
       />
       <EquityChart
+        environment="live"
         :points="snapshot?.equity ?? []"
         unit="USDT / USD"
       />

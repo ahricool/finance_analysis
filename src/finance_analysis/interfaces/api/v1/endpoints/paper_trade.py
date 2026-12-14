@@ -13,6 +13,7 @@ from redis.exceptions import RedisError
 from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.database.repositories import paper_trade as repo
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
+from finance_analysis.interfaces.api.v1.endpoints.account_equity import routes as equity_routes
 from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
 from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
 from finance_analysis.interfaces.api.v1.schemas.paper_trade import (
@@ -28,6 +29,7 @@ from finance_analysis.paper_trade.strategy import D
 
 router = APIRouter(dependencies=[Depends(require_admin), Depends(private_no_store)])
 router.include_router(alert_routes("paper"))
+router.include_router(equity_routes("paper"))
 router.include_router(execution_routes("paper"))
 
 

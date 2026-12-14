@@ -11,6 +11,7 @@ const empty: PaperSnapshot = {
 test('admin Demo page has independent status, strategy selection and no exchange traffic', async ({ page }) => {
   let selected: string | null = null;
   let snapshot: PaperSnapshot = { ...empty };
+  const historyRequests: URL[] = [];
   const writes: { path: string; payload: unknown }[] = [];
   const errors: string[] = [];
   const requests: string[] = [];
@@ -22,7 +23,10 @@ test('admin Demo page has independent status, strategy selection and no exchange
       loggedIn: true, user: { uid: 1, username: 'Tester', email: 'test@example.com', role: 'admin' },
     } });
     if (url.pathname === '/api/v1/crypto/strategy/backtests') return route.fulfill({ json: { items: [
-      { key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', description: 'Alpha / Beta', research: null, backtest: 956 },
+      {
+        key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', description: 'Alpha / Beta', backtest: 956,
+        research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '测试组合' },
+      },
     ] } });
     if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
       selected: { paper: selected, live: null }, interval_seconds: 5,
@@ -33,6 +37,11 @@ test('admin Demo page has independent status, strategy selection and no exchange
       return route.fulfill({ status: 204 });
     }
     if (url.pathname === '/api/v1/crypto/paper-trade/execution') return route.fulfill({ json: { leverages: { BTCUSDT: 20 }, fresh: true, commands: [], target: null } });
+    if (url.pathname === '/api/v1/crypto/paper-trade/equity') {
+      historyRequests.push(url);
+      const points = [{ time: new Date(Date.now() - 3 * 86_400_000).toISOString(), equity: '4800' }, ...snapshot.equity];
+      return route.fulfill({ json: { total: points.length, points } });
+    }
     if (url.pathname === '/api/v1/crypto/paper-trade') return route.fulfill({ json: snapshot });
     if (url.pathname === '/api/v1/crypto/paper-trade/control') {
       if (route.request().method() === 'PUT') snapshot = { ...snapshot, trade_control: {
@@ -52,7 +61,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await expect(page.getByTestId('demo-connection')).toContainText('未配置 Demo API');
   await expect(page.getByRole('button', { name: '核对模拟委托' })).toHaveCount(0);
   snapshot = { ...empty, connection: { status: 'CONNECTED', stream_connected: true },
-    equity: [{ time: '2026-11-25T00:00:00Z', equity: '4999' }, { time: '2026-11-25T01:00:00Z', equity: '5000' }],
+    equity: [{ time: new Date(Date.now() - 7_200_000).toISOString(), equity: '4999' }, { time: new Date(Date.now() - 60_000).toISOString(), equity: '5000' }],
     view: { account: { totalMarginBalance: '5000.004', totalWalletBalance: '4999.00', availableBalance: '4800.00' },
       synced_at: new Date().toISOString(), complete: true, demo_symbols: ['BTCUSDT'], shared_symbols: ['BTCUSDT'],
       positions: [{ symbol: 'BTCUSDT', positionSide: 'BOTH', positionAmt: '0.001', source: 'EXTERNAL' }],
@@ -65,6 +74,24 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await page.getByRole('button', { name: '刷新' }).click();
   await expect(page.getByTestId('demo-connection')).toContainText('连接正常');
   await expect(page.locator('canvas').first()).toBeVisible();
+  const figure = page.locator('figure');
+  await expect(figure.getByText('24小时')).toHaveAttribute('aria-pressed', 'true');
+  await expect(figure).toContainText('+1.00');
+  await figure.getByText('1小时', { exact: true }).click();
+  await expect(figure).not.toContainText('区间权益变化');
+  expect(historyRequests).toHaveLength(0);
+  await figure.getByText('7天').click();
+  await expect(figure).toContainText('+200.00');
+  expect(historyRequests[0]?.searchParams.has('start')).toBe(true);
+  await figure.getByText('全部', { exact: true }).click();
+  await expect.poll(() => historyRequests.length).toBe(2);
+  expect(historyRequests[1]?.search).toBe('');
+  await figure.getByText('自定义').click();
+  await expect(figure.getByText('开始时间')).toBeVisible();
+  await figure.getByText('应用').click();
+  await expect.poll(() => historyRequests.length).toBe(3);
+  expect(historyRequests[2]?.searchParams.has('end')).toBe(true);
+  await expect(figure.getByText('自定义')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('5000.00', { exact: true })).toBeVisible();
   await expect(page.getByText('策略与控制', { exact: true })).toHaveCount(0);
   await expect(page.getByText('12345678901234567', { exact: true })).toBeVisible();
@@ -90,7 +117,8 @@ test('admin Demo page has independent status, strategy selection and no exchange
   }
   await page.goto('/crypto/strategy');
   await expect(page.getByRole('heading', { name: 'FA 正交双引擎 1×' })).toBeVisible();
-  await expect(page.getByText('回测净收益', { exact: true })).toBeVisible();
+  await expect(page.getByText('灵活年化', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('strategy-card-fa_dual_alpha_beta_1x')).toContainText('48.35%');
   expect(errors).toEqual([]);
   expect(requests.some(url => /binance\.(com|vision)/.test(url))).toBe(false);
 });
