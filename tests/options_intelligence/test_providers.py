@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 import httpx
 import pandas as pd
+import pytest
 from finance_analysis.integrations.options.providers import (
     yahoo_observation,
     alpaca_observation,
@@ -186,3 +187,23 @@ def test_alpaca_late_contract_page_failure_discards_partial_oi_and_keeps_latest_
     assert len(result.observations) == 1
     row = result.observations[0]
     assert row.bid == 2 and row.open_interest is None and row.oi_date is None
+
+
+@pytest.mark.parametrize("field", ["option_contracts", "snapshots"])
+@pytest.mark.parametrize("limit", [2, 3])
+def test_alpaca_last_page_obeys_total_row_limit(field, limit):
+    def handle(request):
+        second = "page_token" in request.url.params
+        symbols = ["B", "C"] if second else ["A"]
+        page = {symbol: {} for symbol in symbols} if field == "snapshots" else [{"symbol": s} for s in symbols]
+        return httpx.Response(200, json={field: page, "next_page_token": None if second else "next"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        pages = AlpacaOptionsProvider._pages(client, "https://example.test/options", {}, field, limit)
+        assert len(next(pages)) == 1
+        if limit == 2:
+            with pytest.raises(ValueError, match="pagination"):
+                next(pages)
+        else:
+            assert len(next(pages)) == 2
+            assert list(pages) == []

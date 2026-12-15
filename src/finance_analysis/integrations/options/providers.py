@@ -301,7 +301,7 @@ class AlpacaOptionsProvider:
             else:
                 raise ValueError("Invalid Alpaca options payload")
             token = body.get("next_page_token")
-            if token and (token in seen or count >= max_rows):
+            if count > max_rows or (token and (token in seen or count == max_rows)):
                 raise ValueError("Alpaca options pagination incomplete")
             yield data
             if not token:
