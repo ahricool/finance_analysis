@@ -78,6 +78,27 @@ describe('stock strategy page', () => {
     await wrapper.get('[data-slot="dialog-close"]').trigger('click'); await flushPromises();
     expect(wrapper.findAll('[data-testid="strategy-row"]')).toHaveLength(1); wrapper.unmount();
   });
+  it('opens on activity and plan, and mounts older ledger details on demand', async () => {
+    vi.mocked(api.overview).mockResolvedValue(fixture('US'));
+    vi.mocked(api.detail).mockResolvedValue(detailFixture());
+    const { wrapper, router } = await setup();
+    await router.push('/strategies?market=US&detail=ma_dd30');
+    await flushPromises();
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.get('[data-testid="strategy-activity"]').text()).toContain('上一交易日候选');
+    expect(dialog.get('[data-testid="strategy-plan"]').text()).toContain('下个交易日计划交易');
+    const ledger = dialog.findAll('[role="tab"]').find(t => t.text() === '每日账本')!;
+    await ledger.trigger('mousedown', { button: 0 });
+    await ledger.trigger('click');
+    await flushPromises();
+    const disclosure = dialog.get('details');
+    expect(disclosure.text()).not.toContain('上一交易日候选');
+    (disclosure.element as HTMLDetailsElement).open = true;
+    await disclosure.trigger('toggle');
+    expect(disclosure.text()).toContain('上一交易日候选');
+    wrapper.unmount();
+  });
+
   it('retains the current strategy while refreshing but clears it on strategy change', async () => {
     vi.mocked(api.overview).mockResolvedValue(fixture('US'));
     vi.mocked(api.detail).mockResolvedValueOnce(detailFixture());

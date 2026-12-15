@@ -1,4 +1,4 @@
-import type { Candidate, Day, Detail, Position, Strategy } from '@/api/stockStrategies';
+import type { Candidate, Day, Detail, Leg, Position, RecentFill, Strategy } from '@/api/stockStrategies';
 
 export const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 export function positionMetrics(pos: Position, nav: number | undefined) {
@@ -16,13 +16,14 @@ export function runStatus(detail: Detail) {
   if (detail.latest && detail.expectedDate && detail.latest.tradeDate < detail.expectedDate) return 'catching_up';
   return detail.latest ? 'success' : 'not_started';
 }
-export const families: Record<string, string> = { ma: '均线趋势', ma_market: '均线与市场开关', momentum: '动量轮动',
+export const families: Record<string, string> = { dual20: '双创突破', allmarket: '全市场趋势', ma: '均线趋势', ma_market: '均线与市场开关', momentum: '动量轮动',
   regression: '回归趋势', hybrid: '股票 / ETF混合', trend_quality: '趋势质量' };
 export function strategyTags(s: Strategy) {
   return [families[s.family] ?? s.family, `最多${s.slots}仓`, s.atr ? `ATR ${s.atr}` : '无ATR',
     s.accountDd ? `账户回撤${s.accountDd * 100}% / 暂停${s.cooldown}个开盘` : '', s.breadth ? '广度开关' : ''].filter(Boolean).join(' · ');
 }
 export function scoreLabel(s: Strategy, c: Candidate) {
+  if (c.scoreLabel) return c.scoreLabel;
   if (s.family === 'ma' || s.family === 'ma_market') return 'MA20/MA50−1';
   if (s.family === 'momentum') return '60日收益';
   if (s.family === 'regression') return '年化对数斜率 × R²';
@@ -37,4 +38,32 @@ export function exitRows(day: Day | null | undefined) {
     if (reasons.length) exits[code] = reasons;
   }
   return Object.entries(exits);
+}
+
+export function legLabel(leg?: Leg | null) {
+  return leg ? { stock: '趋势股', force: '回踩 ETF', park: '防御 ETF' }[leg] : '';
+}
+
+export function dailyPnl(day?: Day | null) {
+  if (!day || !finite(day.nav) || !finite(day.dailyReturn) || day.dailyReturn <= -1) return null;
+  return day.nav * day.dailyReturn / (1 + day.dailyReturn);
+}
+
+export function planLabel(day: Day, expectedDate?: string) {
+  if (day.payload.nextIsHistorical) return '历史补算计划（非当前待执行）';
+  if (expectedDate && day.payload.plan.executionDate <= expectedDate) return '此前冻结计划（等待结算）';
+  return '下个交易日计划交易';
+}
+
+export function recentTrades(day: Day, recent?: RecentFill[]): RecentFill[] {
+  return [
+    ...day.payload.fills.map(fill => ({ ...fill, tradeDate: day.tradeDate })),
+    ...(recent ?? []).filter(fill => fill.tradeDate < day.tradeDate),
+  ];
+}
+
+export function money(value: number | null | undefined, signed = false) {
+  return finite(value) ? value.toLocaleString('zh-CN', {
+    maximumFractionDigits: 2, signDisplay: signed ? 'exceptZero' : 'auto',
+  }) : '—';
 }

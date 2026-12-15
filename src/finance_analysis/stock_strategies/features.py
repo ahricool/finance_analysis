@@ -6,6 +6,8 @@ from datetime import date
 import numpy as np
 import pandas as pd
 
+from .cn_raw_panel import raw_tail, weighted_log_regression
+
 
 class DataNotReady(ValueError):
     """Retryable missing or incomplete persisted input."""
@@ -13,6 +15,10 @@ class DataNotReady(ValueError):
 
 def finite(value):
     return value is not None and np.isfinite(value)
+
+
+def stop_breached(position, features):
+    return features.get("valid") and position.get("stop") is not None and features["close"] < position["stop"]
 
 
 def regression(values):
@@ -49,7 +55,7 @@ def wilder(values, window=14):
     return smooth(values, window, 1 / window)[-1]
 
 
-def indicators(rows, sessions):
+def indicators(rows, sessions, *, raw_db=False):
     fields = ["open", "high", "low", "close", "volume", "amount"]
     frame = pd.DataFrame(rows, columns=["date", *fields]).set_index("date").reindex(sessions)
     frame = frame.astype(float)
@@ -58,6 +64,7 @@ def indicators(rows, sessions):
     c = c.where(valid)
     prev = c.shift()
     tr = pd.concat([h - lo, (h - prev).abs(), (lo - prev).abs()], axis=1).max(axis=1, skipna=False).where(valid)
+    amounts = frame.amount.where(frame.amount > 0, c * v)
     result = {k: frame[k].iloc[-1] for k in fields}
     for n in (20, 50, 100, 200):
         result[f"ma{n}"] = c.rolling(n).mean().iloc[-1]
@@ -71,7 +78,7 @@ def indicators(rows, sessions):
         atr=wilder(tr.to_numpy()),
         low20=lo.shift().rolling(20).min().iloc[-1],
         vol20=c.pct_change(fill_method=None).rolling(20).std(ddof=1).iloc[-1] * np.sqrt(252),
-        liquidity=frame.amount.where(frame.amount > 0, c * v).rolling(20).mean().iloc[-1],
+        liquidity=amounts.rolling(20).mean().iloc[-1],
         regression=regression(c.iloc[-126:].to_numpy()) if len(c) >= 126 else np.nan,
         max_return=c.pct_change(fill_method=None).abs().rolling(126).max().iloc[-1],
     )
@@ -81,7 +88,8 @@ def indicators(rows, sessions):
         ema50_previous=ema50.shift(5).iloc[-1],
         force=smooth((c.diff() * v).to_numpy(), 2, 2 / 3)[-1],
     )
-    from finance_analysis.trend_following.features import weighted_log_regression
+    if raw_db:
+        result.update(raw_tail(c.to_numpy(), h.to_numpy(), lo.to_numpy(), amounts.to_numpy()))
 
     visible = c.iloc[-21:].to_numpy()
     if len(visible) == 21 and np.isfinite(visible).all() and np.all(visible > 0):
@@ -110,6 +118,7 @@ class DailyInputs:
     etf_regime: str | None = None
     benchmark: str = ""
     provenance: dict = field(default_factory=dict)
+    rotation: dict = field(default_factory=dict)
 
     def stock_eligible(self, code):
         f = self.features.get(code, {})

@@ -10,6 +10,13 @@ function fixture() {
 }
 const mountPlan = (detail: Detail) => mount(PositionsPlan, { props: { detail }, global: { stubs: { StockLink: { props: ['code', 'name'], template: '<span>{{ name }} {{ code }}</span>' } } } });
 describe('positions and frozen plan', () => {
+  it('distinguishes qualified totals from the frozen buy list', () => {
+    const d = fixture();
+    d.latest!.payload.plan.market = { score: 65, regime: 'RISK_ON', weakDays: 0,
+      stockOn: true, forceOn: false, parkOn: false, cashOnly: false, stockCandidatesTotal: 2850, fundCandidatesTotal: 0 };
+    const wrapper = mountPlan(d);
+    expect(wrapper.text()).toContain('共有 2850 只股票、0 只 ETF 合格，仅在已冻结的 40 个候选中递补');
+  });
   it('shows five of forty candidates for one slot, preserves order and expands all', async () => {
     const wrapper = mountPlan(fixture());
     expect(wrapper.findAll('[data-testid="strategy-candidate"]')).toHaveLength(5);

@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { positionMetrics, exitRows, scoreLabel } from '../stockStrategies';
+import { positionMetrics, exitRows, scoreLabel, dailyPnl, recentTrades, planLabel } from '../stockStrategies';
 import { adapt, type Detail } from '@/api/stockStrategies';
 import { detail as raw } from '../../../e2e/fixtures/stockStrategies';
 const detail = adapt<Detail>(raw);
 describe('strategy display calculations', () => {
+  it('uses previous NAV for daily P&L and avoids duplicating the latest fills', () => {
+    const day = detail.latest!;
+    expect(dailyPnl({ ...day, dailyReturn: .1 })).toBeCloseTo(100000);
+    expect(dailyPnl({ ...day, dailyReturn: -1 })).toBeNull();
+    const fill = day.payload.fills[0]!;
+    const trades = recentTrades(day, [{ ...fill, tradeDate: day.tradeDate }, { ...fill, tradeDate: '2026-10-16' }]);
+    expect(trades.map(t => t.tradeDate)).toEqual([day.tradeDate, '2026-10-16']);
+    expect(planLabel(day, day.payload.plan.executionDate)).toContain('此前冻结计划');
+    expect(scoreLabel(detail.strategy, { ...day.payload.plan.candidates[0]!, scoreLabel: '自算' })).toBe('自算');
+  });
   it('uses account NAV for weight and position cost for floating return', () => {
     const pos = { ...detail.latest!.payload.positions['AAPL.US']!, stop: 198 };
     const metrics = positionMetrics(pos, 1100000);

@@ -2,7 +2,7 @@
 import { formatRank } from '@/utils/rank';
 import { computed, ref } from 'vue';
 import type { Detail } from '@/api/stockStrategies';
-import { positionMetrics, exitRows, scoreLabel } from '@/utils/stockStrategies';
+import { positionMetrics, exitRows, scoreLabel, legLabel, planLabel } from '@/utils/stockStrategies';
 import { formatPercent } from '@/utils/number';
 import StockLink from '@/components/stocks/StockLink.vue';
 import { Button } from '@/components/ui/button';
@@ -13,12 +13,13 @@ const plan = computed(() => day.value?.payload.plan);
 const overdue = computed(() => !!plan.value && !!props.detail.expectedDate && plan.value.executionDate <= props.detail.expectedDate);
 const positions = computed(() => Object.entries(day.value?.payload.positions ?? {}).map(([code, pos]) => ({ code, pos, ...positionMetrics(pos, day.value?.nav) })));
 const exits = computed(() => exitRows(day.value));
+const free = computed(() => Math.max(0, props.detail.strategy.slots - positions.value.length));
 const pct = (v: number | null | undefined, signed = false) => formatPercent(v, { digits: 2, signed });
 const num = (v: number | null | undefined) => v == null || !Number.isFinite(v) ? '—' : v.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
 const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-market-up' : 'text-market-down';
 </script>
 <template>
-  <div class="grid min-w-0 gap-5 xl:grid-cols-2">
+  <div class="grid min-w-0 gap-5 lg:grid-cols-2">
     <section class="min-w-0 rounded-lg border p-4">
       <h2 class="font-semibold">
         当前模拟持仓
@@ -49,6 +50,12 @@ const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-mar
           :name="p.pos.name"
           :market="detail.market"
         />
+        <p
+          v-if="p.pos.leg || p.pos.openedDate"
+          class="mt-1 text-xs text-muted-foreground"
+        >
+          {{ legLabel(p.pos.leg) }} <span v-if="p.pos.openedDate">· {{ p.pos.openedDate }} 建仓</span>
+        </p>
         <dl class="mt-3 grid grid-cols-2 gap-3 text-sm">
           <div>
             <dt class="text-muted-foreground">
@@ -113,7 +120,7 @@ const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-mar
       data-testid="strategy-plan"
     >
       <h2 class="font-semibold">
-        {{ day?.payload.nextIsHistorical ? '历史补算计划（非当前待执行）' : overdue ? '此前冻结计划（等待结算）' : '下一交易日模拟计划' }}
+        {{ day ? planLabel(day, detail.expectedDate) : '下个交易日计划交易' }}
       </h2>
       <p class="mt-2 text-sm text-muted-foreground">
         系统在下一交易日盘后结算时，按该日开盘价模拟执行此前冻结的计划。
@@ -131,9 +138,17 @@ const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-mar
         >
           计划执行日期已不晚于参考交易日 {{ detail.expectedDate }}，尚未记录该日成功结算；这不是未来交易日的新计划。
         </p>
-        <h3 class="mt-4 font-medium">
-          执行概况
-        </h3>
+        <div class="mt-3 rounded-lg bg-muted/60 p-3 text-sm">
+          <p>当前空位 <strong>{{ free }}</strong> · 若全部卖出成功，最多可用 <strong>{{ free + exits.length }}</strong> 仓</p>
+          <p
+            v-if="plan.market"
+            class="mt-2 text-xs leading-relaxed"
+          >
+            自算市场分 {{ num(plan.market.score) }} · ETF {{ plan.market.regime }} · 连续弱市 {{ plan.market.weakDays }} 日<br>
+            {{ plan.market.stockOn ? '股票允许新增' : '股票停止新增' }}
+            {{ plan.market.forceOn ? ' · 回踩 ETF 开启' : plan.market.parkOn ? ' · 防御 ETF 开启' : ' · ETF 停止新增' }}
+          </p>
+        </div>
         <dl class="mt-2 grid grid-cols-2 gap-3 text-sm">
           <div>
             <dt class="text-muted-foreground">
@@ -193,13 +208,22 @@ const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-mar
             :name="day?.payload.positions[code]?.name"
             :market="detail.market"
           />
-          <p>待卖出 · {{ reasons.join('；') }}</p>
+          <p class="text-amber-700 dark:text-amber-400">
+            待卖出 · {{ legLabel(day?.payload.positions[code]?.leg) }} {{ reasons.join('；') }}
+          </p>
         </div>
         <h3 class="mt-4 font-medium">
           买入候选 · 候选内排名 · 共 {{ plan.candidates.length }} 个（非买入清单）
         </h3>
+        <p
+          v-if="plan.market?.stockCandidatesTotal != null && plan.market.fundCandidatesTotal != null
+            && plan.market.stockCandidatesTotal + plan.market.fundCandidatesTotal > plan.candidates.length"
+          class="mt-2 text-sm text-muted-foreground"
+        >
+          共有 {{ plan.market.stockCandidatesTotal }} 只股票、{{ plan.market.fundCandidatesTotal }} 只 ETF 合格，仅在已冻结的 {{ plan.candidates.length }} 个候选中递补。
+        </p>
         <p class="mt-2 text-sm text-muted-foreground">
-          按排名依次检查，满足条件才买入，仓位满后停止。跳过已持有、当天已交易、存在退出指令或不可成交的标的；还须允许新增、有实际空位且现金足够。候选仅属于指定执行日，未成交退出持续保留。
+          按排名依次检查，只在当日有空位和现金时买入。跳过已持有、当天已交易、待退出或不可成交的标的。
         </p>
         <p
           v-if="!plan.candidates.length"
@@ -222,7 +246,7 @@ const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-mar
               />
             </div>
             <p class="mt-1 break-words text-xs text-muted-foreground">
-              {{ scoreLabel(detail.strategy, c) }}：{{ num(c.score) }} · 信号收盘价 {{ num(c.signalClose) }}
+              {{ legLabel(c.leg) }} {{ scoreLabel(detail.strategy, c) }}：{{ num(c.score) }} · 信号收盘价 {{ num(c.signalClose) }}
             </p>
           </li>
         </ol>

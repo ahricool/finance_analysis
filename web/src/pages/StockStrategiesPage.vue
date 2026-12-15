@@ -19,6 +19,9 @@ import { ArrowUpRight, RefreshCcw } from 'lucide-vue-next';
 import PageHeader from '@/components/layout/PageHeader.vue';
 import BilingualLabel from '@/components/app/BilingualLabel.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
+import AccountPreview from '@/components/stock-strategies/AccountPreview.vue';
+import AccountSummary from '@/components/stock-strategies/AccountSummary.vue';
+import Activity from '@/components/stock-strategies/Activity.vue';
 import PositionsPlan from '@/components/stock-strategies/PositionsPlan.vue';
 import FieldInput from '@/components/forms/FieldInput.vue';
 import FieldSelect from '@/components/forms/FieldSelect.vue';
@@ -51,8 +54,18 @@ const metricColumns = [
   { key: 'cagr', zh: '复合年化', en: 'CAGR' },
 ] as const;
 const tab = ref('overview');
+const detailScroll = ref<HTMLElement>();
+watch(tab, () => {
+  if (detailScroll.value) detailScroll.value.scrollTop = 0;
+});
+const expandedDays = ref(new Set<string>());
+function toggleLedger(event: Event, tradeDate: string) {
+  if ((event.currentTarget as HTMLDetailsElement).open) expandedDays.value.add(tradeDate);
+  else expandedDays.value.delete(tradeDate);
+}
+
 const detailTabs = [
-  { value: 'overview', label: '概览' }, { value: 'positions', label: '持仓与计划' },
+  { value: 'overview', label: '持仓与计划' }, { value: 'performance', label: '收益与回撤' },
   { value: 'ledger', label: '每日账本' }, { value: 'rules', label: '策略规则' },
   { value: 'settings', label: '提醒设置' },
 ];
@@ -100,7 +113,7 @@ async function load() {
     ++contextGeneration; submitting.value = false;
     if (!objectId.startsWith(market.value + '/')) overview.value = null;
     objectId = id; detail.value = null; taskId.value = ''; taskStatus.value = '';
-    clearTimeout(pollTimer); tab.value = 'overview'; ledgerDate.value = ''; ledgerAction.value = '';
+    clearTimeout(pollTimer); expandedDays.value.clear(); tab.value = 'overview'; ledgerDate.value = ''; ledgerAction.value = '';
   }
   try {
     if (key.value) {
@@ -311,7 +324,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                   >
                     {{ row.strategy.name }}<ArrowUpRight class="ml-1 inline size-4" />
                   </RouterLink>
-                  <span class="rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{{ row.strategy.key }}</span>
+                  <span class="break-all rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{{ row.strategy.key }}</span>
                 </div>
                 <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
                   {{ strategyTags(row.strategy) }}
@@ -326,7 +339,17 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
             </div>
           </template>
           <div class="px-4 pb-3 sm:px-5">
-            <div class="flex justify-between text-xs text-muted-foreground">
+            <AccountSummary
+              :account="row"
+              :market="overview.market"
+            />
+            <AccountPreview
+              v-if="row.latest?.payload"
+              :item="row"
+              :day="row.latest"
+              :expected-date="overview.expectedDate"
+            />
+            <div class="mt-3 flex justify-between text-xs text-muted-foreground">
               <span>持仓比例 {{ unsignedPct(row.latest?.exposure) }}</span><span>最多 {{ row.strategy.slots }} 仓</span>
             </div>
             <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
@@ -336,7 +359,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
               />
             </div>
             <div class="mt-4 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-              <span>最后结算 {{ row.latest?.tradeDate ?? '尚未结算' }}</span><span>起点 {{ row.startDate ?? '未启动' }} · v{{ row.strategy.version }}</span>
+              <span>独立账户 · {{ overview.market === 'CN' ? '人民币' : '美元' }} {{ number(row.latest?.nav) }}</span><span>起点 {{ row.startDate ?? '未启动' }} · v{{ row.strategy.version }}</span>
             </div>
             <p
               v-if="overview.expectedDate && row.latest && row.latest.tradeDate < overview.expectedDate"
@@ -344,16 +367,14 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
             >
               结算滞后于参考交易日 {{ overview.expectedDate }}，当前收益仍截至 {{ row.latest.tradeDate }}。
             </p>
-            <details
+            <div
               v-if="row.lastRun?.reason"
               class="mt-3 rounded bg-muted/50 p-2 text-xs"
             >
-              <summary class="cursor-pointer break-words">
-                {{ row.lastRun.tradeDate }}：{{ row.lastRun.reason.slice(0, 80) }}{{ row.lastRun.reason.length > 80 ? '…（展开完整原因）' : '（展开）' }}
-              </summary><p class="mt-2 whitespace-pre-wrap break-words">
-                {{ row.lastRun.reason }}
+              <p class="whitespace-pre-wrap break-words text-destructive">
+                {{ row.lastRun.tradeDate }}：{{ row.lastRun.reason }}
               </p>
-            </details>
+            </div>
             <Button
               variant="ghost"
               size="sm"
@@ -379,7 +400,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
       :open="!!key"
       @update:open="open => { if (!open) closeDetail(); }"
     >
-      <DialogContent class="flex h-[min(90dvh,54rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:p-0 sm:max-w-5xl">
+      <DialogContent class="flex h-[min(94dvh,62rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:p-0 sm:max-w-6xl">
         <DialogHeader class="shrink-0 p-4 pr-14 text-left sm:p-6 sm:pr-16">
           <DialogTitle class="text-xl">
             {{ detail?.strategy.name ?? '策略详情' }}
@@ -419,8 +440,12 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
         >
           正在读取策略账本…
         </p>
-        <template v-if="detail">
-          <div class="mx-4 mb-3 shrink-0 space-y-2 sm:mx-6">
+        <div
+          v-if="detail"
+          ref="detailScroll"
+          class="min-h-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+        >
+          <div class="mx-4 mb-3 space-y-2 sm:mx-6">
             <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
               <Badge :variant="runStatus(detail) === 'failed' ? 'destructive' : 'secondary'">
                 {{ statuses[runStatus(detail)] }}
@@ -435,9 +460,9 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
           </div>
           <Tabs
             v-model="tab"
-            class="flex min-h-0 min-w-0 flex-1 flex-col gap-0"
+            class="flex min-w-0 flex-col gap-0"
           >
-            <div class="shrink-0 overflow-x-auto px-4 pb-3 sm:px-6">
+            <div class="sticky top-0 z-10 overflow-x-auto bg-background px-4 py-2 sm:px-6">
               <TabsList
                 class="w-max min-w-full justify-start"
                 data-testid="stock-strategy-detail-tabs"
@@ -456,7 +481,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
             <TabsContent
               :key="tab"
               :value="tab"
-              class="m-0 min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-6 [scrollbar-gutter:stable]"
+              class="m-0 min-w-0 space-y-4 p-4 sm:p-6"
             >
               <template v-if="tab === 'overview'">
                 <div
@@ -488,7 +513,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                       :zh="column.zh"
                       :en="column.en"
                     /><p
-                      class="mt-2 text-2xl font-semibold tabular-nums"
+                      class="mt-2 break-words text-lg font-semibold tabular-nums sm:text-xl"
                       :class="metricTone(latest, column.key)"
                     >
                       {{ metricText(latest, column.key) }}
@@ -506,6 +531,22 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                   <span>净值 {{ number(latest?.nav) }} {{ market === 'CN' ? 'CNY' : 'USD' }}</span><span>现金 {{ number(latest?.payload.cash) }}</span>
                   <span>{{ latest?.payload.sessions ?? 0 }} 个结算日 / {{ latest?.payload.closedRounds ?? 0 }} 个完成回合</span>
                 </div>
+                <AccountSummary
+                  :account="detail"
+                  :market="detail.market"
+                />
+                <Activity
+                  v-if="latest"
+                  :day="latest"
+                  :recent="detail.recentFills"
+                  class="max-h-72 overflow-y-auto rounded-lg border p-4"
+                />
+                <PositionsPlan
+                  :key="objectId"
+                  :detail="detail"
+                />
+              </template>
+              <template v-else-if="tab === 'performance'">
                 <section class="rounded-lg border p-4">
                   <h2 class="font-semibold">
                     <BilingualLabel
@@ -532,11 +573,6 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                   实际计算时间 {{ formatDateTime(latest.payload.computedAt) }} · {{ latest.payload.replayed ? '历史补算记录' : '未标记补算（不代表按时执行认证）' }}
                 </p>
               </template>
-              <PositionsPlan
-                v-else-if="tab === 'positions'"
-                :key="objectId"
-                :detail="detail"
-              />
               <StrategyRulesPanel
                 v-else-if="tab === 'rules'"
                 :strategy-key="detail.strategy.key"
@@ -602,11 +638,18 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                         <span>当日收益 <span :class="tone(day.dailyReturn)">{{ pct(day.dailyReturn) }}</span></span><span>净值 {{ number(day.nav) }}</span>
                       </div>
                     </div>
-                    <details class="mt-3">
+                    <details
+                      class="mt-3"
+                      :open="expandedDays.has(day.tradeDate)"
+                      @toggle="toggleLedger($event, day.tradeDate)"
+                    >
                       <summary class="cursor-pointer text-sm">
                         {{ dayAction(day) }} · 查看成交、计划与数据
                       </summary>
-                      <div class="mt-3 space-y-2 text-sm">
+                      <div
+                        v-if="expandedDays.has(day.tradeDate)"
+                        class="mt-3 space-y-2 text-sm"
+                      >
                         <p
                           v-for="(fill, index) in day.payload.fills"
                           :key="index"
@@ -614,19 +657,28 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
                           {{ fill.action === 'BUY' ? '买入' : '卖出' }} <StockIdentity
                             :code="fill.code"
                             :name="fill.name"
-                          /> {{ number(fill.quantity, 4) }} 股 × {{ number(fill.price, 4) }}；信号 {{ fill.signalDate }}；{{ fill.reasons.join('；') }}
+                          /> {{ number(fill.quantity, 4) }} 股 × {{ number(fill.price, 4) }} <span
+                            v-if="fill.pnl != null"
+                            :class="tone(fill.pnl)"
+                          >已实现盈亏 {{ number(fill.pnl) }}</span>；信号 {{ fill.signalDate }}；{{ fill.reasons.join('；') }}
                         </p>
                         <p
                           v-for="(block, index) in day.payload.blocked"
                           :key="`b${index}`"
                         >
-                          未成交 <StockIdentity :code="block.code" />：{{ block.reason }}
+                          未成交 <StockIdentity
+                            :code="block.code"
+                            :name="block.name ?? day.payload.positions[block.code]?.name"
+                          />：{{ block.reason }}
                         </p>
                         <p
                           v-for="(change, index) in day.payload.adjustments"
                           :key="`a${index}`"
                         >
-                          复权换算 <StockIdentity :code="change.code" />：{{ change.scale }}；{{ change.reason }}
+                          复权换算 <StockIdentity
+                            :code="change.code"
+                            :name="change.name ?? day.payload.positions[change.code]?.name"
+                          />：{{ change.scale }}；{{ change.reason }}
                         </p>
                         <p
                           v-if="day.payload.nextIsHistorical"
@@ -703,7 +755,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
               </section>
             </TabsContent>
           </Tabs>
-        </template>
+        </div>
       </DialogContent>
     </Dialog>
   </div>

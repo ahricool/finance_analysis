@@ -145,3 +145,9 @@ def test_postgres_two_days_with_real_pandas_indicator_scalars(postgres, allow_en
     assert len(postgres.curve(spec, "US")) == 2
     assert postgres.latest(spec, "US")[1]["status"] == "success"
     assert postgres.settle(spec, "US", second, first, lambda _: pytest.fail("duplicate settlement")) is None
+
+
+def test_raw_cn_jsonb_and_batched_recent_fills(postgres):
+    from .test_cn_raw import settle_raw
+
+    settle_raw(postgres)

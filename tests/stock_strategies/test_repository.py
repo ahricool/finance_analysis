@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from finance_analysis.database.models.stock_strategies import StockStrategyDay, StockStrategyRun
-from finance_analysis.stock_strategies.engine import advance
+from finance_analysis.stock_strategies.engine import advance, initial_state
 from finance_analysis.stock_strategies.registry import STRATEGIES
 from .helpers import inputs
 
@@ -94,3 +94,20 @@ def test_opted_in_settlement_sends_committed_fills_only(repository, monkeypatch)
         message = session.scalars(select(Notification)).one()
         assert message.uid is None and messages[0][0] == message.id
         assert all(text in message.content for text in ("平仓 A.US - 样本", "累计总收益", "空仓", "止盈", "USD"))
+
+
+def test_recent_fills_window_and_limit_are_per_account(repository):
+    other = STRATEGIES[2]
+    _, template = advance(SPEC, initial_state(), inputs(), DAY)
+    with repository.db.session_scope() as session:
+        for spec, active in ((SPEC, (8, 12, 19, 20)), (other, (19, 20))):
+            for age in range(21):
+                fills = [dict(code=f"{i}.US", action="BUY") for i in range(4)] if age in active else []
+                session.add(StockStrategyDay(
+                    strategy_key=spec.key, version=spec.version, market="US", trade_date=DAY - timedelta(days=age),
+                    **dict(template, payload=dict(fills=fills)),
+                ))
+    result = repository.recent_fills([SPEC, other], "US")
+    assert [(DAY - f["trade_date"]).days for f in result[SPEC.key]] == [8] * 4 + [12] * 4 + [19] * 2
+    assert [f["code"] for f in result[SPEC.key][-2:]] == ["0.US", "1.US"]
+    assert [(DAY - f["trade_date"]).days for f in result[other.key]] == [19] * 4
