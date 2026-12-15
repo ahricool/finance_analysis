@@ -1,3 +1,4 @@
+import math
 from decimal import Decimal
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from finance_analysis.contracts.metrics import HOUR
 from finance_analysis.crypto_strategy import simulation as sim
 from finance_analysis.database.models.contracts import FuturesContract, FuturesMetricSample
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
@@ -908,43 +910,244 @@ async def test_daily_cache_retries_one_failed_contract_without_losing_other_snap
     assert attempts.count("BTCUSDT") == 1 and attempts.count("ETHUSDT") == 2
 
 
-def test_tradfi_recovery_publishes_only_active_declared_contract_and_protects_exit():
-    import math
-    from finance_analysis.crypto_strategy.catalog import TRADFI
-    from finance_analysis.contracts.metrics import HOUR
+TRADFI_END = 160 * HOUR
 
+
+@pytest.fixture
+def tradfi_session():
     engine = create_engine("sqlite://")
-    _init_sim_schema(engine, ("QQQUSDT", "SOXLUSDT", "SPYUSDT"))
-    end = 160 * HOUR
-    logs = [4. + .001 * i for i in range(160)]
-    logs[-5:-2] = [logs[-1] - .055] * 3
-    hourly = []
-    for i, log in enumerate(logs):
-        px = math.exp(log)
-        hourly.append(dict(timestamp=i*HOUR, open=px, high=px*1.001, low=px*.999, close=px, turnover=px, volume=1))
-    now = end + 20_000
-    current = {**hourly[-1], "timestamp": end}
-    snapshots = {
-        symbol: {"quote": {"price": str(px), "timestamp": now}, "hourly": hourly,
-                 "current_bar": {**current, "turnover": 0 if symbol == "SPYUSDT" else px}}
-        for symbol in ("QQQUSDT", "SPYUSDT", "SOXLUSDT")
-    }
+    _init_sim_schema(engine, ("QQQUSDT", "SOXLUSDT", "SPYUSDT", "XAUUSDT"))
     with _prod_session_factory(engine).begin() as session:
-        sim.advance_portfolio(session, TRADFI, snapshots, now)
-        sim.publish_allocation(session, TRADFI, now)
-        account = session.get(SimulationAccount, TRADFI)
-        assert account.decision == end
-        assert set(account.allocation["targets"]) == {"QQQUSDT"}
-        target = account.allocation["targets"]["QQQUSDT"]
-        assert target["qty_revision"] == now and target["flexible_eligible"]
-        assert 1 <= target["leverage"] <= 20 and 0 < D(target["weight"]) <= D(".50")
-        snapshots["QQQUSDT"]["quote"] = {"timestamp": now + 5000, "price": str(D(target["stop_price"]) * D(".99"))}
-        sim.advance_portfolio(session, TRADFI, snapshots, now + 5000)
-        sim.publish_allocation(session, TRADFI, now + 5000)
-        assert account.allocation["targets"] == {}
-        trade = session.scalar(select(SimulationTrade))
-        assert trade.closed == now + 5000 and trade.profit < 0
+        yield session
     engine.dispose()
+
+
+def _candle(ts, price=100, turnover=100):
+    return dict(timestamp=ts, open=price, high=price, low=price, close=price, turnover=turnover, volume=1)
+
+
+def _tradfi_snapshot(now, *, traded=True, side=1, price=100):
+    end = now // (4 * HOUR) * (4 * HOUR)
+    logs = [.0001 * side * i for i in range(-159, 1)]
+    logs[-5:-2] = [-side * .0055] * 3
+    return {
+        "quote": {"timestamp": now, "price": str(price)},
+        "hourly": [_candle(end + i * HOUR, price * math.exp(log)) for i, log in enumerate(logs, -160)],
+        "hourly_synced_at": end,
+        "current_bar": _candle(now // sim.MINUTE * sim.MINUTE, price, 100 if traded else 0),
+    }
+
+
+def _tradfi_tick(session, now, snapshots):
+    sim.advance_portfolio(session, sim.TRADFI, snapshots, now)
+    sim.publish_allocation(session, sim.TRADFI, now)
+    return session.get(SimulationAccount, sim.TRADFI)
+
+
+def _assert_pending(account):
+    assert account.status == "RUNNING" and account.decision is None
+    assert not account.allocation["targets"] and not (account.signal_state or {}).get("last_decision")
+
+
+def test_tradfi_recovery_publishes_only_active_declared_contract_and_protects_exit(tradfi_session):
+    now = TRADFI_END + 20_000
+    snapshots = {s: _tradfi_snapshot(now, traded=s != "SPYUSDT") for s in ("QQQUSDT", "SPYUSDT", "SOXLUSDT")}
+    _assert_pending(_tradfi_tick(tradfi_session, now, snapshots))
+
+    now = TRADFI_END + sim.MINUTE
+    for snap in snapshots.values():
+        snap["bars"] = [dict(snap["current_bar"], closed=True)]
+        snap["current_bar"] = _candle(now, turnover=0)
+        snap["quote"]["timestamp"] = now
+    account = _tradfi_tick(tradfi_session, now, snapshots)
+    assert account.decision == TRADFI_END
+    assert set(account.allocation["targets"]) == {"QQQUSDT"}
+    target = account.allocation["targets"]["QQQUSDT"]
+    assert target["qty_revision"] == now and target["flexible_eligible"]
+    assert 1 <= target["leverage"] <= 20 and 0 < D(target["weight"]) <= D(".50")
+    snapshots["QQQUSDT"]["quote"] = {"timestamp": now + 5000, "price": str(D(target["stop_price"]) * D(".99"))}
+    _tradfi_tick(tradfi_session, now + 5000, snapshots)
+    assert account.allocation["targets"] == {}
+    trade = tradfi_session.scalar(select(SimulationTrade))
+    assert trade.closed == now + 5000 and trade.profit < 0 and trade.reason == "INITIAL_STOP"
+
+
+@pytest.mark.parametrize("lag", ["sync", "last_hour", "empty", "first_trade"])
+def test_tradfi_waits_for_complete_pool_before_committing(tradfi_session, lag):
+    now = TRADFI_END + (20_000 if lag == "first_trade" else 15_000)
+    spy = _tradfi_snapshot(now, traded=lag != "first_trade")
+    if lag == "sync":
+        spy["hourly_synced_at"] -= HOUR
+    elif lag == "last_hour":
+        spy["hourly"].pop()
+    elif lag == "empty":
+        spy["hourly"] = []
+    _assert_pending(_tradfi_tick(tradfi_session, now, {"QQQUSDT": _tradfi_snapshot(now), "SPYUSDT": spy}))
+    now = TRADFI_END + (35_000 if lag == "first_trade" else 25_000)
+    snapshots = {sym: _tradfi_snapshot(now) for sym in ("QQQUSDT", "SPYUSDT")}
+    account = _tradfi_tick(tradfi_session, now, snapshots)
+    assert account.decision == TRADFI_END and set(account.allocation["targets"]) == set(snapshots)
+    assert {row["symbol"] for row in account.signal_state["last_decision"]["top"]} == set(snapshots)
+
+
+def test_tradfi_outage_excludes_stale_hourly_at_grace_deadline(tradfi_session):
+    assert sim.TRADFI_READY_GRACE_MS == 120_000 < sim.PORTFOLIO_WINDOW_MS
+    for offset in (15_000, 115_000, 120_000):
+        now = TRADFI_END + offset
+        snapshots = {sym: _tradfi_snapshot(now) for sym in ("QQQUSDT", "SPYUSDT")}
+        # Rows alone would generate a valid signal, but the refresh never succeeded.
+        snapshots["SPYUSDT"]["hourly_synced_at"] -= HOUR
+        account = _tradfi_tick(tradfi_session, now, snapshots)
+        if offset < 120_000:
+            _assert_pending(account)
+    assert account.decision == TRADFI_END and set(account.allocation["targets"]) == {"QQQUSDT"}
+    assert [row["symbol"] for row in account.signal_state["last_decision"]["top"]] == ["QQQUSDT"]
+
+
+def test_tradfi_retains_closed_boundary_trade_during_quiet_next_minute(tradfi_session):
+    now = TRADFI_END + 65_000
+    snap = _tradfi_snapshot(now, traded=False)
+    snap["bars"] = [dict(_candle(TRADFI_END), closed=True)]
+    account = _tradfi_tick(tradfi_session, now, {"SPYUSDT": snap})
+    assert account.decision == TRADFI_END and set(account.allocation["targets"]) == {"SPYUSDT"}
+
+
+def test_tradfi_activity_uses_only_valid_trades_in_elapsed_boundary_minutes():
+    end = TRADFI_END
+    now = end + 2 * sim.MINUTE + 5000
+    snap = {"current_bar": _candle(end + 2 * sim.MINUTE, turnover=0)}
+    closed = [(end - sim.MINUTE, 100, 100, 100, 100, 1, 100),
+              (end, 100, 100, 100, 100, 1, 0),
+              (end + sim.MINUTE, 0, 100, 0, 100, 1, 100),
+              (end + 3 * sim.MINUTE, 100, 100, 100, 100, 1, 100)]
+    assert not sim._tradfi_actively_trading_at_boundary(snap, closed, end, now)
+    closed[2] = (end + sim.MINUTE, 100, 100, 100, 100, 1, 100)
+    assert sim._tradfi_actively_trading_at_boundary(snap, closed, end, now)
+
+
+def test_tradfi_closed_or_ineligible_candidates_do_not_delay_selection(tradfi_session):
+    now = TRADFI_END + 20_000
+    weekend = _tradfi_snapshot(now, traded=False)
+    weekend["hourly"][-1]["turnover"] = 0
+    weekend["hourly_synced_at"] -= HOUR
+    tradfi_session.info["eligible_symbols"] = {"QQQUSDT", "SPYUSDT", "SOXLUSDT"}
+    snapshots = {"QQQUSDT": _tradfi_snapshot(now), "SPYUSDT": weekend, "SOXLUSDT": {}, "XAUUSDT": {}}
+    account = _tradfi_tick(tradfi_session, now, snapshots)
+    assert account.decision == TRADFI_END and set(account.allocation["targets"]) == {"QQQUSDT"}
+
+
+def _open_tradfi(session, monkeypatch, side, risk):
+    # Use real entry selection and sizing, controlling only the exact risk unit.
+    now = TRADFI_END + 20_000
+    snap = _tradfi_snapshot(now, side=side)
+    signal = sim.tradfi_trend_recovery.features("QQQUSDT", snap["hourly"], TRADFI_END)
+    with monkeypatch.context() as patch:
+        patch.setattr(sim.tradfi_trend_recovery, "features", lambda *args: dict(signal, r_unit=risk))
+        account = _tradfi_tick(session, now, {"QQQUSDT": snap})
+    trade = session.scalar(select(SimulationTrade))
+    assert trade.quantity * side > 0 and trade.stage == 0
+    assert D(trade.profile["r_unit"]) == D(str(risk))
+    assert sim.fa_core.valid_profile(trade.profile, risk_bounds=sim.config(sim.TRADFI)["risk_bounds"])
+    return account, trade
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("risk", [.007, .0085, .0099, .01, .13])
+def test_tradfi_initial_protection_on_next_mark(tradfi_session, monkeypatch, side, risk):
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, side, risk)
+    stop = 100 * (1 - side * 2 * D(str(risk)))
+    assert D(trade.profile["stop_price"]) == stop
+    now = trade.opened + 5000
+    quote = {"price": str(stop - side * D(".01")), "timestamp": now}
+    _tradfi_tick(tradfi_session, now, {"QQQUSDT": {"quote": quote}})
+    assert trade.reason == "INITIAL_STOP" and trade.closed == now and trade.profit < 0
+    assert account.allocation["targets"] == {}
+
+
+@pytest.mark.parametrize("side", [1, -1])
+@pytest.mark.parametrize("exit_stage,reason", [(1, "RATCHET_LOCK"), (2, "RATCHET_TRAIL")])
+def test_tradfi_closed_peaks_tighten_only_stops(tradfi_session, monkeypatch, side, exit_stage, reason):
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, side, .0075)
+    revision = account.allocation["revision"]
+    target = dict(account.allocation["targets"]["QQQUSDT"])
+    previous = D(target["stop_price"])
+    monkeypatch.setattr(sim.fa_core, "trailing_meso_extension", lambda *_: 9.)
+    trade.profile = {**trade.profile, "meso_ext": "9"}
+    stages = [(1, "2.5"), (2, "3.8"), (2, "4.5")] if exit_stage == 2 else [(1, "2.5")]
+    for i, (stage, multiple) in enumerate(stages):
+        ts = TRADFI_END + i * sim.MINUTE
+        now = ts + sim.MINUTE + 5000
+        peak = 100 + side * D(".75") * D(multiple)
+        bar = dict(_candle(ts, str(peak)), closed=True)
+        snap = {"bars": [bar], "quote": {"price": str(peak), "timestamp": now}}
+        _tradfi_tick(tradfi_session, now, {"QQQUSDT": snap})
+        assert trade.stage == stage and D(trade.profile["peak_price"]) == peak
+        assert "meso_ext" not in trade.profile
+        stop = 100 + side * D(".75") * D(".35") if stage == 1 else peak * (1 - side * D(".0075") * D("1.8"))
+        assert D(trade.profile["stop_price"]) == stop and side * (stop - previous) > 0
+        assert account.allocation["revision"] == revision
+        assert account.allocation["targets"]["QQQUSDT"] == {**target, "stop_price": trade.profile["stop_price"]}
+        previous = stop
+
+    quote = {"timestamp": now + 5000, "price": str(stop - side * D(".01"))}
+    _tradfi_tick(tradfi_session, now + 5000, {"QQQUSDT": {"quote": quote}})
+    assert trade.reason == reason and trade.closed == now + 5000 and trade.profit > 0
+    assert account.allocation["targets"] == {}
+
+
+@pytest.mark.parametrize("reason", ["INITIAL_STOP", "RATCHET_LOCK", "RATCHET_TRAIL"])
+def test_tradfi_waiting_tick_protects_then_blocks_reentry_for_240_minutes(tradfi_session, monkeypatch, reason):
+    assert sim.config(sim.TRADFI)["cooldown_minutes"] == 240
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, .0075)
+    end = TRADFI_END + 4 * HOUR
+    now = end + 15_000
+    high, mark = {"INITIAL_STOP": (100, 98), "RATCHET_LOCK": (102, 100), "RATCHET_TRAIL": (103, 101)}[reason]
+    snap = _tradfi_snapshot(now, price=mark)
+    snap["bars"] = [dict(_candle(end - sim.MINUTE, high), closed=True)]
+    _tradfi_tick(tradfi_session, now, {"QQQUSDT": snap, "SPYUSDT": {}})
+    assert trade.reason == reason and account.decision == TRADFI_END and not account.allocation["targets"]
+    for window in range(3):
+        now = end + window * 4 * HOUR + 25_000
+        account = _tradfi_tick(tradfi_session, now, {"QQQUSDT": _tradfi_snapshot(now)})
+        assert account.decision == end + window * 4 * HOUR
+        assert bool(account.allocation["targets"]) == (window == 2)
+
+
+@pytest.mark.parametrize("hold,reason", [(-.10, None), (-.101, "TREND_EXIT"), (None, "OPPOSITE_SIGNAL")])
+def test_tradfi_incumbent_threshold_and_reversal(tradfi_session, monkeypatch, hold, reason):
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, .0075)
+    now = TRADFI_END + 4 * HOUR + 20_000
+    snap = _tradfi_snapshot(now, side=-1)
+    if hold is not None:
+        signal = sim.tradfi_trend_recovery.features("QQQUSDT", snap["hourly"], now - 20_000)
+        signal.update(hold_score=hold, allow_entry=False, entry_score=0.)
+        monkeypatch.setattr(sim.tradfi_trend_recovery, "features", lambda *args: signal)
+    _tradfi_tick(tradfi_session, now, {"QQQUSDT": snap})
+    assert account.decision == now - 20_000 and trade.reason == reason
+    assert (trade.closed == now) == (reason is not None)
+    targets = account.allocation["targets"]
+    if reason == "TREND_EXIT":
+        assert not targets
+    else:
+        assert (D(targets["QQQUSDT"]["weight"]) < 0) == (reason == "OPPOSITE_SIGNAL")
+
+
+def test_tradfi_second_seat_preserves_first_quantity_leverage_and_lock(tradfi_session, monkeypatch):
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, .02)
+    original = account.allocation["targets"]["QQQUSDT"]
+    quantity = trade.quantity
+    now = TRADFI_END + sim.MINUTE + 5000
+    snap = {"quote": {"price": "106", "timestamp": now}, "bars": [dict(_candle(TRADFI_END, 106), closed=True)]}
+    _tradfi_tick(tradfi_session, now, {"QQQUSDT": snap})
+    lock = trade.profile["stop_price"]
+    assert trade.stage == 1 and D(lock) > 100
+    now = TRADFI_END + 4 * HOUR + 20_000
+    _tradfi_tick(tradfi_session, now, {"QQQUSDT": _tradfi_snapshot(now, price=106), "SPYUSDT": _tradfi_snapshot(now)})
+    targets = account.allocation["targets"]
+    assert set(targets) == {"QQQUSDT", "SPYUSDT"}
+    assert trade.quantity == quantity and trade.stage == 1 and trade.profile["stop_price"] == lock
+    assert targets["QQQUSDT"]["qty_revision"] == original["qty_revision"]
+    assert targets["QQQUSDT"]["leverage"] == original["leverage"] < targets["SPYUSDT"]["leverage"]
 
 
 def test_m02_holding_reprices_on_12h_boundary_and_only_resizes_at_deadband(monkeypatch):

@@ -960,13 +960,18 @@ def anchor_fill_profile(
     return cur
 
 
-def valid_profile(profile: dict | None) -> bool:
+def valid_profile(profile: dict | None, *, risk_bounds: tuple[float, float] | None = None) -> bool:
     if not isinstance(profile, dict):
         return False
     required = ("r_unit", "initial_stop", "tier1_trigger", "tier1_lock", "tier2_trigger", "trail_dist")
     try:
         vals = {k: decimal(profile[k]) for k in required}
-        if not (Decimal("0.01") <= vals["r_unit"] <= Decimal("0.15")):
+        # A narrower entry preset must not disable protection on existing positions.
+        lo, hi = Decimal("0.005"), Decimal("0.15")
+        if risk_bounds is not None:
+            lo = min(lo, decimal(risk_bounds[0]))
+            hi = max(hi, decimal(risk_bounds[1]))
+        if not (lo <= vals["r_unit"] <= hi):
             return False
         if any(v <= 0 for v in vals.values()):
             return False
