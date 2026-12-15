@@ -33,16 +33,18 @@ class StockStrategyService:
     def overview(self, market):
         expected = get_effective_trading_date(market.lower())
         result = []
-        for spec in self.definitions:
-            if market not in spec.markets:
-                continue
-            latest, attempt, state, _ = self.repo.latest(spec, market)
+        specs = [s for s in self.definitions if market in s.markets]
+        rows = self.repo.overview(specs, market)
+        recent = self.repo.recent_fills(specs, market)
+        for spec in specs:
+            latest, attempt, start = rows[spec.key]
             result.append(
                 dict(
                     strategy=parameters(spec, market).describe(market),
                     latest=latest,
                     last_run=attempt,
-                    start_date=state["start_date"] if state else None,
+                    start_date=start,
+                    recent_fills=recent[spec.key],
                     status=(
                         "catching_up"
                         if attempt and attempt["status"] == "success" and latest and latest["trade_date"] < expected
@@ -68,6 +70,7 @@ class StockStrategyService:
             universe=universe,
             curve=self.repo.curve(spec, market),
             days=history,
+            recent_fills=self.repo.recent_fills([spec], market)[spec.key],
             next_before=history[-1]["trade_date"] if len(history) == limit else None,
         )
 
@@ -165,7 +168,14 @@ class StockStrategyService:
                     for p in progress[spec.key]["row"]["payload"]["positions"].values()
                 }
                 anchors.update(progress[spec.key]["row"]["payload"].get("benchmark_mark_date") for spec in active)
-                data = self.loader.load(market, day, universe, anchor_dates=anchors)
+                contexts = {}
+                modes = {spec.raw_db for spec in active}
+                if len(modes) == 2:
+                    daily = self.loader.load_daily(market, day, universe, anchor_dates=anchors, raw_db=True)
+                elif True in modes:
+                    contexts[True] = self.loader.load(market, day, universe, anchor_dates=anchors, raw_db=True)
+                else:
+                    contexts[False] = self.loader.load(market, day, universe, anchor_dates=anchors)
             except Exception as exc:
                 logger.exception("Stock strategy shared input failed: market=%s day=%s", market, day)
                 status = "waiting" if isinstance(exc, DataNotReady) else "failed"
@@ -183,9 +193,18 @@ class StockStrategyService:
                         )
                     )
                 continue
-            for spec in active:
+            # Settle the raw accounts before touching legacy panels, even on mixed runs.
+            for spec in sorted(active, key=lambda s: not s.raw_db):
                 row = progress[spec.key]["row"]
                 try:
+                    if spec.raw_db not in contexts:
+                        try:
+                            contexts[spec.raw_db] = self.loader.with_context(daily, raw_db=spec.raw_db)
+                        except Exception as exc:
+                            contexts[spec.raw_db] = exc
+                    data = contexts[spec.raw_db]
+                    if isinstance(data, Exception):
+                        raise data
 
                     def calculate(state):
                         updated, snapshot = advance(spec, state, data, row["start_date"])

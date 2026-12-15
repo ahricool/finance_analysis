@@ -21,16 +21,22 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await expect(page.getByTestId('strategy-row')).toContainText('2026-10-19');
       await expect(page.getByTestId('strategy-row')).toContainText('测试失败原因');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(page.getByTestId('strategy-row').getByTestId('strategy-activity')).toContainText('上一交易日候选');
+      await expect(page.getByTestId('strategy-plan-preview')).toContainText('下个交易日计划交易');
+      await expect(page.getByTestId('strategy-row')).toContainText('年化换手');
       await page.screenshot({ path: testInfo.outputPath('strategy-overview.png'), fullPage: true });
       await page.getByTestId('strategy-row').getByRole('link').click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await expect(page).toHaveURL(/detail=ma_dd30/);
       await expect(page.getByRole('alert')).toContainText('最后成功结算：2026-10-19');
-      await expect(page.getByTestId('strategy-performance-chart').locator('canvas')).toBeVisible();
-      await page.getByRole('tab', { name: '持仓与计划', exact: true }).click();
+      await expect(page.getByRole('dialog').getByTestId('strategy-activity')).toContainText('成交额');
+      await expect(page.getByTestId('strategy-plan')).toContainText('下个交易日计划交易');
+      await expect(page.getByRole('dialog').getByRole('tab', { name: '持仓与计划' })).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByText('当前模拟持仓', { exact: true })).toBeVisible();
       await expect(page.getByTestId('strategy-position').getByRole('button', { name: /AAPL.US.*苹果/ })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath('strategy-positions.png'), fullPage: true });
+      await page.getByRole('tab', { name: '收益与回撤', exact: true }).click();
+      await expect(page.getByTestId('strategy-performance-chart').locator('canvas')).toBeVisible();
       await page.getByRole('tab', { name: '每日账本', exact: true }).click();
       await page.getByText('买入 1 · 卖出 0 · 未成交 0 · 查看成交、计划与数据').click();
       await expect(page.getByText(/买入 AAPL\.US - 苹果/)).toBeVisible();
@@ -67,4 +73,44 @@ test('overview restores filters and scroll across actual Shell remounts', async 
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
   await expect(page.getByLabel('搜索策略名称')).toHaveValue('测试');
   await expect(page).toHaveURL(/status=failed/);
+});
+
+test('CN quiet day shows the last park buy and its conditional replacement', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const item = overview.items[0]!;
+  const payload = item.latest.payload;
+  const strategy = {
+    ...item.strategy, key: 'cn_dual20_r2_etf', name: '双创平滑突破＋双层ETF攻防',
+    markets: ['CN'], raw_db: true, slots: 2, family: 'dual20', metadata: null,
+  };
+  const park = { code: '512800.SH', name: '银行ETF', leg: 'park' };
+  const plan = {
+    ...payload.plan, exits: { [park.code]: ['防御ETF让位给强势股票'] },
+    candidates: [
+      { ...payload.plan.candidates[0], code: '688001.SH', name: '华兴源创', score_label: 'Trend40 + 15 × R²', score: 71.256 },
+      { ...payload.plan.candidates[0], code: '300750.SZ', name: '宁德时代', score_label: 'Trend40 + 15 × R²', score: 70.321 },
+    ],
+  };
+  const latest = { ...item.latest, payload: {
+    ...payload, plan, fills: [], positions: { [park.code]: { ...payload.positions['AAPL.US'], ...park } },
+  } };
+  const recent = { ...payload.fills[0], ...park, action: 'BUY', trade_date: '2026-09-30', signal_date: '2026-09-29' };
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true,
+      user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
+    if (url.pathname.endsWith('/stock-strategies')) return route.fulfill({ json: {
+      market: 'CN', items: [{ strategy, latest, status: 'success', recent_fills: [recent] }],
+    } });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/strategies?market=CN');
+  const preview = page.getByTestId('strategy-plan-preview');
+  await expect(page.getByTestId('strategy-activity')).toContainText('最近成交 · 2026-09-30');
+  await expect(preview.getByTestId('park-preemption')).toBeVisible();
+  await expect(preview).toContainText('512800.SH - 银行ETF');
+  await expect(preview).toContainText('688001.SH - 华兴源创');
+  await expect(preview).toContainText('Trend40 + 15 × R² · 71.26');
+  await expect(preview).toContainText('Trend40 + 15 × R² · 70.32');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

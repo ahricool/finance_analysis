@@ -4,6 +4,10 @@ from finance_analysis.stock_strategies.features import DataNotReady, finite
 
 
 def decide(spec, state, data):
+    if spec.raw_db:
+        from .cn_raw import decide_raw
+
+        return decide_raw(spec, state, data)
     candidates, exits = [], {}
     stock_codes = set(data.stocks)
     regime = (

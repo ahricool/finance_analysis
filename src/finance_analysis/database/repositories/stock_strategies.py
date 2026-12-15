@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, tuple_, union_all
 from sqlalchemy.dialects.postgresql import insert
 
 from finance_analysis.core.time import utc_now
@@ -127,6 +127,61 @@ class StockStrategyRepository:
         with self.db.session_scope() as session:
             query_budget(session)
             self._attempt(session, spec, market, day, status, reason)
+
+    @staticmethod
+    def _recent_query(model, specs, market, limit, *fields):
+        # Each branch reads one account's composite PK backwards. Bound the rows
+        # before UNION ALL, including when an old version has a much longer history.
+        branches = []
+        for spec in specs:
+            query = (
+                select(*fields)
+                .where(model.strategy_key == spec.key, model.version == spec.version, model.market == market)
+                .order_by(model.trade_date.desc())
+                .limit(limit)
+            )
+            branches.append(select(query.subquery()))
+        return union_all(*branches)
+
+    def overview(self, specs, market):
+        day, run, state = StockStrategyDay, StockStrategyRun, StockStrategyState
+        if not specs:
+            return {}
+        with self.db.get_session() as session:
+            query_budget(session)
+            days = {
+                r.strategy_key: dict(r)
+                for r in session.execute(self._recent_query(day, specs, market, 1, day)).mappings()
+            }
+            runs = {
+                r.strategy_key: dict(r)
+                for r in session.execute(self._recent_query(run, specs, market, 1, run)).mappings()
+            }
+            starts = dict(
+                session.execute(
+                    select(state.strategy_key, state.start_date).where(
+                        state.market == market,
+                        tuple_(state.strategy_key, state.version).in_([(s.key, s.version) for s in specs]),
+                    )
+                ).all()
+            )
+            return {s.key: (days.get(s.key), runs.get(s.key), starts.get(s.key)) for s in specs}
+
+    def recent_fills(self, specs, market):
+        day = StockStrategyDay
+        result = {s.key: [] for s in specs}
+        if not specs:
+            return result
+        query = self._recent_query(
+            day, specs, market, 20, day.strategy_key, day.trade_date, day.payload["fills"].label("fills")
+        ).subquery()
+        with self.db.get_session() as session:
+            query_budget(session)
+            for key, trade_date, fills in session.execute(select(query).order_by(query.c.trade_date.desc())):
+                # Preserve the original sell-before-buy order within each settlement.
+                remaining = 10 - len(result[key])
+                result[key].extend(dict(f, trade_date=trade_date) for f in (fills or [])[:remaining])
+        return result
 
     def latest(self, spec, market, *, include_universe=False):
         with self.db.get_session() as session:

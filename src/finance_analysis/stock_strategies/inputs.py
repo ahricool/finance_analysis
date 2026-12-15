@@ -1,5 +1,6 @@
 """Bulk persisted inputs, frozen membership and bounded in-memory sharing."""
 
+from dataclasses import replace
 from datetime import date, timedelta
 from hashlib import sha256
 import json
@@ -7,6 +8,7 @@ import json
 from finance_analysis.database.repositories.stock_strategies import StockStrategyRepository
 from finance_analysis.database.repositories.universe import UniverseRepository, UniverseResolver
 from finance_analysis.market_review.trading_calendar import get_trading_days_between, get_upcoming_trading_days
+from finance_analysis.stock_strategies.cn_raw_panel import raw_inputs
 from finance_analysis.stock_strategies.features import DailyInputs, DataNotReady, etf_strength, indicators
 
 BENCHMARKS = {"CN": "510300.SH", "US": "SPY.US"}
@@ -36,7 +38,39 @@ class InputLoader:
         frozen["hash"] = sha256(json.dumps(frozen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         return frozen
 
-    def load(self, market, day, universe, anchor_dates=()):
+    def load(self, market, day, universe, anchor_dates=(), *, raw_db=False):
+        data = self.load_daily(market, day, universe, anchor_dates, raw_db=raw_db)
+        return self.with_context(data, raw_db=raw_db)
+
+    def with_context(self, data, *, raw_db):
+        if raw_db:
+            return raw_inputs(data)
+        regimes, etf_regime, etf_generated, trend40 = self.repo.market_context(data.market, data.day)
+        stock_codes, etf_codes = set(data.stocks), set(data.etfs)
+        trends = {}
+        if trend40:
+            # Old ETF Trend40 becomes local Trend20; old stock Trend60 becomes formal Trend40.
+            trends = {
+                20: {
+                    code: row for code, row in etf_strength(data.features, data.benchmark).items() if code in etf_codes
+                },
+                40: {code: row for code, row in trend40.items() if code in stock_codes},
+            }
+        return replace(
+            data,
+            trends=trends,
+            regimes=regimes,
+            etf_regime=etf_regime,
+            provenance=dict(
+                data.provenance,
+                etf_generated_at=etf_generated,
+                trend_regimes=regimes,
+                stock_trend_period=40,
+                etf_strength="discovery_Trend20_RS20_frozen_stock_ETF_cross_section",
+            ),
+        )
+
+    def load_daily(self, market, day, universe, anchor_dates=(), *, raw_db):
         start = day - timedelta(days=550)
         sessions = get_trading_days_between(market.lower(), start, day)[-270:]
         start = sessions[0] if sessions else start
@@ -51,7 +85,7 @@ class InputLoader:
         digest = sha256()
         for code, rows in self.repo.daily_groups(codes, start, day):
             if rows:
-                features[code] = indicators(rows, sessions)
+                features[code] = indicators(rows, sessions, raw_db=raw_db)
                 prices[code] = {r["date"].isoformat(): r["close"] for r in rows if r["date"].isoformat() in anchors}
                 digest.update(json.dumps([code, rows], default=str, sort_keys=True).encode())
         older_anchors = sorted(date.fromisoformat(d) for d in anchors if d and d < start.isoformat())
@@ -66,15 +100,6 @@ class InputLoader:
         etf_ready = sum(bool(features.get(c, {}).get("valid")) for c in universe["etfs"])
         if etf_ready / len(universe["etfs"]) < 0.98:
             raise DataNotReady(f"{day}ETF收盘覆盖不足98%")
-        regimes, etf_regime, etf_generated, trend40 = self.repo.market_context(market, day)
-        stock_codes, etf_codes = set(universe["stocks"]), set(universe["etfs"])
-        trends = {}
-        if trend40:
-            # Old ETF Trend40 becomes local Trend20; old stock Trend60 becomes formal Trend40.
-            trends = {
-                20: {code: row for code, row in etf_strength(features, BENCHMARKS[market]).items() if code in etf_codes},
-                40: {code: row for code, row in trend40.items() if code in stock_codes},
-            }
         return DailyInputs(
             market=market,
             day=day,
@@ -86,9 +111,6 @@ class InputLoader:
             etfs=tuple(universe["etfs"]),
             breadth_codes=tuple(universe["breadth"]),
             prices=prices,
-            trends=trends,
-            regimes=regimes,
-            etf_regime=etf_regime,
             benchmark=BENCHMARKS[market],
             provenance=dict(
                 universe_hash=universe["hash"],
@@ -97,10 +119,6 @@ class InputLoader:
                 window_start=start.isoformat(),
                 window_end=day.isoformat(),
                 coverage=coverage,
-                etf_generated_at=etf_generated,
-                trend_regimes=regimes,
-                stock_trend_period=40,
-                etf_strength="discovery_Trend20_RS20_frozen_stock_ETF_cross_section",
                 benchmark=BENCHMARKS[market],
             ),
         )

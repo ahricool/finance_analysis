@@ -29,6 +29,8 @@ class StrategyMetadata(BaseModel):
 
 
 class Strategy(BaseModel):
+    raw_db: bool = False
+    observation_start: date | None = None
     key: str
     version: str
     name: str
@@ -46,7 +48,12 @@ class Strategy(BaseModel):
     rules: list[Rule]
 
 
+Leg = Literal["stock", "force", "park"]
+
+
 class Candidate(BaseModel):
+    leg: Leg | None = None
+    score_label: str | None = None
     code: str
     name: str
     score: float
@@ -55,7 +62,20 @@ class Candidate(BaseModel):
     signal_close: float
 
 
+class MarketGate(BaseModel):
+    score: float
+    regime: str
+    weak_days: int
+    stock_on: bool
+    force_on: bool
+    park_on: bool
+    cash_only: bool
+    stock_candidates_total: int | None = None
+    fund_candidates_total: int | None = None
+
+
 class Plan(BaseModel):
+    market: MarketGate | None = None
     signal_date: date
     execution_date: date
     status: Literal["PAUSED", "READY"]
@@ -64,6 +84,8 @@ class Plan(BaseModel):
 
 
 class Position(BaseModel):
+    leg: Leg | None = None
+    opened_date: date | None = None
     name: str
     quantity: float
     entry_price: float
@@ -75,6 +97,8 @@ class Position(BaseModel):
 
 
 class Fill(BaseModel):
+    leg: Leg | None = None
+    opened_date: date | None = None
     code: str
     name: str
     action: Literal["BUY", "SELL"]
@@ -133,7 +157,12 @@ class Run(BaseModel):
     updated_at: datetime
 
 
+class RecentFill(Fill):
+    trade_date: date
+
+
 class Item(BaseModel):
+    recent_fills: list[RecentFill] = Field(default_factory=list)
     strategy: Strategy
     latest: Day | None
     last_run: Run | None
@@ -148,6 +177,7 @@ class Overview(BaseModel):
 
 
 class Detail(BaseModel):
+    recent_fills: list[RecentFill] = Field(default_factory=list)
     expected_date: date
     market: Market
     strategy: Strategy

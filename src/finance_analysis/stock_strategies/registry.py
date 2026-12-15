@@ -20,6 +20,7 @@ class StrategyDefinition:
     risk_engine: str = "20261021"
     breadth: bool = False
     breakout: bool = False
+    raw_db: bool = False
     version: str = VERSION
     observation_start: date | None = None
 
@@ -27,6 +28,10 @@ class StrategyDefinition:
         return SOURCE_IDS[(self.key, market)] + ("_trend_periods_v2" if self.version == "2" else "")
 
     def describe(self, market):
+        if self.raw_db:
+            from .cn_raw import describe
+
+            return dict(asdict(self), source_id=self.source_id(market), **describe(self, INITIAL_CAPITAL))
         regression = self.family == "regression" or (self.family == "breadth" and market == "US")
         hybrid = self.family == "hybrid" or (self.family == "breadth" and market == "CN")
         eff = parameters(self, market)
@@ -302,6 +307,14 @@ STRATEGIES = (
         risk_engine="20261023",
         observation_start=date(2026, 10, 23),
     ),
+    StrategyDefinition(
+        "cn_dual20_r2_etf", "双创平滑突破＋双层ETF攻防", ("CN",), "dual20", slots=2, atr=3,
+        risk_engine="20261214", raw_db=True, observation_start=date(2026, 12, 15),
+    ),
+    StrategyDefinition(
+        "cn_allmarket_p60_n5", "全市场5仓长周期趋势轮动", ("CN",), "allmarket", slots=5, atr=3,
+        risk_engine="20261213", raw_db=True, observation_start=date(2026, 12, 15),
+    ),
 )
 # Economic input changes start independent states/curves; keep legacy rows untouched.
 STRATEGIES = tuple(
@@ -310,6 +323,8 @@ STRATEGIES = tuple(
     for spec in STRATEGIES
 )
 SOURCE_IDS = {
+    ("cn_dual20_r2_etf", "CN"): "M4_A_4_2",
+    ("cn_allmarket_p60_n5", "CN"): "HIST_1020_CN2",
     ("trend_quality35", "CN"): "local60_t55_r45_p65_e60_x35_ma20_n1_a0",
     ("ma_market_dd30", "US"): "US_MA_p0_market_on_confirm0_dd0.3_c3_n1",
     ("ma_dd30", "US"): "US_local_f20_s50_long_n1_a0_dd0.3_c7",

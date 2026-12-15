@@ -16,22 +16,31 @@ export interface StockStrategyMetadata {
   summary: string;
 }
 export interface Strategy {
+  rawDb?: boolean; observationStart?: string | null;
   key: string; version: string; name: string; markets: Market[]; family: string;
   slots: number; atr: number; accountDd: number; cooldown: number; riskEngine: string;
   breadth: boolean; breakout: boolean; sourceId: string;
   metadata?: StockStrategyMetadata | null;
   rules: { key?: string; label: string; text: string }[];
 }
-export interface Candidate { code: string; name: string; score: number; atr: number; type: string; signalClose: number }
+export type Leg = 'stock' | 'force' | 'park';
+export interface Candidate { leg?: Leg | null; scoreLabel?: string | null; code: string; name: string; score: number; atr: number; type: string; signalClose: number }
 export interface Plan {
+  market?: {
+    score: number; regime: string; weakDays: number;
+    stockOn: boolean; forceOn: boolean; parkOn: boolean; cashOnly: boolean;
+    stockCandidatesTotal?: number | null; fundCandidatesTotal?: number | null;
+  } | null;
   signalDate: string; executionDate: string; status: 'READY' | 'PAUSED';
   candidates: Candidate[]; exits: Record<string, string[]>;
 }
 export interface Position {
+  leg?: Leg | null; openedDate?: string | null;
   name: string; quantity: number; entryPrice: number; mark: number; markDate: string;
   peak: number; stop: number | null; pendingExit: string[];
 }
 export interface Fill {
+  leg?: Leg | null; openedDate?: string | null;
   code: string; name: string; action: 'BUY' | 'SELL'; quantity: number; price: number;
   amount: number; pnl: number | null; reasons: string[]; signalDate: string;
 }
@@ -43,8 +52,8 @@ export interface Day extends Metrics {
   createdAt: string;
   payload: {
     cash: number; positions: Record<string, Position>; fills: Fill[];
-    adjustments: { code: string; scale: number; reason: string }[];
-    blocked: { code: string; action: string; reason: string }[];
+    adjustments: { code: string; name?: string; scale: number; reason: string }[];
+    blocked: { code: string; name?: string; action: string; reason: string }[];
     plan: Plan; warnings: string[]; staleCodes: string[]; sessions: number; closedRounds: number;
     winRate: number | null; annualTurnover: number; pauseRemaining: number;
     breadth: number | null; breadthDenominator: number | null; provenance: Record<string, unknown>;
@@ -52,12 +61,15 @@ export interface Day extends Metrics {
   };
 }
 export interface Run { tradeDate: string; status: 'success' | 'waiting' | 'failed'; reason: string | null; attempts: number; updatedAt: string }
+export type RecentFill = Fill & { tradeDate: string };
 export interface Item {
+  recentFills?: RecentFill[];
   strategy: Strategy; latest: Day | null; lastRun: Run | null; startDate: string | null;
   status: 'success' | 'waiting' | 'failed' | 'not_started' | 'catching_up';
 }
 export interface Overview { expectedDate?: string; market: Market; items: Item[] }
 export interface Detail {
+  recentFills?: RecentFill[];
   expectedDate?: string; market: Market; strategy: Strategy; latest: Day | null; lastRun: Run | null; startDate: string | null;
   universe: { stocks: string[]; etfs: string[]; breadth: string[]; hash: string } | null;
   curve: Metrics[]; days: Day[]; nextBefore: string | null;
