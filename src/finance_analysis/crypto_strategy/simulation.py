@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 INITIAL_EQUITY = D(1000)
 MAX_QUOTE_AGE = 15_000
 PORTFOLIO_WINDOW_MS = 180_000
+TRADFI_READY_GRACE_MS = 120_000
 MIN_TRADE_NOTIONAL = D(15)
 PROTECTIVE_REASONS = frozenset({
     "STOP_LOSS",
@@ -76,6 +77,30 @@ def confirmed(rows, now):
         if ts < end:
             out.append(row)
     return out
+
+
+def _tradfi_actively_trading_at_boundary(snap: dict, closed_1m: list, end: int, now: int) -> bool:
+    """Keep evidence of a trade across minute rollovers within the decision window."""
+    cur_min = now // MINUTE * MINUTE
+    return any(
+        end <= ts < cur_min and op > 0 and close > 0 and turnover > 0
+        for ts, op, _, _, close, _, turnover in closed_1m
+    ) or (cur_min >= end and dual_alpha_beta._is_symbol_actively_trading(snap, now))
+
+
+def _tradfi_ready_candidates(candidates: dict, end: int, now: int) -> dict | None:
+    """Return None to retry the entire decision before scoring a partial universe."""
+    ready = {}
+    for sym, snap in candidates.items():
+        closed_1m = dual_alpha_beta._parse_closed_1m_bars(snap)
+        traded = _tradfi_actively_trading_at_boundary(snap, closed_1m, end, now)
+        fresh = bool(snap.get("hourly")) and dual_alpha_beta._hourly_is_fresh_for(snap, end)
+        if fresh and traded:
+            ready[sym] = snap
+        elif (not fresh and now - end < TRADFI_READY_GRACE_MS) or (not traded and now - end < MINUTE):
+            if not dual_alpha_beta._is_proven_closed_at_boundary(snap, closed_1m, end, now):
+                return None
+    return ready
 
 
 def _contract_tradable_in_db(session, symbol: str) -> bool:
@@ -211,7 +236,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     # Advance post-fill closed 1m peaks even if a tick has missing quotes so peaks are never skipped
     for t in open_trades:
         prof = dict(t.profile or {})
-        if not fa_core.valid_profile(prof):
+        if not fa_core.valid_profile(prof, risk_bounds=settings.get("risk_bounds")):
             continue
         bars_sym = snapshots.get(t.symbol, {}).get("bars") or []
         prof, t.stage = fa_core.advance_peaks_from_bars(
@@ -342,7 +367,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         q_ts = int(q["timestamp"])
         fl = t.quantity * (m_px - t.entry)
         prof = dict(t.profile or {})
-        if not fa_core.valid_profile(prof):
+        if not fa_core.valid_profile(prof, risk_bounds=settings.get("risk_bounds")):
             continue
         climax = float(prof.get("meso_ext", 0.0) or 0.0) >= 3.2
         t.stage, triggered, reason, prof = fa_core.ratchet_check(
@@ -419,12 +444,15 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     feats = []
     surviving_syms = {t.symbol for t in surviving}
     score_candidates = set(eligible) | surviving_syms
-    for sym, snap in snapshots.items():
-        if sym not in declared or sym not in score_candidates:
-            continue
+    candidates = {s: snap for s, snap in snapshots.items() if s in declared and s in score_candidates}
+    if strategy == TRADFI:
+        candidates = _tradfi_ready_candidates(candidates, end, now)
+        if candidates is None:
+            return
+    for sym, snap in candidates.items():
         if strategy == TRADFI:
-            feat = tradfi_trend_recovery.features(sym, snap.get("hourly", []), end)
-            if feat is not None and dual_alpha_beta._is_symbol_actively_trading(snap, now):
+            feat = tradfi_trend_recovery.features(sym, snap["hourly"], end)
+            if feat is not None:
                 feats.append(feat)
             continue
         f = fa_core.contract_features(

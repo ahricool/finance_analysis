@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from finance_analysis.core.time import utc_now
-from finance_analysis.crypto_strategy import commands, execution
+from finance_analysis.crypto_strategy import commands, execution, simulation
 from finance_analysis.crypto_strategy.catalog import CATALOG, TRADFI
 from finance_analysis.crypto_strategy.simulation import publish_allocation
 from finance_analysis.database.models.contracts import FuturesContract
@@ -281,6 +281,65 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
     assert len(client.orders) == 1
     with db() as session:
         assert not commands.owned_quantities(commands.fills(session, "live"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("side", [1, -1])
+async def test_tradfi_ratchet_replaces_stop_without_repeating_market_order(db, monkeypatch, env, side):
+    symbol = "QQQUSDT"
+    stamp = seed(db, TRADFI, holdings=((symbol, side),))
+    with db() as session:
+        trade = session.scalar(select(SimulationTrade))
+        trade.profile = simulation.fa_core.exit_profile(
+            .0075, simulation.config(TRADFI), 100, entry_time=stamp, signed_quantity=side,
+        )
+        publish_allocation(session, TRADFI, stamp)
+
+    client = Exchange(1000, 1)
+    client.protect = AsyncMock(side_effect=lambda order: {**order, "algoId": "123", "algoStatus": "NEW"})
+    client.cancel_stop = AsyncMock()
+    leader = AsyncMock()
+    leader.renew.return_value = True
+    rules = [rule(symbol)]
+    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
+
+    async def process(mark, opened=None):
+        view = await client.view()
+        view["open_algos"] = [opened] if opened else []
+        for position in view["positions"]:
+            position["markPrice"] = str(mark)
+        await execution.run_cycle(env, client, leader, view, rules)
+
+    await process(100)
+    await process(100)
+    initial = client.protect.await_args.args[0]
+    assert Decimal(initial["triggerPrice"]) == 100 - side * Decimal("1.5")
+    opened = {**initial, "algoId": "123", "algoStatus": "NEW"}
+    await process(100, opened)
+    client.cancel_stop.assert_not_awaited()
+
+    minute = stamp // simulation.MINUTE * simulation.MINUTE
+    now = minute + simulation.MINUTE + 5000
+    monkeypatch.setattr(execution, "millis", lambda: now)
+    mark = 100 + side * 2
+    bar = dict(timestamp=minute, open=mark, high=mark, low=mark, close=mark, turnover=100, closed=True)
+    snap = {"quote": {"timestamp": now, "price": str(mark)}, "bars": [bar]}
+    with db() as session:
+        session.info["eligible_symbols"] = set()  # Only the protective tick is due.
+        simulation.advance_portfolio(session, TRADFI, {symbol: snap}, now)
+        publish_allocation(session, TRADFI, now)
+        assert session.get(SimulationAccount, TRADFI).allocation["revision"] == stamp
+    await process(mark, opened)
+    client.cancel_stop.assert_awaited_once_with("123")
+    client.query = AsyncMock(return_value={**opened, "algoStatus": "CANCELED"})
+    await process(mark)
+    assert len(client.orders) == 1 and client.protect.await_count == 2
+    replacement = client.protect.await_args.args[0]
+    assert replacement["type"] == "STOP_MARKET" and replacement["reduceOnly"] == "true"
+    assert replacement["side"] == ("SELL" if side > 0 else "BUY")
+    assert replacement["quantity"] == initial["quantity"]
+    assert Decimal(replacement["triggerPrice"]) == 100 + side * Decimal(".27")
 
 
 @pytest.mark.asyncio
