@@ -283,25 +283,29 @@ class AlpacaOptionsProvider:
 
     @staticmethod
     def _pages(client, url, params, field, max_rows):
-        output = {} if field == "snapshots" else []
+        # Consumers project each page immediately instead of retaining all raw HTTP payloads.
         seen = set()
+        snapshot_keys = set()
+        count = 0
         for _ in range(50):
             response = retry_call(lambda: client.get(url, params=params), retry_result=transient_response)
             if response.status_code != 200:
                 raise AlpacaHTTPError(response)
             body = response.json()
             data = body.get(field)
-            if isinstance(output, dict) and isinstance(data, dict):
-                output.update(data)
-            elif isinstance(output, list) and isinstance(data, list):
-                output.extend(data)
+            if field == "snapshots" and isinstance(data, dict):
+                snapshot_keys.update(data)
+                count = len(snapshot_keys)
+            elif field == "option_contracts" and isinstance(data, list):
+                count += len(data)
             else:
                 raise ValueError("Invalid Alpaca options payload")
             token = body.get("next_page_token")
-            if not token:
-                return output
-            if token in seen or len(output) >= max_rows:
+            if token and (token in seen or count >= max_rows):
                 raise ValueError("Alpaca options pagination incomplete")
+            yield data
+            if not token:
+                return
             seen.add(token)
             params = {**params, "page_token": token}
         raise ValueError("Alpaca options pagination limit exceeded")
@@ -331,29 +335,39 @@ class AlpacaOptionsProvider:
             contracts = {}
             try:
                 base = os.getenv("ALPACA_OPTIONS_CONTRACTS_URL", "https://paper-api.alpaca.markets")
-                rows = self._pages(
+                pages = self._pages(
                     client,
                     base.rstrip("/") + "/v2/options/contracts",
                     {**bounds, "underlying_symbols": bare, "limit": 1000},
                     "option_contracts",
                     config.max_contracts * 4,
                 )
-                contracts = {row["symbol"]: row for row in rows}
+                for page in pages:
+                    for row in page:
+                        contracts[row["symbol"]] = {
+                            key: row.get(key) for key in ("multiplier", "size", "open_interest", "open_interest_date")
+                        }
             except (httpx.HTTPError, ValueError) as exc:
+                contracts.clear()  # Never use an incomplete contract directory for dated OI.
                 result.errors.append(
                     f"alpaca:contracts:{str(exc) if isinstance(exc, ValueError) else type(exc).__name__}"
                 )
-            rows = self._pages(
+            pages = self._pages(
                 client,
                 f"https://data.alpaca.markets/v1beta1/options/snapshots/{bare}",
                 {**bounds, "feed": config.feed, "limit": 1000},
                 "snapshots",
                 config.max_contracts * 4,
             )
-            for option_symbol, row in rows.items():
-                result.observations.append(
-                    alpaca_observation(option_symbol, symbol, row, contracts.get(option_symbol, {}), now, config.feed)
-                )
+            observations = {}
+            for page in pages:
+                for option_symbol, row in page.items():
+                    # Repeated keys across pages retain the last quote in original insertion order.
+                    observations[option_symbol] = alpaca_observation(
+                        option_symbol, symbol, row, contracts.get(option_symbol, {}), now, config.feed
+                    )
+            result.observations = list(observations.values())
+            del contracts, observations
         selected = set(
             expiry_priority({r.expiration for r in result.observations}, session_date)[: config.max_expirations]
         )

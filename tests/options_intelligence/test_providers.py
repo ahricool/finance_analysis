@@ -161,3 +161,28 @@ def test_alpaca_dated_daily_bar_without_iv_is_available(now):
     assert "greeks_unavailable" in row.limitations
     opra = alpaca_observation("AAPL261106P00100000", "AAPL.US", raw, contract, now, "opra")
     assert opra.traded_price == 2.5 and opra.traded_price_method == "reported_daily_vwap"
+
+
+def test_alpaca_late_contract_page_failure_discards_partial_oi_and_keeps_latest_quote(now, config):
+    symbol = "AAPL261106P00100000"
+
+    def handle(request):
+        second = "page_token" in request.url.params
+        if request.url.host == "paper-api.alpaca.markets":
+            if second:
+                return httpx.Response(403, json={"message": "forbidden"})
+            return httpx.Response(200, json={
+                "option_contracts": [{"symbol": symbol, "open_interest": "120", "open_interest_date": "2026-10-06"}],
+                "next_page_token": "next",
+            })
+        return httpx.Response(200, json={
+            "snapshots": {symbol: {"latestQuote": {"bp": 2 if second else 1, "ap": 3}}},
+            "next_page_token": None if second else "next",
+        })
+
+    provider = AlpacaOptionsProvider(key="test", secret="test", transport=httpx.MockTransport(handle))
+    result = provider.fetch("AAPL.US", now, now.date(), config, underlying_price=100)
+    assert any(error.startswith("alpaca:contracts:") for error in result.errors)
+    assert len(result.observations) == 1
+    row = result.observations[0]
+    assert row.bid == 2 and row.open_interest is None and row.oi_date is None

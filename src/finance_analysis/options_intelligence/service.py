@@ -304,34 +304,17 @@ class OptionsIntelligenceService:
         limit_chain(chain, day, self.config)
         if not chain.observations:
             raise ValueError("Options data unavailable: " + "; ".join(chain.errors))
-        history = self.repo.history(symbol, day, self.config.history_days, "daily")
-        oi_history = self.repo.history(symbol, day, 7, "daily")
-        changes = {}
-        cal = calendar.xcals.get_calendar("XNYS")
-        for row in chain.observations:
-            if row.oi_date is None or not cal.is_session(row.oi_date):
-                continue
-            prev_day = cal.previous_session(row.oi_date).date()
-            previous = next(
-                (
-                    old
-                    for h in reversed(oi_history)
-                    for old in h["rows"]
-                    if (old.symbol, old.data_source, old.feed_type, old.oi_date)
-                    == (row.symbol, row.data_source, row.feed_type, prev_day)
-                ),
-                None,
-            )
-            change = oi_change(row, previous, prev_day, now)
-            if change:
-                changes[(row.symbol, row.data_source, row.feed_type)] = change
-        last_closed = calendar.get_effective_trading_date("us", now)
+        if view == "preview":
+            history = self.repo.preview_history(symbol, day, self.config.history_days)
+        else:
+            history = self.repo.history(symbol, day, self.config.history_days, "daily")
+        changes = self._oi_changes(chain, day, now)
+        expected = calendar.get_completed_trading_days("us", 21, now)
         bar_data = getattr(bars, "data", None)
         if not isinstance(bar_data, dict):
             bars = self.market.get_daily_bars(
-                [symbol], day - timedelta(days=60), last_closed, adjustment="forward", source_policy="db_only"
+                [symbol], expected[0], expected[-1], adjustment="forward", source_policy="db_only"
             )
-        expected = calendar.get_completed_trading_days("us", 21, now)
         by_date = {b.trade_date: b.close for b in bars.data.get(symbol, [])}
         closes = [by_date.get(d) for d in expected]
         metrics = analyze(chain, day, now, history, mode, self.config, closes, changes)
@@ -361,6 +344,33 @@ class OptionsIntelligenceService:
             "event_count": len(metrics["events"]),
             "evidence_grade": metrics["evidence_grade"],
         }
+
+    def _oi_changes(self, chain, day, now):
+        cal = calendar.xcals.get_calendar("XNYS")
+        dated = [row for row in chain.observations if row.oi_date is not None and row.open_interest is not None]
+        previous_days = {
+            stamp: cal.previous_session(stamp).date()
+            for stamp in {row.oi_date for row in dated}
+            if stamp <= day and cal.is_session(stamp)
+        }
+        requested = {
+            (row.symbol, row.data_source, row.feed_type, previous_days[row.oi_date])
+            for row in dated
+            if row.oi_date in previous_days
+        }
+        if not requested:
+            return {}
+        history = self.repo.prior_open_interest(chain.symbol, day, requested)
+        changes = {}
+        for row in dated:
+            previous_day = previous_days.get(row.oi_date)
+            if previous_day is None:
+                continue
+            key = (row.symbol, row.data_source, row.feed_type)
+            change = oi_change(row, history.get((*key, previous_day)), previous_day, now)
+            if change:
+                changes[key] = change
+        return changes
 
     def _publish_preview(self, items, now, merge=False, failures=(), trade_date=None):
         from .preview_cache import save_preview
@@ -398,10 +408,10 @@ class OptionsIntelligenceService:
             # Rebuild this round; subsequent atomic checkpoints survive a worker hard timeout.
             self._publish_preview([], now, trade_date=day)
         selected_codes = [us_symbol(symbol) for symbol in selected]
-        last_closed = calendar.get_effective_trading_date("us", now)
+        expected = calendar.get_completed_trading_days("us", 21, now)
         try:
             bars = self.market.get_daily_bars(
-                selected_codes, day - timedelta(days=60), last_closed, adjustment="forward", source_policy="db_only"
+                selected_codes, expected[0], expected[-1], adjustment="forward", source_policy="db_only"
             )
         except SoftTimeLimitExceeded:
             raise
@@ -416,23 +426,18 @@ class OptionsIntelligenceService:
             ):
                 break
             try:
-                results.append(
-                    self.run(symbol, supplied_now, view=view, publish_preview=False, bars=bars)
-                )
+                row = self.run(symbol, supplied_now, view=view, publish_preview=False, bars=bars)
             except SoftTimeLimitExceeded:
                 logger.warning("Options %s execution budget reached symbol=%s", view, symbol)
                 break
             except Exception as exc:
                 logger.warning("Options scan failed symbol=%s category=%s", symbol, type(exc).__name__)
-                results.append(
-                    {
-                        "symbol": symbol,
-                        "status": "failed",
-                        "reason": str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
-                    }
-                )
+                row = {
+                    "symbol": symbol,
+                    "status": "failed",
+                    "reason": str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
+                }
             if view == "preview":
-                row = results[-1]
                 self._publish_preview(
                     [row] if row["status"] != "failed" else [],
                     supplied_now or utc_now(),
@@ -440,31 +445,27 @@ class OptionsIntelligenceService:
                     failures=[row] if row["status"] == "failed" else [],
                     trade_date=day,
                 )
-        failures = [r for r in results if r["status"] == "failed"]
-        succeeded = [r for r in results if r["status"] != "failed"]
+            # The committed checkpoint owns the full chain. Keep only the Celery result
+            # and release the previous symbol before fetching and scoring the next one.
+            results.append({k: row[k] for k in ("symbol", "status", "reason", "snapshot_id") if k in row})
+            del row
+        failed = sum(r["status"] == "failed" for r in results)
+        succeeded = len(results) - failed
         unfinished = len(selected) - len(results)
         logger.info(
             "Options scan view=%s trade_date=%s elapsed_seconds=%.1f success=%s failed=%s unfinished=%s",
             view,
             day,
             monotonic() - started,
-            len(succeeded),
-            len(failures),
+            succeeded,
+            failed,
             unfinished,
         )
-        if view == "preview":
-            self._publish_preview(
-                succeeded,
-                supplied_now or utc_now(),
-                merge=symbols is not None,
-                failures=failures,
-                trade_date=day,
-            )
-        elif symbols is None and succeeded:
+        if view == "official" and symbols is None and succeeded:
             self.summarize_daily(
                 day,
                 total_count=len(selected),
-                failed_count=len(failures),
+                failed_count=failed,
                 unfinished_count=unfinished,
             )
         return {
@@ -473,12 +474,12 @@ class OptionsIntelligenceService:
             "total_count": len(selected),
             "unfinished_count": unfinished,
             "status_counts": {
-                "success": len(results) - len(failures),
-                "failed": len(failures),
+                "success": succeeded,
+                "failed": failed,
                 "unfinished": unfinished,
             },
-            "results": [{k: r[k] for k in ("symbol", "status", "reason", "snapshot_id") if k in r} for r in results],
-            "failed_count": len(failures),
+            "results": results,
+            "failed_count": failed,
         }
 
     def explain(self, symbol, trade_date=None):
