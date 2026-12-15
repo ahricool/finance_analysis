@@ -47,7 +47,7 @@ def test_enabled_symbols_with_quotes_but_no_closed_minutes_produce_no_alert(monk
         redis = FakeRedis()
         symbol = "SPY.US"
         owner = SimpleNamespace(bars_1m={}, pending_trends={}, quotes={symbol: quote(START)},
-                                repository=RealtimeStateRepository(redis))
+                                repository=RealtimeStateRepository(redis), lease_lost=False)
         await MarketStreamService._update_trend_state(owner, symbol, "US", as_of=START)
         now_ms = int(START.timestamp() * 1000)
         assert summarize("BTCUSDT", [{"closed": False}], now_ms, include_alerts=True) is None
@@ -165,9 +165,18 @@ def test_stock_stream_table_matches_contract_and_options_for_identical_closed_ba
         monkeypatch.setattr(stream, "utc_now", lambda: now)
         repo = RealtimeStateRepository(FakeRedis())
         q = replace(quote(now), symbol=symbol)
-        owner = SimpleNamespace(bars_1m={symbol: bars}, pending_trends={}, repository=repo, quotes={symbol: q})
+        owner = SimpleNamespace(bars_1m={symbol: bars}, pending_trends={}, repository=repo, quotes={symbol: q},
+                                lease_lost=False)
         await stream.MarketStreamService._update_trend_state(owner, symbol, market, as_of=now)
         trend = await repo.get_trend_state(symbol)
+        assert opportunity_alert.minute_key(int(now.timestamp()) // 60) in repo.redis.hashes
+
+        owner.lease_lost = True
+        writes = repo.redis.pipeline_executes
+        await stream.MarketStreamService._update_trend_state(owner, symbol, market, as_of=now)
+        assert repo.redis.pipeline_executes == writes
+        assert not owner.pending_trends
+
         stock = TrackedStock(symbol, market, symbol)
         displayed = _quote_payload(stock, q, trend, None, now=now)["opportunity"]
         rows = [dict(timestamp=int(b.bar_time.timestamp() * 1000), closed=True, open=b.open, high=b.high,

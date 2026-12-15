@@ -35,6 +35,6 @@ def push(message):
             logger.exception("模拟成交通知外部推送失败")
 
     try:
-        _pool.submit(deliver)
+        return _pool.submit(deliver)
     except RuntimeError:
         logger.exception("模拟成交通知已写入，进程关闭期间无法提交外部推送")

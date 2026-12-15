@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import json
 import logging
 
+from finance_analysis.core.shutdown import join_thread
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.repositories.opportunity_alert import enabled_symbols, record_observations, save_digest
 from finance_analysis.notification.routing import TelegramTopic
@@ -57,7 +58,7 @@ async def dispatch_minute(redis, now):
                 at, _, symbol = field.split("|", 2)
                 by_close.setdefault(at, {})[symbol] = rows[field]
             for samples in by_close.values():
-                await asyncio.to_thread(record_observations, samples, now)
+                await join_thread(record_observations, samples, now)
             await redis.hdel(key, *rows)
 
 
@@ -89,7 +90,7 @@ async def dispatch_digest(redis, boundary, now):
         )
         for row in snapshot["items"]:
             rows[row["symbol"]] = {**row, "source": "stock" if row["symbol"] in fallback else "options"}
-    return await asyncio.to_thread(save_digest, boundary, rows)
+    return await join_thread(save_digest, boundary, rows)
 
 
 async def dispatch_loop(redis):
@@ -100,8 +101,10 @@ async def dispatch_loop(redis):
         while True:
             message = await pending.get()
             try:
-                await asyncio.to_thread(push, message)
+                await join_thread(push, message)
             except Exception:
+                if asyncio.current_task().cancelling():
+                    raise
                 logger.exception("短线机会外部推送失败: %s", message[0])
 
     async def summarize():
@@ -116,6 +119,8 @@ async def dispatch_loop(redis):
                         pending.put_nowait(message)
                     completed = boundary
                 except Exception:
+                    if asyncio.current_task().cancelling():
+                        raise
                     logger.exception("短线机会汇总失败: %s", boundary)
             await asyncio.sleep(1)
 
@@ -126,5 +131,7 @@ async def dispatch_loop(redis):
             try:
                 await dispatch_minute(redis, utc_now())
             except Exception:
+                if asyncio.current_task().cancelling():
+                    raise
                 logger.exception("短线机会状态处理失败")
             await asyncio.sleep(1)

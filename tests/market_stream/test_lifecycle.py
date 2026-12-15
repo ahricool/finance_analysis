@@ -41,7 +41,7 @@ async def test_service_request_stop_is_graceful_and_heartbeat_has_ttl(monkeypatc
     monkeypatch.setattr(paper, "run_paper_trade", forbidden)
     monkeypatch.setattr(live, "run_live_monitor", forbidden)
     from finance_analysis.contracts import service as contracts
-    monkeypatch.setattr(contracts, 'run_collector', lambda redis: asyncio.sleep(3600))
+    monkeypatch.setattr(contracts, 'run_collector', lambda redis, **kwargs: asyncio.sleep(3600))
     from finance_analysis.database.session import DatabaseManager
     monkeypatch.setattr(DatabaseManager, 'get_instance', lambda: None)
     FakeStreamingClient.instances.clear()

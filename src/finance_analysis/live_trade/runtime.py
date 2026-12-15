@@ -15,6 +15,7 @@ from finance_analysis.integrations.crypto.binance_live import LiveExecutionClien
 from finance_analysis.integrations.crypto.account_records import usdt_perpetual_symbols, reconciliation_orders
 
 from finance_analysis.crypto_strategy.simulation import current_strategy_symbols
+from finance_analysis.core.shutdown import bounded_io, interruptible_read, pause, join_thread
 from finance_analysis.crypto_strategy import execution
 
 from .config import LiveConfig
@@ -33,15 +34,17 @@ def ms(value):
 
 
 async def db(fn, *args):
-    return await asyncio.to_thread(fn, *args)
+    return await join_thread(fn, *args)
 
 
 class LiveMonitor:
-    def __init__(self, redis, reader, leader=None):
+    def __init__(self, redis, reader, leader=None, stop_event=None):
         self.leader = leader
         self.rules = []
         self._rules_loaded_at = 0.0
         self.redis, self.reader = redis, reader
+        self.stop = stop_event or asyncio.Event()
+        self.gate = execution.ExecutionGate(leader, self.stop)
         self.changed = asyncio.Event()
         self.stream_connected = False
         self.symbols = set()
@@ -123,32 +126,41 @@ class LiveMonitor:
     async def stream(self):
         quiet = logging.getLogger("live_trade.private_stream")
         quiet.disabled = True
-        while True:
+        while not self.stop.is_set():
             try:
+                if not await self.gate.renew():
+                    return
                 listen_key = (await self.reader.listen())["listenKey"]
+                if self.stop.is_set():
+                    return
                 async with websockets.connect(f"{WS}/ws/{listen_key}", logger=quiet, open_timeout=10) as ws:
                     self.stream_connected = True
                     self.changed.set()
                     renewal = time.monotonic() + 1800
-                    while True:
+                    while not self.stop.is_set():
                         if time.monotonic() >= renewal:
+                            if not await self.gate.renew():
+                                return
                             await self.reader.listen("PUT")
                             renewal = time.monotonic() + 1800
-                        try:
-                            event = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
-                        except TimeoutError:
+                        raw = await interruptible_read(self.stop, ws.recv, 30)
+                        if raw is None:
                             continue
+                        event = json.loads(raw)
                         if event.get("e") == "listenKeyExpired":
                             break
                         await self.event(event)
             except Exception:
+                if self.stop.is_set():
+                    raise
                 logger.warning("Binance Live private stream unavailable; REST monitoring continues")
             finally:
                 self.stream_connected = False
                 self.changed.set()
-            await asyncio.sleep(5)
+            await pause(self.stop, 5)
 
     async def history(self, symbol, kind, start, end):
+        self.gate.check()
         rows = await self.reader.history(symbol, kind, startTime=start, endTime=end, limit=1000)
         if len(rows) < 1000:
             await db(repo.put_records, kind, rows)
@@ -162,10 +174,15 @@ class LiveMonitor:
     async def sync(self):
         self.partial = None
         sync_started = now_ms()
+        self.gate.check()
         await self.reader.sync_clock()
+        self.gate.check()
         account = await self.reader.account()
+        self.gate.check()
         raw_positions = await self.reader.positions()
+        self.gate.check()
         balances = await self.reader.balances()
+        self.gate.check()
         alias = next((b.get("accountAlias") for b in balances if b.get("accountAlias")), None)
         try:
             await db(repo.bind, alias)
@@ -186,12 +203,15 @@ class LiveMonitor:
             "last_reconciled_at": (previous or {}).get("last_reconciled_at"),
         }
         if not self.rules or time.monotonic() - self._rules_loaded_at >= 600.0:
+            self.gate.check()
             self.rules = await self.reader.rules()
             self._rules_loaded_at = time.monotonic()
         self.symbols = usdt_perpetual_symbols(self.rules)
         positions = [dict(p) for p in raw_positions if p["symbol"] in self.symbols and Decimal(p["positionAmt"])]
         self.partial["positions"] = positions
+        self.gate.check()
         configs = {r["symbol"]: r for r in await self.reader.symbol_config()}
+        self.gate.check()
         configuration = await self.reader.configuration()
         self.partial["configuration"] = configuration
         for position in positions:
@@ -203,10 +223,12 @@ class LiveMonitor:
                 source="EXTERNAL",
             )
             try:
+                self.gate.check()
                 rate = await self.reader.funding(position["symbol"])
                 position.update(fundingRate=rate.get("lastFundingRate"), nextFundingTime=rate.get("nextFundingTime"))
             except LiveReadError:
                 pass
+        self.gate.check()
         orders = [
             {**repo.normalize_ids(row), "source": "EXTERNAL"}
             for row in await self.reader.open_orders()
@@ -214,6 +236,7 @@ class LiveMonitor:
         ]
         await db(repo.put_records, "order", orders)
         self.partial["open_orders"] = orders
+        self.gate.check()
         algos = [
             {**repo.normalize_ids(row), "source": "EXTERNAL"}
             for row in await self.reader.open_orders(True)
@@ -229,6 +252,7 @@ class LiveMonitor:
         windows = [(cursor, min(cursor + WEEK - 1, end)) for cursor in range(start, end + 1, WEEK)]
         for lower, upper in windows:
             for page in range(1, 101):
+                self.gate.check()
                 raw = await self.reader.income(startTime=lower, endTime=upper, limit=1000, page=page)
                 income = [r for r in raw if not r.get("symbol") or r["symbol"] in self.symbols]
                 await db(repo.put_records, "income", income)
@@ -254,15 +278,14 @@ class LiveMonitor:
                     for lower, upper in windows:
                         await self.history(sym, kind, lower, upper)
 
+        self.gate.check()
         tasks = [asyncio.create_task(_fetch_symbol_history(symbol)) for symbol in sorted(symbols & self.symbols)]
-        try:
-            await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        # One failure must not orphan another symbol's database thread.
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, execution.Stopping):
+                raise result
+        self.gate.check()
         # Older open orders might not occur in the recent creation-time window.
         for order in old_orders:
             algo = "algoId" in order
@@ -275,6 +298,7 @@ class LiveMonitor:
                 )
             ):
                 try:
+                    self.gate.check()
                     row = await self.reader.query(order["symbol"], order[field], algo)
                     await db(repo.put_records, "algo" if algo else "order", [row])
                 except LiveReadError as exc:
@@ -292,6 +316,7 @@ class LiveMonitor:
             "synced_at": datetime.now(timezone.utc).isoformat(),
             "last_reconciled_at": datetime.fromtimestamp(end / 1000, timezone.utc).isoformat(),
         }
+        self.gate.check()
         await db(repo.save_snapshot, view)
         for symbol, generation in event_symbols.items():
             if self.event_symbols.get(symbol) == generation:
@@ -302,15 +327,20 @@ class LiveMonitor:
     async def run(self):
         stream = None
         try:
-            while True:
+            while not self.stop.is_set():
                 try:
                     view = await self.sync()
+                    self.gate.check()
                     if stream is None:
                         stream = asyncio.create_task(self.stream())
                     await self.report("CONNECTED")
-                    if self.leader and await execution.run_cycle("live", self.reader, self.leader, view, self.rules):
+                    if self.leader and await execution.run_cycle("live", self.reader, self.gate, view, self.rules):
                         self.changed.set()
+                except execution.Stopping:
+                    break
                 except LiveReadError as exc:
+                    if self.stop.is_set():
+                        raise
                     self._rules_loaded_at = 0.0
                     if self.partial:
                         await db(repo.save_snapshot, self.partial)
@@ -319,8 +349,10 @@ class LiveMonitor:
                     state = "AUTH_FAILED" if exc.code in {401, -2014, -2015, -1022} else "SYNC_FAILED"
                     await self.report(state, str(exc))
                     if exc.code in {418, 429, -1003}:
-                        await asyncio.sleep(60)
+                        await pause(self.stop, 60)
                 except Exception as exc:
+                    if self.stop.is_set():
+                        raise
                     if self.partial:
                         await db(repo.save_snapshot, self.partial)
                     await self.report(
@@ -332,29 +364,34 @@ class LiveMonitor:
                         ),
                     )
                     logger.warning("Binance Live account synchronization failed")
-                try:
-                    await asyncio.wait_for(self.changed.wait(), timeout=20)
-                except TimeoutError:
-                    pass
+                await interruptible_read(self.stop, self.changed.wait, 20)
                 self.changed.clear()
-                await asyncio.sleep(2)
+                await pause(self.stop, 2)
         finally:
             if stream is not None:
-                stream.cancel()
-                await asyncio.gather(stream, return_exceptions=True)
+                if not self.stop.is_set():
+                    stream.cancel()
+                    await asyncio.gather(stream, return_exceptions=True)
+                else:
+                    await stream
 
 
-async def run_live_monitor(redis, leader=None):
+async def run_live_monitor(redis, leader=None, stop_event=None):
+    stop = stop_event or asyncio.Event()
+    if stop.is_set():
+        return
     config = LiveConfig.from_env()
     if not config.configured:
         return
     reader = LiveExecutionClient(config)
     try:
-        while True:
+        while not stop.is_set():
             try:
-                await LiveMonitor(redis, reader, leader).run()
+                await LiveMonitor(redis, reader, leader, stop).run()
             except Exception:
+                if stop.is_set():
+                    raise
                 logger.warning("Binance Live monitor interrupted; reconnecting")
-                await asyncio.sleep(10)
+                await pause(stop, 10)
     finally:
-        await reader.close()
+        await bounded_io(reader.close())

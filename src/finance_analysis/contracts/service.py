@@ -9,6 +9,7 @@ import time
 import websockets
 from redis.exceptions import RedisError
 
+from finance_analysis.core.shutdown import bounded_io, pause
 from finance_analysis.intraday_options.opportunity_alert import queue_observation
 from finance_analysis.contracts.analysis import summarize
 from finance_analysis.contracts.metrics import LIST_METRIC_MAX_AGE, aligned, summary_readings
@@ -142,7 +143,8 @@ class UniverseChanged(Exception):
 
 
 class ContractCollector:
-    def __init__(self, redis, client, connect=None):
+    def __init__(self, redis, client, connect=None, *, can_write=None):
+        self.can_write = can_write
         self.redis = redis
         self.client = client
         self.connect = connect or websockets.connect
@@ -333,11 +335,17 @@ class ContractCollector:
             quote = self.quotes.get(symbol)
             if sample:
                 alerts.append((symbol, sample, quote["timestamp"] if quote else None))
+        if self.can_write and not await self.can_write():
+            return
         if writes:
             await pipe.execute()
-        await asyncio.gather(*(self.queue_alert(symbol, sample, quote_at) for symbol, sample, quote_at in alerts))
+        async with asyncio.TaskGroup() as group:
+            for symbol, sample, quote_at in alerts:
+                group.create_task(self.queue_alert(symbol, sample, quote_at))
 
     async def queue_alert(self, symbol, sample, quote_at):
+        if self.can_write and not await self.can_write():
+            return
         try:
             when = datetime.fromtimestamp(quote_at / 1000, UTC) if quote_at is not None else None
             await queue_observation(self.redis, symbol, sample, when, datetime.now(UTC))
@@ -375,9 +383,8 @@ class ContractCollector:
                 last_repair = time.monotonic()
             await asyncio.sleep(10)
 
-    async def flush_loop(self):
-        while True:
-            await asyncio.sleep(1)
+    async def flush_loop(self, finishing):
+        while not await pause(finishing, 1):
             await self.flush()
 
     async def receive_group(self, group, connected):
@@ -396,23 +403,46 @@ class ContractCollector:
             for group in batched(sorted(symbols), WS_SYMBOLS_PER_CONNECTION)
         ]
         tasks.append(asyncio.create_task(self.maintain(symbols, warmup)))
-        tasks.append(asyncio.create_task(self.flush_loop()))
+        finishing = asyncio.Event()
+        writer = asyncio.create_task(self.flush_loop(finishing), name="contract-flush")
+
+        async def finish_session():
+            # The writer may have swapped out dirty and be awaiting EXEC. Do
+            # not cancel or replay that batch. Flush only newly dirtied keys.
+            finishing.set()
+            for task in tasks:
+                task.cancel()
+            if connected.is_set() or stopping:
+                warmup.cancel()
+            results = await asyncio.gather(*tasks, warmup, return_exceptions=True)
+            await writer
+            if self.dirty:
+                await self.flush()
+                if self.dirty:
+                    raise RuntimeError("Contract final flush incomplete")
+            if stopping:
+                for result in results:
+                    if isinstance(result, Exception) and not isinstance(result, UniverseChanged):
+                        raise result
+
+        stopping = False
         try:
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait([*tasks, writer], return_when=asyncio.FIRST_COMPLETED)
             for task in done:
                 task.result()
         except asyncio.CancelledError:
-            warmup.cancel()
+            stopping = True
             raise
         finally:
-            for task in tasks:
-                task.cancel()
-            if connected.is_set():
+            # A stop can also arrive during ordinary disconnect cleanup.
+            cleanup = asyncio.create_task(finish_session(), name="contract-session-drain")
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                stopping = True
                 warmup.cancel()
-            # If the handshake failed, allow initial REST warmup to finish.
-            # Otherwise stop the old session before another can write.
-            await asyncio.gather(*tasks, warmup, return_exceptions=True)
-            await self.flush()
+                await cleanup
+                raise
 
     async def run(self):
         delay = 1
@@ -431,6 +461,8 @@ class ContractCollector:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                if asyncio.current_task().cancelling():
+                    raise
                 logger.warning("USD-M market stream disconnected; reconnecting", exc_info=True)
                 if time.monotonic() - started >= 60:
                     delay = 1
@@ -438,17 +470,17 @@ class ContractCollector:
                 delay = min(delay * 2, 60)
 
 
-async def run_collector(redis):
+async def run_collector(redis, *, can_write=None):
     client = BinanceClient()
     try:
         from finance_analysis.contracts.metric_sync import liquidity_loop, metric_loop
 
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(ContractCollector(redis, client).run())
+            tasks.create_task(ContractCollector(redis, client, can_write=can_write).run())
             tasks.create_task(metric_loop(redis, client))
             tasks.create_task(liquidity_loop(redis, client))
     finally:
-        await client.close()
+        await bounded_io(client.close())
 
 
 async def cached_candles(redis, symbol, interval, *, include_pending_minutes=False):

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from finance_analysis.core import shutdown
 from finance_analysis.core.time import utc_now
 from finance_analysis.market_stream.symbol_state import (
     ConnectionStatus,
@@ -88,9 +89,14 @@ class SubscriptionManager:
         self._worker: asyncio.Task[None] | None = None
         self._warmup_tasks: dict[WarmupTaskKey, asyncio.Task[None]] = {}
         self._stopping = False
+        self._closing = False
+        self._active: asyncio.Timeout | None = None
+        self._drain_failed = False
         self._stop_signal = asyncio.Event()
 
     async def start(self) -> None:
+        if self._stopping:
+            return
         if self._worker is None:
             self._worker = asyncio.create_task(self._run(), name="market-stream-subscriptions")
         await self._request("connect")
@@ -115,16 +121,48 @@ class SubscriptionManager:
     async def bars_updated(self, symbol: str, count: int, *, symbol_generation: int) -> None:
         await self._request("bars_updated", (symbol, count), symbol_generation=symbol_generation)
 
-    async def stop(self) -> None:
-        if self._worker is None:
+    def request_stop(self) -> None:
+        if self._stopping:
             return
         self._stopping = True
         self._stop_signal.set()
+        if self._active is not None:
+            self._active.reschedule(asyncio.get_running_loop().time() + shutdown.IO_SECONDS)
+        # Queued work has not touched the SDK. Resolve its callers immediately,
+        # even if the worker has died or is blocked on the active operation.
+        while not self.commands.empty():
+            command = self.commands.get_nowait()
+            if command.future and not command.future.done():
+                command.future.set_result(set() if command.action == "refresh_quotes" else False)
+            self.commands.task_done()
+        if self.client is not None and hasattr(self.client, "request_stop"):
+            try:
+                self.client.request_stop()
+            except Exception:
+                self._drain_failed = True
+                logger.exception("SDK stop request failed")
+
+    async def quiesce(self) -> None:
+        """Freeze the current generation while the owner drains accepted events."""
+        self.request_stop()
+        await self._cancel_warmup_tasks()
+        await self.commands.join()
+        if self._drain_failed:
+            raise RuntimeError("Unresolved subscription operation during drain")
+
+    async def stop(self) -> None:
+        self.request_stop()
+        worker = self._worker
+        if worker is None:
+            return
+        if not self._closing and not worker.done():
+            self._closing = True
+            self.commands.put_nowait(SubscriptionCommand("stop"))
         try:
-            await self._request("stop")
+            await asyncio.shield(worker)
         finally:
-            await self._worker
-            self._worker = None
+            if worker.done():
+                self._worker = None
 
     async def _request(
         self,
@@ -134,6 +172,8 @@ class SubscriptionManager:
         connection_generation: int | None = None,
         symbol_generation: int | None = None,
     ) -> Any:
+        if self._stopping:
+            return set() if action == "refresh_quotes" else False
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         await self.commands.put(SubscriptionCommand(action, payload, connection_generation, symbol_generation, future))
         return await future
@@ -142,49 +182,68 @@ class SubscriptionManager:
         while True:
             command = await self.commands.get()
             try:
-                if (
-                    command.connection_generation is not None
-                    and command.connection_generation != self.connection_generation
-                ):
-                    result = False
-                elif command.action == "connect":
-                    result = await self._connect(reconnecting=False)
-                elif command.action == "reconnect":
-                    result = await self._connect(reconnecting=True)
-                elif command.action == "reconcile":
-                    result = await self._reconcile(command.payload)
-                elif command.action == "warmup_complete":
-                    result = await self._complete_warmup(command)
-                elif command.action == "health":
-                    result = await self._health()
-                elif command.action == "refresh_quotes":
-                    symbols, reference_only = command.payload
-                    result = await self._refresh_quotes(symbols, reference_only=reference_only)
-                elif command.action == "bars_updated":
-                    result = await self._bars_updated(command)
-                elif command.action == "stop":
+                if command.action == "stop":
                     await self._shutdown()
-                    result = True
-                    if command.future and not command.future.done():
-                        command.future.set_result(result)
                     return
-                else:
-                    raise ValueError(f"unknown subscription command: {command.action}")
+                async with asyncio.timeout(None) as deadline:
+                    self._active = deadline
+                    result = await self._dispatch(command)
+                if deadline.expired():
+                    raise TimeoutError("Subscription command exceeded shutdown deadline")
                 if command.future and not command.future.done():
                     command.future.set_result(result)
+            except asyncio.CancelledError:
+                if command.future and not command.future.done():
+                    command.future.cancel()
+                raise
             except Exception as exc:
+                if self._stopping:
+                    self._drain_failed = True
+                if command.action == "stop":
+                    raise
                 logger.exception("订阅命令失败: action=%s", command.action)
                 if command.future and not command.future.done():
                     command.future.set_exception(exc)
             finally:
+                self._active = None
                 self.commands.task_done()
 
+    async def _dispatch(self, command):
+        if self._stopping:
+            return set() if command.action == "refresh_quotes" else False
+        elif (
+            command.connection_generation is not None
+            and command.connection_generation != self.connection_generation
+        ):
+            return False
+        elif command.action == "connect":
+            return await self._connect(reconnecting=False)
+        elif command.action == "reconnect":
+            return await self._connect(reconnecting=True)
+        elif command.action == "reconcile":
+            return await self._reconcile(command.payload)
+        elif command.action == "warmup_complete":
+            return await self._complete_warmup(command)
+        elif command.action == "health":
+            return await self._health()
+        elif command.action == "refresh_quotes":
+            symbols, reference_only = command.payload
+            return await self._refresh_quotes(symbols, reference_only=reference_only)
+        elif command.action == "bars_updated":
+            return await self._bars_updated(command)
+        else:
+            raise ValueError(f"unknown subscription command: {command.action}")
+
     async def _connect(self, *, reconnecting: bool) -> bool:
+        if self._stopping:
+            return False
         self.connection_status = ConnectionStatus.RECONNECTING if reconnecting else ConnectionStatus.CONNECTING
         old_connection_generation = self.connection_generation
         if old_connection_generation > 0:
             self.connection_generation += 1
         await self._cancel_warmup_tasks()
+        if self._stopping:
+            return False
         await self._cleanup_connection(old_connection_generation)
 
         previous_targets = dict(self.desired_targets)
@@ -193,6 +252,8 @@ class SubscriptionManager:
                 self.desired_targets = dict(await self.desired_loader())
             except Exception as exc:
                 logger.warning("重连前读取 WatchList 失败，暂用已有集合: %s", exc)
+        if self._stopping:
+            return False
         if self.client is not None:
             await self.client.close()
             self.client = None
@@ -201,6 +262,8 @@ class SubscriptionManager:
         self.warming_symbols.clear()
         self.removing_symbols.clear()
         for state in self.symbol_states.values():
+            if self._stopping:
+                return False
             state.generation += 1
             state.quote_subscribed = False
             state.candlestick_1m_subscribed = False
@@ -226,18 +289,24 @@ class SubscriptionManager:
             self.connection_generation += 1
             client = self.client_factory()
             try:
-                await client.connect(self.connection_generation, self.event_sink)
                 self.client = client
+                await client.connect(self.connection_generation, self.event_sink)
+                if self._stopping:
+                    return False
                 logger.info("长桥连接成功: generation=%s", self.connection_generation)
                 self.connection_status = ConnectionStatus.SUBSCRIBING
                 if hasattr(client, "prepare_quotes"):
                     await self._prepare_quotes(set(self.desired_targets))
                 for target in sorted(self.desired_targets.values(), key=lambda item: item.symbol):
+                    if self._stopping:
+                        return False
                     await self._add_isolated_target(target)
                 self.connection_status = ConnectionStatus.READY
                 return True
             except Exception as exc:
                 self.connection_status = ConnectionStatus.DISCONNECTED
+                if self._stopping:
+                    raise
                 logger.warning("长桥连接失败，%.1fs 后重试: %s", delay, exc)
                 failed_connection_generation = self.connection_generation
                 self.connection_generation += 1
@@ -246,7 +315,9 @@ class SubscriptionManager:
                 try:
                     await client.close()
                 except Exception:
-                    pass
+                    if self._stopping:
+                        raise
+                    logger.warning("Failed to close disconnected client", exc_info=True)
                 self.client = None
                 self.active_symbols.clear()
                 self.warming_symbols.clear()
@@ -278,10 +349,14 @@ class SubscriptionManager:
         to_remove = (subscribed - self.desired_targets.keys()) | changed
         to_add = (self.desired_targets.keys() - subscribed) | changed
         for symbol in sorted(to_remove):
+            if self._stopping:
+                return False
             await self._remove_symbol(symbol)
-        if self.client is not None and hasattr(self.client, "prepare_quotes"):
+        if not self._stopping and self.client is not None and hasattr(self.client, "prepare_quotes"):
             await self._prepare_quotes(set(to_add))
         for symbol in sorted(to_add):
+            if self._stopping:
+                return False
             await self._add_isolated_target(self.desired_targets[symbol])
         return bool(to_add or to_remove)
 
@@ -295,7 +370,7 @@ class SubscriptionManager:
         isolated = symbols & self.isolated_symbols
         if ordinary:
             await self.client.prepare_quotes(ordinary)
-        if isolated:
+        if isolated and not self._stopping:
             try:
                 await self.client.prepare_quotes(isolated)
             except Exception:
@@ -349,6 +424,9 @@ class SubscriptionManager:
         self.warming_symbols.add(symbol)
         await self._notify_state(state)
         try:
+            if self._stopping:
+                self.warming_symbols.discard(symbol)
+                return
             await self.client.subscribe({symbol})
             state.quote_subscribed = True
             state.candlestick_1m_subscribed = True
@@ -361,6 +439,8 @@ class SubscriptionManager:
             await self._notify_state(state)
             raise
 
+        if self._stopping:
+            return
         key = WarmupTaskKey(symbol, state.generation, self.connection_generation)
         task = asyncio.create_task(self._run_warmup(key, target.market_type), name=f"market-stream-warmup-{symbol}")
         self._warmup_tasks[key] = task
@@ -371,6 +451,8 @@ class SubscriptionManager:
             self._warmup_tasks.pop(key, None)
 
     async def _run_warmup(self, key: WarmupTaskKey, market_type: MarketType) -> None:
+        if self._stopping:
+            return
         result: Any = None
         error: Exception | None = None
         try:
@@ -384,6 +466,8 @@ class SubscriptionManager:
             raise
         except Exception as exc:
             error = exc
+        if self._stopping:
+            return
         await self.commands.put(
             SubscriptionCommand(
                 "warmup_complete",
@@ -455,6 +539,8 @@ class SubscriptionManager:
             await self.removal_callback(symbol)
             await self._notify_state(state)
         if unsubscribe_error is not None:
+            if self._stopping:
+                raise unsubscribe_error
             await self._connect(reconnecting=True)
 
     async def _health(self) -> bool:
@@ -500,7 +586,8 @@ class SubscriptionManager:
         if not selected:
             return
         for task in selected.values():
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         await asyncio.gather(*selected.values(), return_exceptions=True)
         for key in selected:
             self._warmup_tasks.pop(key, None)
@@ -526,14 +613,13 @@ class SubscriptionManager:
         old_connection_generation = self.connection_generation
         if old_connection_generation > 0:
             self.connection_generation += 1
-        await self._cancel_warmup_tasks()
-        await self._cleanup_connection(old_connection_generation)
-        if self.client is not None:
+        try:
+            await self._cancel_warmup_tasks()
+            await self._cleanup_connection(old_connection_generation)
             subscribed = self.active_symbols | self.warming_symbols
-            if subscribed:
-                try:
-                    await self.client.unsubscribe(subscribed)
-                except Exception as exc:
-                    logger.warning("停止时取消订阅失败: %s", exc)
-            await self.client.close()
+            if self.client is not None and subscribed:
+                await shutdown.bounded_io(self.client.unsubscribe(subscribed))
+        finally:
+            if self.client is not None:
+                await shutdown.bounded_io(self.client.close())
         self.connection_status = ConnectionStatus.STOPPED

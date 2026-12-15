@@ -20,6 +20,46 @@ STOP_REPLACE_MARK_BUFFER = D("0.0015")
 MISSING_ORDER_GRACE_MS = 60_000
 
 
+class Stopping(Exception):
+    """Abort an unfinished read without publishing a partial reconciliation."""
+
+
+class ExecutionGate:
+    """Single event-loop admission point shared by private WS and account execution."""
+
+    def __init__(self, leader, stop):
+        self.leader = leader
+        self.stop = stop
+
+    def check(self):
+        if self.stop.is_set():
+            raise Stopping
+
+    async def renew(self):
+        if self.stop.is_set():
+            return False
+        try:
+            if self.leader is None or not await self.leader.renew():
+                raise RuntimeError("Trader lease lost before exchange write")
+        except Exception as exc:
+            self.stop.set()
+            raise RuntimeError("Exchange admission failed") from exc
+        return not self.stop.is_set()
+
+
+async def _claim(leader, fn, *args, **kwargs):
+    """Check before enqueue and again when a potentially queued DB worker starts."""
+    if not await leader.renew():
+        return None
+
+    def claim():
+        if isinstance(leader, ExecutionGate):
+            leader.check()
+        return fn(*args, **kwargs)
+
+    return await asyncio.to_thread(claim)
+
+
 def millis():
     return time.time_ns() // 1_000_000
 
@@ -174,10 +214,12 @@ async def manual_leverage(env, client, leader, row, symbols, current):
     if row["symbol"] not in symbols:
         await asyncio.to_thread(commands.transition, env, row["id"], "BLOCKED", "合约暂不可用", expected="QUEUED")
         return
-    if not await leader.renew() or not await asyncio.to_thread(commands.claim_leverage, env, row["id"]):
+    if not await _claim(leader, commands.claim_leverage, env, row["id"]):
         return
     if current.get(row["symbol"]) == row["payload"]["leverage"]:
         await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED")
+        return
+    if not await leader.renew():
         return
     try:
         response = await client.set_leverage(row["symbol"], row["payload"]["leverage"])
@@ -220,14 +262,14 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
         algo_id = algo.get("algoId")
         if not symbol or not algo_id or symbol in locked:
             continue
-        if not await leader.renew():
-            return False
         client_algo_id = algo.get("clientAlgoId")
         claimed_stop = False
         if client_algo_id in working_stops:
-            if not await asyncio.to_thread(commands.claim_stop_cancel, env, client_algo_id):
+            if not await _claim(leader, commands.claim_stop_cancel, env, client_algo_id):
                 continue
             claimed_stop = True
+        if not await leader.renew():
+            return False
         try:
             await client.cancel_stop(str(algo_id))
             return True
@@ -296,22 +338,23 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
         }
         if pos_side == "BOTH":
             order["reduceOnly"] = "true"
-        if not await leader.renew():
-            return False
         leg = f"{pos_side}:{close_qty.normalize()}"
         payload = {"weight": "0", "reduce_only": True, "order": order}
-        key = await asyncio.to_thread(commands.claim_liquidation_order, env, trigger_tag, symbol, leg, payload)
+        key = await _claim(leader, commands.claim_liquidation_order, env, trigger_tag, symbol, leg, payload)
         if not key:
             continue
+        if not await leader.renew():
+            return False
         try:
             result = await client.submit({**order, "newClientOrderId": key})
-            await record_order(env, {"id": key, "symbol": symbol}, result)
         except EXCHANGE_ERRORS as exc:
             await asyncio.to_thread(
                 commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc)
             )
         except ValueError as exc:
             await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
+        else:
+            await record_order(env, {"id": key, "symbol": symbol}, result)
         return True
     return False
 
@@ -322,8 +365,12 @@ async def run_risk_guard(env, client, leader, view, rules):
         return {"liquidating": False, "acted": False, "pending": None}
     pending = await asyncio.to_thread(commands.active_commands, env)
     for row in pending:
+        if isinstance(leader, ExecutionGate):
+            leader.check()
         if row["status"] != "QUEUED":
             await reconcile(env, client, row, view)
+    if isinstance(leader, ExecutionGate):
+        leader.check()
     # Refresh active commands after reconciliation so finished orders/cancels don't stall liquidation or trading.
     pending = await asyncio.to_thread(commands.active_commands, env)
     if view.get("complete") is False:
@@ -337,6 +384,8 @@ async def run_risk_guard(env, client, leader, view, rules):
 
 
 async def run_cycle(env, client, leader, view, rules, *, guard=None):
+    if isinstance(leader, ExecutionGate):
+        leader.check()
     if guard is None:
         guard = await run_risk_guard(env, client, leader, view, rules)
     pending = guard["pending"]
@@ -389,6 +438,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         return False
     protect = set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}
     for symbol in sorted(protect - reconciling):
+        if isinstance(leader, ExecutionGate):
+            leader.check()
         try:
             if await maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):
                 return True
@@ -417,6 +468,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         return (0 if current and (current * weight <= 0 or trim) else 1, symbol)
 
     for symbol in sorted(set(targets) | set(owned), key=priority):
+        if isinstance(leader, ExecutionGate):
+            leader.check()
         if symbol in order_locks:
             continue
         try:
@@ -509,10 +562,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             if any(r["symbol"] == symbol and r.get("clientAlgoId") not in ours
                    for r in await client.open_orders() + await client.open_orders(True)):
                 continue
-            if not await leader.renew():
-                return False
             if adjust:
-                row = await asyncio.to_thread(commands.queue_auto_leverage, env, model, symbol, leverage)
+                row = await _claim(leader, commands.queue_auto_leverage, env, model, symbol, leverage)
                 if row:
                     await manual_leverage(env, client, leader, row, set(pool), leverages)
                     return True
@@ -520,16 +571,19 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             payload = {"weight": str(weight), "equity": str(equity), "leverage": leverage,
                        "reference": str(price), "confirmed_leverage": confirmed,
                        "reduce_only": reducing, "order": order}
-            key = await asyncio.to_thread(commands.claim_order, env, model, symbol, leg, payload)
+            key = await _claim(leader, commands.claim_order, env, model, symbol, leg, payload)
             if not key:
                 continue
+            if not await leader.renew():
+                return False
             try:
                 result = await client.submit({**order, "newClientOrderId": key})
-                await record_order(env, {"id": key, "symbol": symbol}, result)
             except EXCHANGE_ERRORS as exc:
                 await asyncio.to_thread(commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
             except ValueError as exc:
                 await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
+            else:
+                await record_order(env, {"id": key, "symbol": symbol}, result)
             return True
         except EXCHANGE_ERRORS as exc:
             if exc.code not in {-1121, -1122, -4140}:
@@ -625,7 +679,9 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
                 pass
         if not need_replace:
             return False
-        if await leader.renew() and await asyncio.to_thread(commands.claim_stop_cancel, env, current["id"]):
+        if await _claim(leader, commands.claim_stop_cancel, env, current["id"]):
+            if not await leader.renew():
+                return False
             try:
                 await client.cancel_stop(current["payload"]["exchange_id"])
             except EXCHANGE_ERRORS as exc:
@@ -645,21 +701,24 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
         order = {"symbol": symbol, "algoType": "CONDITIONAL", "type": "STOP_MARKET", "reduceOnly": "true",
                  "positionSide": "BOTH", "workingType": "MARK_PRICE", "side": "SELL" if actual > 0 else "BUY",
                  "quantity": format(abs(actual), "f"), "triggerPrice": format(trigger, "f")}
-        if not await leader.renew() or position_amount(await client.positions(), symbol) != actual:
+        if position_amount(await client.positions(), symbol) != actual:
             return False
         leg = f"stop:{actual.normalize()}:{trigger.normalize()}"
         payload = {"order": order, "weight": target["weight"], "reduce_only": True}
-        key = await asyncio.to_thread(commands.claim_order, env, model, symbol, leg, payload, protection=True)
+        key = await _claim(leader, commands.claim_order, env, model, symbol, leg, payload, protection=True)
         if not key:
+            return False
+        if not await leader.renew():
             return False
         try:
             result = await client.protect({**order, "clientAlgoId": key})
-            if result.get("clientAlgoId") == key and result.get("symbol") == symbol:
-                await asyncio.to_thread(commands.transition, env, key, "ACCEPTED", None,
-                                        {"exchange_id": str(result["algoId"])})
         except EXCHANGE_ERRORS as exc:
             await asyncio.to_thread(commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
         except ValueError as exc:
             await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
+        else:
+            if result.get("clientAlgoId") == key and result.get("symbol") == symbol:
+                await asyncio.to_thread(commands.transition, env, key, "ACCEPTED", None,
+                                        {"exchange_id": str(result["algoId"])})
         return True
     return False

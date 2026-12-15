@@ -8,10 +8,13 @@ import signal
 
 
 async def _run() -> int:
+    from finance_analysis.core.shutdown import ServiceExecutor
     from finance_analysis.market_stream.service import MarketStreamService
 
     service = MarketStreamService()
     loop = asyncio.get_running_loop()
+    service.shutdown.executor = ServiceExecutor()
+    loop.set_default_executor(service.shutdown.executor)
     for signum in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(signum, service.request_stop)
@@ -32,7 +35,7 @@ def main() -> int:
     try:
         return asyncio.run(_run())
     except KeyboardInterrupt:
-        return 0
+        return 130
 
 
 if __name__ == "__main__":  # pragma: no cover

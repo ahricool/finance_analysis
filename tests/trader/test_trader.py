@@ -94,7 +94,7 @@ async def test_trader_owns_independent_lease_and_stops_exchange_modules(monkeypa
     async def exchange(name):
         started.add(name)
         try:
-            await asyncio.Event().wait()
+            await service.stop_event.wait()
         finally:
             stopped.add(name)
 
@@ -103,6 +103,7 @@ async def test_trader_owns_independent_lease_and_stops_exchange_modules(monkeypa
         await service.stop_event.wait()
         stopped.add("simulation")
 
+    monkeypatch.setattr(service, "_fill_alerts", AsyncMock())
     monkeypatch.setattr(service, "_run_options", options)
     monkeypatch.setattr(service, "_run_simulation", simulation)
     monkeypatch.setattr(service, "_run_paper", lambda: exchange("paper"))
@@ -147,7 +148,7 @@ async def test_trader_stops_on_lease_loss(monkeypatch):
     )
     assert await service.leader.acquire()
     await redis.set(keys.TRADER_LEADER_LOCK_KEY, "other")
-    monkeypatch.setattr(service, "_pause", AsyncMock())
+    monkeypatch.setattr("finance_analysis.trader.service.pause", AsyncMock(return_value=False))
     await service._renew()
     assert service.failed and service.stop_event.is_set()
 

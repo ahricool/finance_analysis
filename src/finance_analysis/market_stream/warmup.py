@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from itertools import chain
 from typing import Iterable
 
+from finance_analysis.core.shutdown import join_thread
 from finance_analysis.integrations.market_data import MarketDataService
 from finance_analysis.integrations.market_data.config import provider_order
 from finance_analysis.integrations.market_data.registry import MINUTE_BARS
@@ -66,7 +66,7 @@ class LongbridgeHistoryLoader:
             start = us_minute_cutoff(requested_at)
             end = requested_at
             required_minutes = [stamp for stamp in required_minutes if start <= stamp < end]
-        result = await asyncio.to_thread(
+        result = await join_thread(
             self.market_data.get_minute_bars,
             [symbol],
             start,

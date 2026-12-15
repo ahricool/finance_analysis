@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta
 import json
 import logging
-import threading
 import time
 
 from finance_analysis.core.time import utc_now
@@ -159,8 +158,7 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
 
     pool = ThreadPoolExecutor(max_workers=CONFIG.workers, thread_name_prefix="intraday-simulation")
     notify_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="intraday-notify")
-    notify_futures = set()
-    notify_lock = threading.Lock()
+    drain_errors = []
     pending = {}
     cache = {}
     retiring = None
@@ -172,7 +170,7 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
 
     def submit_notifications(events, sym):
         trade_events = [deepcopy(e) for e in events if is_trade_event(e)]
-        if not trade_events:
+        if not trade_events or stop_event.is_set():
             return
         try:
             future = notify_pool.submit(notify_trade_events, trade_events)
@@ -181,8 +179,6 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             return
 
         def finish(done_future):
-            with notify_lock:
-                notify_futures.discard(done_future)
             if done_future.cancelled():
                 return
             try:
@@ -190,8 +186,6 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             except Exception:
                 logger.exception("日内模拟交易通知发送失败: %s", sym)
 
-        with notify_lock:
-            notify_futures.add(future)
         future.add_done_callback(finish)
 
     def compute(
@@ -207,6 +201,8 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
         quote,
         now,
     ):
+        if stop_event.is_set():
+            return None, None
         now = utc_now()  # Queue wait must not make an old quote look fresh.
         if symbol not in active_set:
             state, events = _run_process(symbol, None, quote, now)
@@ -298,6 +294,8 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             if bar_source is None and symbol == "SPY.US":
                 spy_history = _RoundSpyHistory(bars, now)
             benchmark = bars if symbol == "QQQ.US" else round_qqq_bars
+            if stop_event.is_set():
+                return
             result, state = await asyncio.get_running_loop().run_in_executor(
                 pool,
                 compute,
@@ -321,11 +319,15 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             if state is not None:
                 await repository.redis.set(f"rt:intraday-simulation:{symbol}", json.dumps(state, allow_nan=False), ex=ttl)
         except Exception:
+            if stop_event.is_set():
+                drain_errors.append(symbol)
             logger.exception("日内模拟计算失败: %s", symbol)
 
     try:
         while not stop_event.is_set():
             active_symbols = await asyncio.to_thread(_active_symbols)
+            if stop_event.is_set():
+                break
             active_set = frozenset(active_symbols)
             if retiring is None or active_symbols != last_active_symbols:
                 try:
@@ -333,6 +335,8 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
                     last_active_symbols = active_symbols
                 except Exception:
                     logger.exception("读取移出观察池的未平仓模拟交易失败")
+            if stop_event.is_set():
+                break
             now_round = utc_now()
             today = market_trading_date(now_round, "US")
             mono = time.monotonic()
@@ -351,6 +355,8 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
                 except Exception:
                     logger.warning("批量读取日线 ATR/昨收上下文失败，稍后重试", exc_info=True)
                     daily_ctx_retry_after = mono + _DAILY_CONTEXT_RETRY_SECONDS
+            if stop_event.is_set():
+                break
             symbols = tuple(dict.fromkeys((*active_symbols, *(retiring or ()))))
             # A retired symbol with an open position or an in-flight tick still owns its state.
             if retiring is not None and last_active_symbols == active_symbols:
@@ -383,6 +389,8 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
             round_peer_closed, round_peer_signature = _build_round_peer_snapshot(
                 round_bars, active_symbols, opening, now_round
             )
+            if stop_event.is_set():
+                break
             for symbol in symbols:
                 if symbol not in pending or pending[symbol].done():
                     pending[symbol] = asyncio.create_task(
@@ -407,11 +415,8 @@ async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
         try:
             await asyncio.gather(*pending.values(), return_exceptions=True)
         finally:
-            pool.shutdown(wait=True)
-            with notify_lock:
-                remaining = list(notify_futures)
-            if remaining:
-                _, not_done = wait_futures(remaining, timeout=5)
-                if not_done:
-                    logger.warning("日内模拟交易通知关闭等待超时，跳过 %s 条未完成推送", len(not_done))
-            notify_pool.shutdown(wait=False, cancel_futures=True)
+            # Joining from the loop would also block lease renewal.
+            await asyncio.to_thread(pool.shutdown, wait=True)
+            await asyncio.to_thread(notify_pool.shutdown, wait=True)
+        if drain_errors:
+            raise RuntimeError(f"Intraday drain failed for {len(drain_errors)} operations")
