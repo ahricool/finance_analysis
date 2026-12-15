@@ -14,7 +14,7 @@ from finance_analysis.integrations.options.service import OptionsDataService
 from finance_analysis.options_intelligence.engine import analyze
 from finance_analysis.options_intelligence.preview_cache import load_preview, save_preview
 from finance_analysis.options_intelligence.service import OptionsIntelligenceService
-from finance_analysis.tasks.celery.jobs.options_intelligence.tasks import scan_outcome, scan_options_intraday
+from finance_analysis.tasks.celery.jobs.options_intelligence.tasks import scan_outcome
 from finance_analysis.tasks.lifecycle import TaskExecutionStatus, _json_summary, MAX_RESULT_CHARS
 from .test_preview_history import Cache, counts, service
 from . import test_api
@@ -188,7 +188,7 @@ def test_serial_100_stock_budget_retains_completed_results(
     assert engine.scan(["TEST0.US"], view="official")["unfinished_count"] == 0
 
 
-def test_soft_budget_publishes_partial_and_limits_worker(repository, observation, now, config):
+def test_soft_budget_publishes_partial_preview(repository, observation, now, config):
     intraday = now.replace(hour=18)
     cache = Cache()
     engine = service(repository, observation, intraday, config, cache)
@@ -201,8 +201,6 @@ def test_soft_budget_publishes_partial_and_limits_worker(repository, observation
     result = engine.scan(["AAPL.US", "MSFT.US"], intraday, view="preview")
     assert result["unfinished_count"] == 1 and result["failed_count"] == 0
     assert load_preview(repository=cache, now=intraday)["items"][0]["symbol"] == "AAPL.US"
-    assert scan_options_intraday.soft_time_limit == 1200
-    assert scan_options_intraday.time_limit == 1260
 
 
 @pytest.mark.parametrize("stage", ["yahoo", "expiry", "alpaca", "cache", "reference"])

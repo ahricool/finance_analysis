@@ -149,11 +149,7 @@ async function run() {
   taskMessage.value = '';
   error.value = null;
   try {
-    // The scheduled preview route creates the pending record before queueing,
-    // so the task can be tracked even while the worker has not started it.
-    const res = view === 'preview'
-      ? await tasksApi.runScheduledTask('options_intelligence_intraday')
-      : await optionsIntelligenceApi.run(view);
+    const res = await optionsIntelligenceApi.run(view);
     if (disposed) return;
     pending.value = res.taskId;
     void pollTask(res.taskId);
@@ -202,7 +198,7 @@ const detailInitialTab = ref<'overview' | 'options'>('options');
       variant="section"
       title="期权情报"
       en="Options Intelligence"
-      description="Nasdaq-100 与美股自选的期权异常、保护需求和流动性研究；盘中每2小时自动扫描，管理员可手动触发。"
+      description="Nasdaq-100 与美股自选的期权异常、保护需求和流动性研究。每个美股交易日美东时间 17:00 自动扫描一次，盘中预演由管理员手动触发。"
     >
       <template #actions>
         <OptionsDataControls

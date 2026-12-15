@@ -11,6 +11,7 @@ from finance_analysis.tasks.celery.schedule import get_scheduled_task_definition
 from finance_analysis.tasks.service import (
     ManualRunParameterError,
     ScheduledTaskService,
+    ScheduledTaskNotFoundError,
     SchedulerUnavailableError,
     TaskQueryService,
     _default_task_submitter,
@@ -178,23 +179,16 @@ def test_manual_run_creates_pending_record_and_submits_via_celery():
     assert submitter.calls[0]["task_kwargs"] == {}
 
 
-def test_manual_options_preview_creates_tracked_pending_task_on_ingestion_queue():
-    repo = _FakeTaskRepo()
+def test_task_center_only_lists_the_daily_options_scan():
     submitter = _RecordingSubmitter()
-    service = ScheduledTaskService(repository=repo, task_submitter=submitter)
-
-    result = service.run_scheduled_task_now(job_id="options_intelligence_intraday", triggered_by_uid=7)
-
-    assert result["status"] == "pending"
-    assert repo.records[0].task_id == result["task_id"]
-    assert repo.records[0].scheduler_job_id == "options_intelligence_intraday"
-    assert repo.records[0].trigger_source == "manual"
-    assert repo.records[0].triggered_by_uid == 7
-    definition = submitter.calls[0]["definition"]
-    assert definition.celery_task_name == "scheduled.options_intelligence_intraday"
-    assert definition.queue == "ingestion"
-    assert definition.expires == 1500
-    assert submitter.calls[0]["task_kwargs"] == {}
+    service = ScheduledTaskService(
+        repository=_FakeTaskRepo(), task_submitter=submitter, beat_status_reader=lambda: "active"
+    )
+    jobs = [item["job_id"] for item in service.list_scheduled_tasks()]
+    assert [job for job in jobs if job.startswith("options_intelligence")] == ["options_intelligence_daily"]
+    with pytest.raises(ScheduledTaskNotFoundError):
+        service.run_scheduled_task_now(job_id="options_intelligence_intraday", triggered_by_uid=7)
+    assert not submitter.calls
 
 
 def test_manual_market_data_run_passes_full_sync_mode_to_celery_and_payload():
