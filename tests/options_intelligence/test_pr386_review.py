@@ -370,7 +370,7 @@ def test_100_stock_scan_replays_existing_fixture_offline(now, observation, confi
     intraday = now.replace(hour=18)
     repo, market, cache = Mock(), Mock(), Cache()
     repo.monitored_symbols.return_value = [f"TEST{i}.US" for i in range(100)]
-    repo.history.return_value = []
+    repo.preview_history.return_value = []
     market.get_daily_bars.return_value = SimpleNamespace(data={})
 
     def chain(symbol, **kwargs):
