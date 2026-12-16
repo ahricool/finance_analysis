@@ -47,6 +47,35 @@ def test_run_is_admin_only_and_bad_symbols_are_rejected(client):
     assert client.post("/api/v1/options-intelligence/AAPL.US/explain").status_code == 409
 
 
+def test_manual_batch_preview_is_queued_and_tracked_without_a_schedule(client, monkeypatch):
+    from finance_analysis.tasks.celery import app as celery_module
+    from finance_analysis.tasks.celery.jobs.options_intelligence.tasks import options_request
+
+    client.app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=7, role="admin")
+    send = Mock(return_value=SimpleNamespace(id="manual-preview"))
+    monkeypatch.setattr(options_request, "apply_async", send)
+    response = client.post("/api/v1/options-intelligence/run", json={"view": "preview"})
+    assert response.status_code == 202
+    assert response.json() == {"task_id": "manual-preview", "status": "pending"}
+    options = send.call_args.kwargs
+    assert options["queue"] == "ingestion"
+    assert (options["soft_time_limit"], options["time_limit"]) == (1200, 1260)
+    kwargs = options["kwargs"]
+    assert kwargs["symbol"] is None and kwargs["view"] == "preview"
+    assert kwargs["_trigger_source"] == "manual" and kwargs["_triggered_by_uid"] == 7
+
+    tracking = Mock()
+    monkeypatch.setattr(celery_module, "get_task_lifecycle_service", lambda: tracking)
+    celery_module._create_pending_task_record(
+        sender=options_request.name, headers={"id": response.json()["task_id"]}, body=((), kwargs, {})
+    )
+    pending = tracking.create_pending.call_args.kwargs
+    assert pending["task_id"] == "manual-preview"
+    assert pending["metadata"].uid == 7
+    assert pending["metadata"].task_type == "options_intelligence"
+    assert pending["metadata"].scheduler_job_id is None
+
+
 def test_refresh_is_explicit_asynchronous_and_attributed(client, monkeypatch):
     from finance_analysis.tasks.celery.jobs.options_intelligence.tasks import options_request
 

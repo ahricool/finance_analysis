@@ -286,7 +286,6 @@ def test_scheduled_lock_declarations_remain_nonblocking() -> None:
         "contract_daily_sync": (TaskAdvisoryLockId.CONTRACT_DAILY_SYNC, False),
         "market_heatmap_cn": (TaskAdvisoryLockId.MARKET_HEATMAP_CN, False),
         "market_heatmap_us": (TaskAdvisoryLockId.MARKET_HEATMAP_US, False),
-        "options_intelligence_intraday": (TaskAdvisoryLockId.OPTIONS_INTELLIGENCE, False),
         "options_intelligence_daily": (TaskAdvisoryLockId.OPTIONS_INTELLIGENCE, False),
         "dragon_tiger_flow_cn": (TaskAdvisoryLockId.CN_DRAGON_TIGER_FLOW, False),
         "industry_strength_cn": (TaskAdvisoryLockId.CN_INDUSTRY_STRENGTH, False),
