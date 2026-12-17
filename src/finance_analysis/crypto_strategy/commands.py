@@ -5,15 +5,15 @@ import uuid
 from sqlalchemy import Numeric, func, or_, select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
-from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA, RESEARCH_ROUND
+from finance_analysis.crypto_strategy import ownership, venue_model
+from finance_analysis.crypto_strategy.catalog import CATALOG, RESEARCH_ROUND
 from finance_analysis.database.models.contracts import FuturesContract
-from finance_analysis.database.models.crypto_simulation import SimulationAccount
 from finance_analysis.database.models.crypto_strategy import (
     ContractExecution as Command,
     ContractRiskState,
     CryptoStrategyPeriod as Period,
 )
-from finance_analysis.database.repositories import live_trade, paper_trade
+from finance_analysis.database.repositories import live_trade, paper_trade, strategy_periods
 
 PENDING = ("QUEUED", "SENDING", "UNKNOWN", "ACCEPTED", "CANCELING")
 TRACKED = (*PENDING, "WORKING")
@@ -111,7 +111,7 @@ def _auto_leverage_current(session, env, switch, period_id, revision, symbol):
         return False
     if symbol not in CATALOG[period.strategy]["declared_symbols"]:
         return False
-    account = session.get(SimulationAccount, period.strategy)
+    account = venue_model.account_for(session, period)
     allocation = account.allocation if account else {}
     if not allocation or allocation.get("revision") != revision:
         return False
@@ -185,7 +185,7 @@ def model_state(env):
         period = selection(session, env)
         if not period:
             return None
-        account = session.get(SimulationAccount, period.strategy)
+        account = venue_model.account_for(session, period)
         if not account or not account.allocation:
             return None
         switch = session.get(paper_trade.PaperTradeControl if env == "paper" else live_trade.LiveTradeControl, 1)
@@ -230,12 +230,17 @@ def fills(session, env, period=None):
     return list(session.scalars(query))
 
 
+def period_book(session, period, rows):
+    return ownership.replay(rows, strategy_periods.records(session, period, rows, funding=False))
+
+
 def label_exchange_records(env, view, orders, trades):
     with scope(env) as session:
         rows = [row for row in fills(session, env) if not row.payload.get("reconcile_only")]
         liq_rows = list(session.scalars(select(Command).where(Command.environment == env, Command.action == "LIQUIDATE")))
         period = selection(session, env) if rows else None
-        quantities = owned_quantities(r for r in rows if period and r.period_id == period.id)
+        active = [r for r in rows if period and r.period_id == period.id]
+        book = period_book(session, period, active) if view and active else ownership.Book()
         all_rows = rows + liq_rows
         ids = {(r.symbol, r.id): r for r in all_rows}
         filled = {
@@ -256,11 +261,19 @@ def label_exchange_records(env, view, orders, trades):
                 trade.update(source="STRATEGY", strategy_type=row.payload["strategy"], intent_id=row.id)
         if view:
             for position in view.get("positions", []):
-                if quantities.get(position["symbol"]) == Decimal(position["positionAmt"]):
-                    position["source"] = "STRATEGY"
+                symbol, amount = position["symbol"], Decimal(position["positionAmt"])
+                owned = book.owned.get(symbol, Decimal(0))
+                position["source"] = "EXTERNAL"
+                if symbol in book.invalid or (symbol in book.net and not book.matches(symbol, amount)):
+                    position["source"] = "UNKNOWN"
+                    continue
+                if owned:
+                    position["source"] = "STRATEGY" if owned == amount else "MIXED"
+                position.update(strategyAmt=str(owned), externalAmt=str(amount - owned))
 
 
 def owned_quantities(rows):
+    """Command-only audit totals. Use period_book for actual remaining ownership."""
     totals = {}
     for row in rows:
         qty = Decimal(row.payload.get("filled", "0"))
@@ -270,13 +283,27 @@ def owned_quantities(rows):
     return {sym: qty for sym, qty in totals.items() if qty}
 
 
-def execution_state(env, period, revision):
+def portfolio_state(env, model, positions, locked):
     with scope(env) as session:
-        rows = fills(session, env, period)
-        done = {r.id for r in rows if r.revision == revision}
-        reference_equity = next((r.payload["equity"] for r in rows if r.revision == revision
-                                 and "equity" in r.payload), None)
-        return owned_quantities(rows), done, reference_equity
+        period = selection(session, env)
+        if not period or period.id != model["period"]:
+            return None
+        rows = fills(session, env, period.id)
+        done = {r.id for r in rows if r.revision == model["revision"]}
+        book = period_book(session, period, rows)
+        amounts = {p["symbol"]: Decimal(p["positionAmt"]) for p in positions if Decimal(p["positionAmt"])}
+        book.invalid.update(s for s in book.net if not book.matches(s, amounts.get(s, 0)))
+        exits = {s: r for s, r in book.released.items()
+                 if s not in locked and s not in book.invalid and s in model["targets"]
+                 and model.get("manual_exits", {}).get(s, -1) < r.timestamp}
+        if exits:
+            control(session, env)
+            current = selection(session, env)
+            if not current or current.id != period.id:
+                return None
+            venue_model.release(session, current, exits)
+
+        return book, done, set(exits)
 
 
 def filled_revisions(env, period):
@@ -297,12 +324,6 @@ def filled_revisions(env, period):
         return dict(rows.all())
 
 
-def quantity_revision(model, target):
-    if model.get("leverage_mode") == "flexible" or model["strategy"] == DUAL_ALPHA_BETA:
-        return target.get("qty_revision")
-    return None
-
-
 def claim_order(env, model, symbol, leg, payload, *, protection=False):
     """Serialize against account switch, risk state, strategy selection and concurrent claims."""
     with scope(env) as session:
@@ -313,7 +334,7 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
         period = selection(session, env)
         if not period or period.id != model["period"]:
             return None
-        account = session.get(SimulationAccount, period.strategy)
+        account = venue_model.account_for(session, period)
         if not account or (account.allocation or {}).get("revision") != model["revision"]:
             return None
         now = utc_now()
@@ -321,7 +342,9 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
             if switch.leverage_mode != model.get("leverage_mode", "fixed") or symbol not in CATALOG[period.strategy]["declared_symbols"]:
                 return None
             target = allocation_targets(account.allocation, switch.leverage_mode).get(symbol, {})
-            effective_rev = int(quantity_revision(model, target) or model["revision"])
+            if not target:
+                return None
+            effective_rev = int(target.get("qty_revision") or model["revision"])
             allowed_since = max(coerce_aware_utc(period.started_at), coerce_aware_utc(switch.updated_at))
             if not switch.enabled or effective_rev < int(allowed_since.timestamp() * 1000):
                 return None

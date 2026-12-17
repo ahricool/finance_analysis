@@ -5,7 +5,7 @@ type Amount = number | null;
 interface Costs { gross: number; pnl: number; fee: Amount; funding: Amount; slippage: Amount; duration: number; mfe: Amount; mae: Amount; capture: Amount }
 export interface Trade extends Costs {
   symbol: string; name: string | null; opened: string; closed: string; quantity: number; entry: number;
-  exit: number; rate: number; leverage: Amount; entry_reason: string; exit_reason: string; regime: string;
+  exit: number; rate: number; capital?: Amount; leverage: Amount; entry_reason: string; exit_reason: string; regime: string;
 }
 interface Quality extends Costs {
   count: number; win_rate: number; profit_factor: Amount; payoff: Amount; expectancy: number;

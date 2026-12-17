@@ -28,6 +28,7 @@ class Trade(BaseModel):
     mae: float | None
     capture: float | None
     leverage: int | None
+    capital: float | None = None
     entry_reason: str
     exit_reason: str
     regime: str

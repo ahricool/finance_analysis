@@ -27,12 +27,14 @@ from finance_analysis.database.models.crypto_simulation import SimulationAccount
 from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import (
     LiveAccountSnapshot,
+    LiveExchangeRecord,
     LiveTradeControl,
     LiveTradeControlEvent,
 )
 from finance_analysis.database.models.notification import Notification
 from finance_analysis.database.models.paper_trade import (
     PaperAccountSnapshot,
+    PaperExchangeRecord,
     PaperTradeControl,
 )
 from finance_analysis.database.models.user import User
@@ -65,7 +67,7 @@ def risk_db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for model in (
         User,
-        Notification,
+        Notification, LiveExchangeRecord, PaperExchangeRecord,
         FuturesContract,
         SimulationAccount,
         SimulationTrade,
@@ -180,7 +182,7 @@ async def test_account_drawdown_still_executes_shared_strategy_target(risk_db, e
             strategy=sim.DUAL_ALPHA_BETA, started=rev, evaluated=rev, decision=rev, status="RUNNING", realized=D(0),
             allocation={"revision": rev, "targets": {"ETHUSDT": {"weight": "0.25", "price": "100", "qty_revision": rev}}},
         ))
-    view = _flat_snapshot("800", [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "1"}])
+    view = _flat_snapshot("800", [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "1", "positionInitialMargin": "100"}])
     view["symbol_config"] = [{"symbol": "ETHUSDT", "leverage": 1}]
     view["account"]["availableBalance"] = "700"
     view["open_orders"] = [{"symbol": "BTCUSDT", "orderId": "801"}]
@@ -197,7 +199,7 @@ async def test_account_drawdown_still_executes_shared_strategy_target(risk_db, e
     assert await execution.run_cycle(env, exchange, leader, view, [_rule("ETHUSDT")])
     exchange.submit.assert_awaited_once()
     order = exchange.submit.await_args.args[0]
-    assert (order["symbol"], order["side"], D(order["quantity"])) == ("ETHUSDT", "BUY", D("2"))
+    assert (order["symbol"], order["side"], D(order["quantity"])) == ("ETHUSDT", "BUY", D("1.75"))
     exchange.cancel.assert_not_awaited()
     exchange.cancel_stop.assert_not_awaited()
     assert risk.control_with_risk(env)["enabled"] is True
@@ -333,7 +335,8 @@ async def test_publish_allocation_and_maintain_stop_tighten_exchange_stop_on_rat
             created_at=now, updated_at=now,
         ))
     model = commands.model_state("live")
-    owned, _, _ = commands.execution_state("live", model["period"], model["revision"])
+    with risk_db() as session:
+        owned = commands.owned_quantities(commands.fills(session, "live", model["period"]))
     pending = commands.active_commands("live")
     view = {
         "positions": [{"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "2", "markPrice": "115"}],
@@ -636,7 +639,8 @@ async def test_maintain_stop_requires_mark_buffer_before_canceling_working_stop(
             created_at=now, updated_at=now,
         ))
     model = commands.model_state("live")
-    owned, _, _ = commands.execution_state("live", model["period"], model["revision"])
+    with risk_db() as session:
+        owned = commands.owned_quantities(commands.fills(session, "live", model["period"]))
     pending = commands.active_commands("live")
     leader = SimpleNamespace(renew=AsyncMock(return_value=True))
     client = SimpleNamespace(cancel_stop=AsyncMock())
@@ -1036,7 +1040,7 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
         assert periods[1].ended_at is None and periods[1].start_equity == D("1000")
     ov = service.overview()
     swing = next(i for i in ov["items"] if i["key"] == sim.CORR_SWING)
-    assert swing["live"] == D("-200")
+    assert swing["live"] is None  # No exchange fills to attribute the historical account loss.
 
     # L1: Protective STOP retries stop once STOP_MAX_RETRIES failed attempts exist for the same revision
     rev = int(now.timestamp() * 1000)

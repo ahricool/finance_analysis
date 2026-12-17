@@ -11,6 +11,7 @@ import TradeControlCard from '@/components/paper-trade/TradeControlCard.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import { liveTradeApi, type LiveControl, type LiveSnapshot } from '@/api/liveTrade';
+import ExternalPositions from '@/components/paper-trade/ExternalPositions.vue';
 import PaperTable, { type Column } from '@/components/paper-trade/PaperTable.vue';
 import { contractsApi, type ContractQuote } from '@/api/contracts';
 
@@ -205,6 +206,11 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :columns="positions"
       />
     </section>
+    <ExternalPositions
+      :positions="view?.positions ?? []"
+      :complete="Boolean(view?.complete && !failed)"
+      :contracts="contracts"
+    />
     <section class="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
       <h2 class="text-lg font-semibold">
         当前委托

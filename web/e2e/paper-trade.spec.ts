@@ -82,6 +82,8 @@ test('admin Demo page has independent status, strategy selection and no exchange
     trades: [{ symbol: 'BTCUSDT', id: '111', side: 'BUY', source: 'EXTERNAL', qty: '0.001' }],
   };
   await page.getByRole('button', { name: '刷新' }).click();
+  const external = page.locator('section').filter({ has: page.getByRole('heading', { name: '非策略管理仓位' }) });
+  await expect(external.getByRole('cell', { name: '0.001', exact: true })).toBeVisible();
   await expect(page.getByTestId('demo-connection')).toContainText('连接正常');
   await expect(page.locator('canvas').first()).toBeVisible();
   const figure = page.locator('figure');

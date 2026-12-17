@@ -17,8 +17,8 @@ from finance_analysis.crypto_strategy.simulation import publish_allocation
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
 from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
-from finance_analysis.database.models.live_trade import LiveTradeControl
-from finance_analysis.database.models.paper_trade import PaperTradeControl
+from finance_analysis.database.models.live_trade import LiveExchangeRecord, LiveTradeControl
+from finance_analysis.database.models.paper_trade import PaperExchangeRecord, PaperTradeControl
 from finance_analysis.database.repositories import live_trade, paper_trade
 from finance_analysis.integrations.crypto.binance_demo import DemoClient, DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveExecutionClient
@@ -30,7 +30,7 @@ from finance_analysis.paper_trade.config import DemoConfig
 def db(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     for table in (SimulationAccount, SimulationTrade, ContractExecution, ContractRiskState, CryptoStrategyPeriod,
-                  LiveTradeControl, PaperTradeControl, FuturesContract):
+                  LiveTradeControl, PaperTradeControl, FuturesContract, PaperExchangeRecord, LiveExchangeRecord):
         table.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False)
     @contextmanager
@@ -82,6 +82,12 @@ class Exchange:
         row = {"clientOrderId": order["newClientOrderId"], "orderId": len(self.orders), "symbol": sym,
                "status": "FILLED", "executedQty": str(qty)}
         self.by_id[row["clientOrderId"]] = row
+        with paper_trade.session_scope() as session:
+            cmd = session.get(ContractExecution, row["clientOrderId"])
+            record = PaperExchangeRecord if cmd.environment == "paper" else LiveExchangeRecord
+            session.add(record(kind="trade", exchange_id=str(row["orderId"]), timestamp=execution.millis(), symbol=sym,
+                               payload=dict(orderId=row["orderId"], qty=str(qty), side=order["side"], price="100",
+                                            commission="0", commissionAsset="USDT", realizedPnl="0")))
         if self.timeout:
             raise DemoError("NETWORK", uncertain=True)
         return row
@@ -276,8 +282,16 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
                                                  "executedQty": "5", "status": "FILLED"})
     client.held.clear()
     await process()
+    assert commands.recent("live")[0]["status"] == "BLOCKED"  # Child receipt arrived before its fills.
+    with db() as session:
+        session.add(LiveExchangeRecord(
+            kind="trade", symbol="BTCUSDT", exchange_id="346", timestamp=execution.millis(),
+            payload=dict(orderId="345", qty="5", price="95", side="SELL", commission=0, commissionAsset="USDT"),
+        ))
     await process()
-    assert commands.recent("live")[0]["status"] == "FILLED"
+    assert next(r for r in commands.recent("live") if r["action"] == "STOP")["status"] == "FILLED"
+    book, _, exits = commands.portfolio_state("live", commands.model_state("live"), [], set())
+    assert not book.invalid and not book.owned and not exits
     assert len(client.orders) == 1
     with db() as session:
         assert not commands.owned_quantities(commands.fills(session, "live"))
@@ -857,3 +871,207 @@ def test_live_mode_b_band_uses_exchange_units_after_rounding(weight, delta):
             "flexible", rebalance=True,
         )
         assert change == side * Decimal(delta)
+
+
+def manual_fill(db, env, client, quantity, trade_id, *, price=105):
+    symbol = "BTCUSDT"
+    record = PaperExchangeRecord if env == "paper" else LiveExchangeRecord
+    with db() as session:
+        session.add(record(kind="trade", exchange_id=str(trade_id), timestamp=execution.millis(), symbol=symbol,
+                           payload=dict(orderId=trade_id, qty=str(abs(quantity)), price=str(price),
+                                        commission=0, commissionAsset="USDT", side="BUY" if quantity > 0 else "SELL")))
+    client.held[symbol] = client.held.get(symbol, 0) + quantity
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("new_total", [600, 2000])
+async def test_transfer_only_changes_next_entry_even_in_same_revision(db, env, new_total):
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset)
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    client.equity = client.available = new_total
+    assert await cycle(env, client)
+    assert client.held == {"BTCUSDT": 2, "SOLUSDT": -Decimal(new_total) / 1000}
+    with db() as session:
+        account = session.get(SimulationAccount, preset)
+        rev = execution.millis()
+        account.allocation = {**account.allocation, "revision": rev, "targets": {
+            s: {**t, "qty_revision": rev} for s, t in account.allocation["targets"].items()
+        }}
+    assert not await cycle(env, client)
+    assert len(client.orders) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_manual_exit_releases_only_this_venue_restarts_and_can_reenter(db, env):
+    import asyncio
+    from finance_analysis.crypto_strategy import venue_model
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset, (("BTCUSDT", 2),))
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    manual_fill(db, env, client, -1, 101)
+    assert not await cycle(env, client)
+    assert client.held["BTCUSDT"] == 1
+    manual_fill(db, env, client, -1, 102)
+    assert not await cycle(env, client)
+    assert not await cycle(env, client)
+    assert "BTCUSDT" not in commands.model_state(env)["targets"]
+    other = "live" if env == "paper" else "paper"
+    assert "BTCUSDT" in commands.model_state(other)["targets"]
+    await asyncio.sleep(.005)
+    with db() as session:
+        period = commands.selection(session, env)
+        account = venue_model.account_for(session, period)
+        assert account.strategy != preset and account.realized == 10
+        assert len(list(session.scalars(select(SimulationTrade).where(
+            SimulationTrade.strategy == account.strategy, SimulationTrade.closed.is_(None))))) == 0
+        assert session.get(SimulationAccount, preset).realized == 0
+        now = execution.millis()
+        session.add(SimulationTrade(strategy=account.strategy, symbol="BTCUSDT", opened=now, entry=100, quantity=1,
+                                    stage=0, profile={"mark_price": "100"}))
+        account.evaluated = now
+        publish_allocation(session, preset, now, ledger=account.strategy)
+    client.equity = client.available = 2020
+    assert await cycle(env, client)
+    assert client.held["BTCUSDT"] == 2
+    assert not await cycle(env, client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_reverse_or_same_size_reopen_stays_external(db, env, reverse):
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset, (("BTCUSDT", 2),))
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    manual_fill(db, env, client, -4 if reverse else -2, 100)
+    if not reverse:
+        manual_fill(db, env, client, 2, 101)
+    assert not await cycle(env, client)
+    view = await client.view()
+    commands.label_exchange_records(env, view, [], [])
+    position, = view["positions"]
+    assert position["source"] == "EXTERNAL" and Decimal(position["strategyAmt"]) == 0
+    assert Decimal(position["externalAmt"]) == (-2 if reverse else 2)
+    assert len(client.orders) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_mixed_position_protection_exit_and_budget(db, env):
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset)
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    manual_fill(db, env, client, 3, 105)
+    view = await client.view()
+    commands.label_exchange_records(env, view, [], [])
+    position, = view["positions"]
+    assert position["source"] == "MIXED" and Decimal(position["externalAmt"]) == 3
+    assert await cycle(env, client)
+    assert client.held["SOLUSDT"] == Decimal("-.7")
+    model = commands.model_state(env)
+    model["targets"]["BTCUSDT"]["stop_price"] = "90"
+    rules = [rule("BTCUSDT")]
+    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
+    client.protect = AsyncMock(return_value={})
+    state = commands.portfolio_state(env, model, await client.positions(), set())
+    assert await execution.maintain_stop(env, client, AsyncMock(), view, rules, model, state[0].owned, [], "BTCUSDT")
+    stop = client.protect.await_args.args[0]
+    assert Decimal(stop["quantity"]) == 2 and stop["reduceOnly"] == "true"
+    commands.transition(env, stop["clientAlgoId"], "CANCELED")
+    with db() as session:
+        account = session.get(SimulationAccount, preset)
+        target = account.allocation["targets"]["SOLUSDT"]
+        account.allocation = {"revision": execution.millis(), "targets": {"SOLUSDT": target}}
+    assert await cycle(env, client)
+    assert client.held["BTCUSDT"] == 3 and client.orders[-1]["reduceOnly"] == "true"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_manual_close_cancels_only_our_working_stop_before_new_entry(db, env):
+    preset = "fa_corr_swing_12h_1x"
+    rev = seed(db, preset, (("BTCUSDT", 2),))
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    now = utc_now()
+    with db() as session:
+        period = commands.selection(session, env)
+        session.add(ContractExecution(
+            id="our-stop", environment=env, symbol="BTCUSDT", period_id=period.id, action="STOP", status="WORKING",
+            revision=rev, created_at=now, updated_at=now,
+            payload=dict(order=dict(side="SELL", quantity="2", triggerPrice="90"), exchange_id="15", strategy=preset),
+        ))
+    manual_fill(db, env, client, -2, 120)
+    manual_fill(db, env, client, 2, 121)
+    client.cancel_stop = AsyncMock()
+    view = await client.view()
+    view["open_algos"] = [{"symbol": "BTCUSDT", "clientAlgoId": name, "algoId": key}
+                          for name, key in [("external-stop", "16"), ("our-stop", "15")]]
+    assert await execution.run_cycle(env, client, AsyncMock(), view, [rule("BTCUSDT")])
+    client.cancel_stop.assert_awaited_once_with("15")
+    assert len(client.orders) == 1
+
+
+@pytest.mark.asyncio
+async def test_delayed_manual_close_does_not_release_or_trade_on_snapshot_alone(db):
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset, (("BTCUSDT", 2),))
+    client = Exchange(1000, 1)
+    assert await cycle("live", client)
+    client.held.clear()
+    assert not await cycle("live", client)
+    assert "BTCUSDT" in commands.model_state("live")["targets"]
+    client.held["BTCUSDT"] = 2
+    manual_fill(db, "live", client, -2, 150)
+    assert not await cycle("live", client)
+    assert "BTCUSDT" not in commands.model_state("live")["targets"]
+
+
+@pytest.mark.asyncio
+async def test_partial_manual_cut_scales_later_decisions_without_refilling(db):
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset, (("BTCUSDT", 2),))
+    client = Exchange(1000, 1)
+    assert await cycle("paper", client)
+    manual_fill(db, "paper", client, -1, 200)
+    client.equity = client.available = 3000
+    with db() as session:
+        account = session.get(SimulationAccount, preset)
+        stamp = execution.millis()
+        account.allocation = {"revision": stamp, "targets": {"BTCUSDT": {"weight": ".2", "price": "100"}}}
+    assert not await cycle("paper", client)
+    assert client.held["BTCUSDT"] == 1
+    state = commands.portfolio_state("paper", commands.model_state("paper"), await client.positions(), set())
+    assert state[0].remaining_scale["BTCUSDT"] == Decimal(".5")
+
+
+@pytest.mark.asyncio
+async def test_detached_model_advances_and_retires_without_touching_simulation(db):
+    from finance_analysis.crypto_strategy import venue_model
+    from finance_analysis.database.models.crypto_simulation import SimulationFunding
+
+    preset = "fa_corr_swing_12h_1x"
+    seed(db, preset, (("BTCUSDT", 2),))
+    client = Exchange(1000, 1)
+    assert await cycle("paper", client)
+    manual_fill(db, "paper", client, -2, 200)
+    assert not await cycle("paper", client)
+    with db() as session:
+        SimulationFunding.__table__.create(session.connection())
+        public = session.get(SimulationAccount, preset)
+        stamp = public.evaluated + 1000
+        venue_model.advance_detached(session, preset, {}, stamp)
+        period = commands.selection(session, "paper")
+        private = venue_model.account_for(session, period)
+        assert private.evaluated == stamp and not private.allocation["targets"]
+        assert public.evaluated < stamp and "BTCUSDT" in public.allocation["targets"]
+        venue_model.retire(session, period)
+        assert session.get(SimulationAccount, venue_model.key(period)) is None
+        assert session.scalar(select(SimulationTrade)).strategy == preset

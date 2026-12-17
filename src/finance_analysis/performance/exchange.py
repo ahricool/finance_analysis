@@ -1,4 +1,4 @@
-"""Binance one-way accounting. Only FA-owned, reconciled market and stop-child fills enter P&L."""
+"""Binance one-way accounting, including external reductions of strategy positions."""
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -6,14 +6,9 @@ from datetime import datetime, UTC
 from decimal import Decimal as D, InvalidOperation
 from itertools import chain
 
+from finance_analysis.crypto_strategy import ownership
+from finance_analysis.crypto_strategy.ownership import number
 from .metrics import Trade, UNKNOWN
-
-
-def number(value):
-    x = D(str(value))
-    if not x.is_finite():
-        raise ValueError("invalid amount")
-    return x
 
 
 def mark_events(samples):
@@ -36,6 +31,7 @@ class Position:
     mode: str
     leverage: int | None
     reason: str
+    capital: float | None = None
     qty: D = D(0)
     basis: D = D(0)
     fees: D = D(0)
@@ -90,6 +86,7 @@ class Position:
             self.leverage,
             self.reason,
             reason,
+            capital=self.capital,
         )
 
 
@@ -111,34 +108,17 @@ def merge_fills(rows):
 
 
 def replay(commands, records, samples, warnings):
-    by_order = {}
-    for c in commands:
-        p = c.payload
-        oid = p.get("child_id" if c.action == "STOP" else "exchange_id")
-        if oid and not p.get("reconcile_only"):
-            by_order[c.symbol, str(oid)] = c
-    # A partially synchronized order cannot establish quantity ownership.
-    totals = defaultdict(lambda: D(0))
-    for r in records:
-        if r.kind == "trade":
-            try:
-                totals[r.symbol, str(r.payload.get("orderId"))] += number(r.payload["qty"])
-            except (KeyError, ValueError, InvalidOperation):
-                warnings.add("成交字段缺失，相关仓位未计入")
-    net = defaultdict(lambda: D(0))
+    book = ownership.replay(commands, records)
+    if book.invalid:
+        warnings.add("策略指令与成交无法核对，已跳过相关标的")
     positions = {}
     marks = chain(mark_events(samples), [(float("inf"), {})])
     stamp, prices = next(marks)
-    blocked = set()
     fragments = defaultdict(list)
-    matched = defaultdict(lambda: D(0))
-
-    def sequence(r):
-        return r.timestamp, r.kind == "trade", int(r.exchange_id) if r.exchange_id.isdecimal() else 0
-
-    for r in sorted(records, key=sequence):
+    for event in book.events:
+        r, cmd = event.record, event.command
         sym, p = r.symbol, r.payload
-        if sym in blocked:
+        if sym in book.invalid:
             continue
         try:
             while stamp < r.timestamp:
@@ -147,66 +127,35 @@ def replay(commands, records, samples, warnings):
                 stamp, prices = next(marks)
             pos = positions.get(sym)
             if r.kind == "income":
-                if pos and p.get("incomeType") == "FUNDING_FEE":
-                    if p.get("asset") != "USDT":
-                        raise ValueError
-                    pos.carry -= number(p["income"])
+                pos.carry -= event.cash_flow()
                 continue
-            order = sym, str(p["orderId"])
-            cmd = by_order.get(order)
-            qty, price = number(p["qty"]), number(p["price"])
-            if qty <= 0 or price <= 0 or p["side"] not in ("BUY", "SELL"):
-                raise ValueError
-            dq = qty if p["side"] == "BUY" else -qty
-            old = net[sym]
-            net[sym] += dq
-            if not cmd or (old and not pos):
-                positions.pop(sym, None)
-                warnings.add("已剔除外部或未匹配成交及混合仓位，直至该标的回到空仓")
-                continue
-            data = cmd.payload
-            closing = old * dq < 0
-            if (
-                totals[order] != number(data["filled"])
-                or p.get("commissionAsset") != "USDT"
-                or data["order"]["side"] != p["side"]
-                or data["reduce_only"] != closing
-                or old * net[sym] < 0
-                or p.get("positionSide", "BOTH") != "BOTH"
-                or (not closing and number(p["realizedPnl"]) != 0)
-            ):
-                positions.pop(sym, None)
-                warnings.add("已排除未对齐的成交、非 USDT 佣金或归属不清的仓位")
-                continue
+            data = cmd.payload if cmd else {}
+            price, dq = number(p["price"]), event.quantity
             at = datetime.fromtimestamp(r.timestamp / 1000, UTC)
-            stop = cmd.action == "STOP"
+            stop = cmd and cmd.action == "STOP"
             ref = data["order"].get("triggerPrice") if stop else data.get("reference")
             slip = (price - number(ref)) * dq if ref else None
             if not pos:
                 leverage = data.get("confirmed_leverage", data.get("leverage"))
+                capital = event.entry_equity()
                 pos = positions[sym] = Position(
-                    at,
-                    data.get("version", UNKNOWN),
-                    data.get("mode", "unknown"),
-                    int(leverage) if leverage else None,
-                    "组合目标开仓",
+                    at, data.get("version", UNKNOWN), data.get("mode", "unknown"),
+                    int(leverage) if leverage else None, "组合目标开仓", float(capital),
                 )
-            reason = (
-                "保护止损"
-                if stop
-                else {"exit": "反向平仓", "trim_before_leverage": "调杠杆前减仓"}.get(
-                    data.get("leg"), "目标减仓" if net[sym] else "目标平仓"
-                )
-            )
-            row = pos.apply(sym, at, dq, price, number(p["commission"]), slip, reason, number(p["realizedPnl"]))
+            reason = "手动平仓" if not cmd else "保护止损" if stop else {
+                "exit": "反向平仓", "trim_before_leverage": "调杠杆前减仓",
+            }.get(data.get("leg"), "目标减仓" if pos.qty + dq else "目标平仓")
+            realized = -dq * (price - pos.basis) if pos.qty * dq < 0 else D(0)
+            row = pos.apply(sym, at, dq, price, -event.cash_flow(), slip, reason, realized)
             if row:
-                fragments[order].append(row)
-                matched[order] += qty
-                if matched[order] == totals[order]:
-                    yield pos.version, pos.mode, merge_fills(fragments.pop(order))
-            if not net[sym]:
+                fragments[sym, str(p["orderId"])].append((pos.version, pos.mode, row))
+            if not pos.qty:
                 positions.pop(sym, None)
-        except (KeyError, TypeError, ValueError, InvalidOperation):
-            blocked.add(sym)
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            book.invalid.add(sym)
+            fragments.pop((sym, str(p.get("orderId"))), None)
             positions.pop(sym, None)
             warnings.add("成交或资金字段不完整，已跳过该标的后续记录")
+    for group in fragments.values():
+        version, mode, _ = group[0]
+        yield version, mode, merge_fills([t for _, _, t in group])

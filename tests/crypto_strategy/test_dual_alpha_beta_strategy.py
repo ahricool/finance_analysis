@@ -22,7 +22,7 @@ from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade, SimulationFunding
 from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import LiveTradeControl
-from finance_analysis.database.models.paper_trade import PaperTradeControl
+from finance_analysis.database.models.paper_trade import PaperExchangeRecord, PaperTradeControl
 from finance_analysis.database.repositories import live_trade, paper_trade
 from finance_analysis.integrations.crypto.binance import BinanceClient
 
@@ -126,7 +126,7 @@ def db(monkeypatch):
         ContractRiskState,
         CryptoStrategyPeriod,
         LiveTradeControl,
-        PaperTradeControl,
+        PaperTradeControl, PaperExchangeRecord,
         FuturesContract,
     ):
         table.__table__.create(engine)
@@ -589,6 +589,10 @@ def test_p1_3_paper_trade_follows_2pct_single_sleeve_exit_without_drifting_untou
             row = {"clientOrderId": order["newClientOrderId"], "orderId": len(self.orders), "symbol": sym,
                    "status": "FILLED", "executedQty": str(qty)}
             self.by_id[row["clientOrderId"]] = row
+            with scope() as session:
+                session.add(PaperExchangeRecord(kind="trade", exchange_id=str(row["orderId"]), symbol=sym,
+                            timestamp=execution.millis(), payload=dict(orderId=row["orderId"], qty=str(qty),
+                                                                      side=order["side"], price="100")))
             return row
 
         async def protect(self, order):

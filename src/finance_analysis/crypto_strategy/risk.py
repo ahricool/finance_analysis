@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
-from finance_analysis.crypto_strategy import commands
+from finance_analysis.crypto_strategy import commands, venue_model
 from finance_analysis.database.models.crypto_strategy import (
     ContractExecution,
     ContractRiskState,
@@ -166,12 +166,13 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
             period = commands.selection(session, env)
             if period is not None:
                 period_fills = commands.fills(session, env, period.id)
-                prior_owned = commands.owned_quantities(period_fills)
+                book = commands.period_book(session, period, period_fills)
                 predates_liquidation = (
                     risk_row and risk_row.triggered_at
                     and coerce_aware_utc(period.started_at) <= coerce_aware_utc(risk_row.triggered_at)
                 )
-                if prior_owned or (period_fills and predates_liquidation):
+                if book.owned or book.invalid or (period_fills and predates_liquidation):
+                    venue_model.retire(session, period)
                     period.end_equity = equity
                     period.ended_at = now
                     session.flush()
@@ -221,6 +222,7 @@ def complete_liquidation(env: str, equity: Decimal | None = None) -> None:
             # owned_quantities resets cleanly to {} and pre-liquidation equity is isolated.
             period = commands.selection(session, env)
             if period is not None and equity is not None and equity > 0:
+                venue_model.retire(session, period)
                 period.end_equity = equity
                 period.ended_at = now
                 session.flush()
