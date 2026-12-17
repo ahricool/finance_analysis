@@ -76,7 +76,6 @@ watch([() => props.row.symbol, interval, retry], ([symbol, period], _, cleanup) 
       :current="aggregated.current"
       :timezone="interval === '1m' ? getDisplayTimezone() : undefined"
       live-snapshot
-      disable-forecast
     />
     <p
       v-else

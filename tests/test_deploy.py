@@ -207,21 +207,36 @@ def test_interrupt_only_disconnects_docker_stop_client(deployment, monkeypatch):
     deployment.compose.assert_not_called()
 
 
-def test_kronos_external_service_is_checked_from_old_application_container(deployment):
-    deployment.compose.return_value = '{"protocol":1,"device":"mps","model":"small","intervals":["1m","1d"]}'
-    config = {"services": {"streamer": {"environment": {"KRONOS_URL": "http://host.docker.internal:18081"}}}}
-    runtime = deployment.prepare_kronos(config, {"server": {"state": {"Running": True}}})
-    assert runtime == {"url": "http://host.docker.internal:18081",
-                       "identity": {"protocol": 1, "device": "mps", "model": "small", "intervals": ["1m", "1d"]}}
+def test_kronos_probe_uses_target_worker_and_checks_mps(deployment):
+    identity = {"protocol": 1, "device": "mps", "model": "small", "interval": "1d"}
+    config = {"services": {"worker": {"environment": {"KRONOS_CLI_PATH": "/test/cli", "KRONOS_SSH_HOST_KEY": "public"}}}}
+    runtime = deployment.prepare_kronos(config)
+    assert runtime["identity"] == identity
+    assert runtime["environment"]["KRONOS_CLI_PATH"] == "/test/cli"
+    deployment.compose.return_value = json.dumps(identity)
+    deployment.verify_kronos(runtime)
     call = deployment.compose.call_args
-    assert call.args[:3] == ("exec", "-T", "server")
-    assert call.args[-1] == "http://host.docker.internal:18081/healthz"
-    deployment.compose.return_value = '{"protocol":1,"device":"cpu","model":"small"}'
-    with pytest.raises(deploy.DeployError, match="MPS"):
-        deployment.verify_kronos(runtime, service="streamer", target=True)
+    assert call.args[-4:] == ("worker", "python", "-m", "finance_analysis.daily_forecast.ssh")
+    assert call.kwargs["target"]
+    deployment.compose.return_value = json.dumps({**identity, "device": "cpu"})
+    with pytest.raises(deploy.DeployError, match="SSH"):
+        deployment.verify_kronos(runtime)
 
 
-def test_replace_drains_old_trading_processes_before_starting_new_trader(deployment):
+def test_unmanaged_kronos_requires_host_key(deployment):
+    deployment.env["DEPLOY_KRONOS_HOST"] = "off"
+    config = {"services": {"worker": {"environment": {}}}}
+    assert deployment.prepare_kronos(config) is None
+    config["services"]["worker"]["environment"]["KRONOS_CLI_PATH"] = "/test/cli"
+    with pytest.raises(deploy.DeployError, match="HOST_KEY"):
+        deployment.prepare_kronos(config)
+
+
+def test_replace_drains_old_trading_processes_before_starting_new_trader(deployment, monkeypatch):
+    helper = deployment.root / "scripts/kronos_host.py"
+    helper.parent.mkdir()
+    helper.touch()
+    monkeypatch.setattr(deploy.platform, "system", lambda: "Darwin")
     deployment.containers = Mock(side_effect=[
         {"trader": {"id": "old-trader", "state": {"Running": True}},
          "streamer": {"id": "old-streamer", "state": {"Running": True}}},
@@ -229,6 +244,7 @@ def test_replace_drains_old_trading_processes_before_starting_new_trader(deploym
     ])
     calls = []
     deployment.stop = lambda ids: calls.append(("drain", ids))
+    deployment.run = lambda *args: calls.append(args)
     deployment.compose = lambda *args, **kwargs: calls.append(args)
     deployment.up = lambda services, **kwargs: calls.append(("up", services))
     deployment.verify_apps = Mock()
@@ -236,4 +252,6 @@ def test_replace_drains_old_trading_processes_before_starting_new_trader(deploym
     deployment.replace()
     assert calls[0] == ("drain", ["old-trader", "old-streamer"])
     assert calls[1] == ("stop", "server")
+    assert calls[2] == (deploy.sys.executable, str(helper), "--retire-agent")
+    assert calls[3][0] == "run"
     assert ("up", ("worker", "qlib-worker", "streamer", "trader", "web")) in calls

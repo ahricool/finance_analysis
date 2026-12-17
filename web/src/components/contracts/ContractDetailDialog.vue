@@ -8,7 +8,6 @@ import { Separator } from '@/components/ui/separator';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useStockDetail } from '@/composables/useStockDetail';
-import MinuteForecastSwitch from '@/components/stocks/detail/MinuteForecastSwitch.vue';
 import OpportunityAlertSwitch from '@/components/stocks/detail/OpportunityAlertSwitch.vue';
 import ChartPeriodSelector from '@/components/market-data/instrument-table/ChartPeriodSelector.vue';
 import type { ChartPeriod } from '@/components/market-data/instrument-table/state';
@@ -18,7 +17,7 @@ import ContractRowChart from './ContractRowChart.vue';
 import ContractMarketMetrics from './ContractMarketMetrics.vue';
 const tabs = [
   { value: 'market', label: '行情' }, { value: 'flow', label: '多空与资金' },
-  { value: 'liquidity', label: '盘口' }, { value: 'settings', label: '预测与提醒' },
+  { value: 'liquidity', label: '盘口' }, { value: 'settings', label: '提醒' },
 ];
 
 const props = defineProps<{ row: ContractQuote }>();
@@ -123,20 +122,6 @@ async function openAnchor() {
             v-else
             class="space-y-4"
           >
-            <section class="space-y-3 rounded-xl border bg-card p-4">
-              <div>
-                <h3 class="font-semibold">
-                  Kronos 预测
-                </h3>
-                <p class="mt-1 text-xs text-muted-foreground">
-                  开启后在 1min K 线显示预测蜡烛。
-                </p>
-              </div>
-              <MinuteForecastSwitch
-                :symbol="row.symbol"
-                contract
-              />
-            </section>
             <section class="space-y-3 rounded-xl border bg-card p-4">
               <div>
                 <h3 class="font-semibold">

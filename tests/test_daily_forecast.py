@@ -3,14 +3,13 @@
 import json
 import os
 import runpy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
-import httpx
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -20,7 +19,7 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from finance_analysis.daily_forecast import service
+from finance_analysis.daily_forecast import service, ssh
 from finance_analysis.daily_forecast.models import DailyForecast, DailyForecastBar
 from finance_analysis.database.models.daily_forecast import DailyForecastAccuracyState, DailyForecastSnapshot
 from finance_analysis.database.models.stock import Instrument, StockDaily
@@ -37,43 +36,61 @@ def _history():
     return [SimpleNamespace(date=day, open=100, high=105, low=99, close=103, volume=5, amount=None) for day in dates]
 
 
-def _response(request):
-    payload = json.loads(request.content)
-    window, = payload["windows"]
-    return {
-        "protocol": 1, "model": "small", "weights_revision": "fixed",
-        "predictions": [{"symbol": window["symbol"], "bars": [
+IDENTITY = {"protocol": 1, "model": "small", "weights_revision": "fixed",
+            "device": "mps", "interval": "1d", "release": "test"}
+
+
+@pytest.fixture
+def channel(monkeypatch):
+    # Exercise the actual Paramiko transport logic with an offline, fragmented CLI stream.
+    client = Mock()
+    monkeypatch.setattr(ssh.paramiko, "SSHClient", lambda: nullcontext(client))
+    monkeypatch.setattr(ssh.paramiko, "Ed25519Key", Mock())
+    monkeypatch.setattr(ssh, "get_llm_config", lambda: SimpleNamespace(
+        cli_ssh_host="localhost", cli_ssh_port=22, cli_ssh_username="tester", cli_ssh_password="fixture",
+    ))
+    monkeypatch.setenv("KRONOS_SSH_HOST_KEY", "dGVzdA==")
+    channel = Mock()
+    client.get_transport.return_value.open_session.return_value = nullcontext(channel)
+    channel.recv_stderr_ready.return_value = False
+    channel.exit_status_ready.side_effect = lambda: channel.shutdown_write.called
+    channel.recv_exit_status.return_value = 0
+    pending = [json.dumps(IDENTITY).encode() + b"\n"]
+    channel.recv_ready.side_effect = lambda: bool(pending)
+    channel.recv.side_effect = lambda size: pending.pop(0)
+    request = runpy.run_path(str(Path(__file__).parents[1] / "kronos_worker/cli.py"))["Request"]
+
+    def reply(data):
+        wire = request.model_validate_json(data)
+        assert wire.interval == "1d"
+        with pytest.raises(ValidationError):
+            request.model_validate({**wire.model_dump(), "interval": "1m"})
+        window, = wire.windows
+        response = {**IDENTITY, "predictions": [{"symbol": window.symbol, "bars": [
             {"timestamp": stamp, "open": 102, "high": 106, "low": 99, "close": 104}
-            for stamp in window["targets"]
-        ]}],
-    }
+            for stamp in window.targets
+        ]}]}
+        channel.mutate(response)
+        encoded = json.dumps(response).encode() + b"\n"
+        pending.extend((encoded[:20], encoded[20:]))
+
+    channel.sendall.side_effect = reply
+    yield channel
+    client.get_host_keys.return_value.add.assert_called_once()
+    assert client.connect.call_count == 1
+    assert channel.exec_command.call_count == 1
 
 
-def test_daily_forecast_only_uses_closed_histories_and_skips_holidays(monkeypatch):
+def test_daily_forecast_only_uses_closed_histories_and_skips_holidays(channel):
     rows = _history()
     repo = Mock()
     repo.histories.return_value = {"AAPL.US": rows, "SHORT.US": rows[1:], "STALE.US": rows[:-1] + rows[-2:-1]}
-    valid_request = runpy.run_path(str(Path(__file__).parents[1] / "kronos_worker/server.py"))["Request"]
-    attempts = []
-
-    def transport(request):
-        payload = json.loads(request.content)
-        attempts.append(payload)
-        assert request.url.path == "/predict"
-        wire = valid_request.model_validate(payload)
-        assert wire.interval == "1d"
-        assert len(wire.windows[0].bars) == 15
-        with pytest.raises(ValidationError):
-            valid_request.model_validate({"protocol": 1, "windows": payload["windows"]})
-        if len(attempts) == 1:
-            return httpx.Response(503)
-        return httpx.Response(200, json=_response(request))
-
-    client = httpx.Client(transport=httpx.MockTransport(transport), base_url="http://kronos")
-    monkeypatch.setattr(service.httpx, "Client", lambda **_: client)
-    monkeypatch.setattr(service, "sleep", lambda _: None)
-    result = service.run_daily_forecast("US", AS_OF, [1, 2, 3], "http://kronos", "small", repo)
-    assert len(attempts) == 2
+    result = service.run_daily_forecast("US", AS_OF, [1, 2, 3], "/test path/cli", "small", repo)
+    channel.exec_command.assert_called_once_with("exec '/test path/cli'")
+    channel.shutdown_write.assert_called_once()
+    channel.recv_exit_status.assert_called_once()
+    payload = json.loads(channel.sendall.call_args.args[0])
+    assert len(payload["windows"][0]["bars"]) == 15
     assert result["eligible_symbols"] == result["predicted_symbols"] == 1
     market, anchor, forecasts = repo.replace_market.call_args.args
     assert (market, anchor) == ("US", AS_OF)
@@ -84,24 +101,75 @@ def test_daily_forecast_only_uses_closed_histories_and_skips_holidays(monkeypatc
     assert [bar.trade_date for bar in prediction.bars[:2]] == [date(2026, 11, 27), date(2026, 11, 30)]
 
 
-def test_failed_batch_keeps_previous_snapshot(monkeypatch):
+@pytest.mark.parametrize("failure", ["exit", "revision", "target", "timeout", "none"])
+def test_multibatch_publication_requires_a_clean_exit(channel, failure):
     repo = Mock()
     rows = _history()
     earlier = SimpleNamespace(**(vars(rows[0]) | {"date": rows[0].date - timedelta(days=1)}))
     repo.histories.return_value = {"MSFT.US": rows, "AAPL.US": [earlier, *rows]}
-    attempts = []
 
-    def transport(request):
-        attempts.append(request)
-        return httpx.Response(200, json=_response(request)) if len(attempts) == 1 else httpx.Response(500)
+    def mutate(response):
+        if channel.sendall.call_count == 2:
+            if failure == "revision":
+                response["weights_revision"] = "changed"
+            if failure == "target":
+                response["predictions"][0]["bars"][0]["timestamp"] += 1
+            if failure == "timeout":
+                raise TimeoutError
 
-    client = httpx.Client(transport=httpx.MockTransport(transport), base_url="http://kronos")
-    monkeypatch.setattr(service.httpx, "Client", lambda **_: client)
-    monkeypatch.setattr(service, "sleep", lambda _: None)
-    with pytest.raises(httpx.HTTPStatusError):
-        service.run_daily_forecast("US", AS_OF, [1, 2], "http://kronos", "small", repo)
-    assert len(attempts) == 2
-    repo.replace_market.assert_not_called()
+    channel.mutate.side_effect = mutate
+    channel.recv_exit_status.return_value = 1 if failure == "exit" else 0
+    if failure == "none":
+        result = service.run_daily_forecast("US", AS_OF, [1, 2], "/cli", "small", repo)
+        assert result["predicted_symbols"] == 2
+        repo.replace_market.assert_called_once()
+    else:
+        with pytest.raises((ValueError, RuntimeError, TimeoutError)):
+            service.run_daily_forecast("US", AS_OF, [1, 2], "/cli", "small", repo)
+        repo.replace_market.assert_not_called()
+    assert channel.sendall.call_count == 2
+
+
+def test_no_eligible_symbols_never_starts_kronos(monkeypatch):
+    session = Mock()
+    monkeypatch.setattr(service, "inference_session", session)
+    repo = Mock()
+    repo.histories.return_value = {"TEST.US": _history()[:1]}
+    result = service.run_daily_forecast("US", AS_OF, [1], "/cli", "small", repo)
+    assert result["eligible_symbols"] == 0
+    session.assert_not_called()
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_retire_only_minute_preferences(backend):
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+    migration = scripts.get_revision("0120_retire_minute_forecast").module
+    url = "sqlite://" if backend == "sqlite" else os.getenv("PREVIEW_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Requires an isolated PREVIEW_TEST_POSTGRES_URL")
+    with create_engine(url).begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        if backend == "postgres":
+            schema = f"kronos_retire_{uuid4().hex}"
+            conn.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+            conn.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
+        scripts.get_revision("0100_minute_forecast_optin").module.upgrade()
+        conn.exec_driver_sql("INSERT INTO minute_forecast_preference VALUES ('TEST.US')")
+        for table in ("opportunity_alert_preference", "daily_forecast_snapshot", "daily_forecast_accuracy"):
+            conn.exec_driver_sql(f"CREATE TABLE {table} (symbol TEXT)")
+            conn.exec_driver_sql(f"INSERT INTO {table} VALUES ('TEST.US')")
+        migration.upgrade()
+        assert set(inspect(conn).get_table_names()) == {
+            "daily_forecast_accuracy", "daily_forecast_snapshot", "opportunity_alert_preference",
+        }
+        for table in inspect(conn).get_table_names():
+            assert conn.exec_driver_sql(f"SELECT symbol FROM {table}").scalar_one() == "TEST.US"
+        migration.downgrade()
+        assert conn.exec_driver_sql("SELECT * FROM minute_forecast_preference").all() == []
+        if backend == "postgres":
+            conn.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
 
 
 def test_calendar_returns_only_known_sessions_at_calendar_boundary(monkeypatch):
@@ -117,7 +185,7 @@ def test_calendar_returns_only_known_sessions_at_calendar_boundary(monkeypatch):
 def test_sync_dispatches_after_writes_for_a_partial_sync(monkeypatch):
     events = []
     summary = {"trade_date": AS_OF.isoformat(), "sync_status": "partial"}
-    monkeypatch.setattr(tasks, "forecast_url", lambda: "http://kronos")
+    monkeypatch.setattr(tasks, "forecast_cli", lambda: "/cli")
     monkeypatch.setattr(tasks, "MarketDataSyncService", lambda **_: SimpleNamespace(
         run=lambda: events.append("sync") or summary,
     ))
@@ -275,3 +343,52 @@ def test_accuracy_scores_only_next_session_and_accumulates_once_on_same_weights(
     assert repo.replace_market("US", paths[5], [forecast(5, 64, [65], revision="new")])
     assert repo.latest("US", symbol).accuracy == reset
     engine.dispose()
+
+
+def test_probe_checks_model_and_waits_for_clean_exit(channel, monkeypatch):
+    monkeypatch.setenv("KRONOS_CLI_PATH", "/cli")
+    monkeypatch.setenv("KRONOS_MODEL", "small")
+    assert ssh.probe().model_dump() == IDENTITY
+    channel.recv_exit_status.assert_called_once()
+
+
+def test_wrong_model_is_rejected_before_sending_data(channel):
+    with pytest.raises(ValueError, match="model mismatch"):
+        with ssh.inference_session("/cli", "base"):
+            pytest.fail("unexpected session")
+    channel.sendall.assert_not_called()
+
+
+def test_stalled_or_oversized_output_is_rejected(monkeypatch):
+    channel = Mock()
+    channel.recv_stderr_ready.return_value = False
+    channel.recv_ready.return_value = False
+    channel.exit_status_ready.return_value = False
+    monkeypatch.setattr(ssh, "monotonic", Mock(side_effect=[0, 121, 0, 1]))
+    with pytest.raises(TimeoutError):
+        ssh._receive(channel)
+    channel.recv_ready.return_value = True
+    channel.recv.return_value = b"x" * (ssh.MAX_FRAME + 1)
+    with pytest.raises(ValueError, match="oversized"):
+        ssh._receive(channel)
+
+
+def test_cli_handles_two_batches_and_exits_on_eof(monkeypatch):
+    from io import BytesIO, StringIO
+
+    cli = runpy.run_path(str(Path(__file__).parents[1] / "kronos_worker/cli.py"))
+    alarm = Mock()
+    monkeypatch.setattr(cli["signal"], "alarm", alarm)
+    day = 86_400_000
+    bars = [dict(timestamp=i * day, open=1, high=2, low=1, close=2, volume=100) for i in range(1, 16)]
+    window = dict(symbol="TEST.US", timezone="UTC", bars=bars, targets=[16 * day])
+    data = json.dumps({"protocol": 1, "interval": "1d", "windows": [window]}).encode()
+    runner = Mock(identity=IDENTITY)
+    runner.predict.return_value = {**IDENTITY, "predictions": []}
+    output = StringIO()
+    cli["run_session"](runner, BytesIO((data + b"\n") * 2), output)
+    assert [json.loads(line) for line in output.getvalue().splitlines()] == [IDENTITY, *[runner.predict.return_value] * 2]
+    assert runner.predict.call_count == 2
+    alarm.assert_called_with(0)
+    with pytest.raises(ValueError, match="framing"):
+        cli["run_session"](runner, BytesIO(data), output)

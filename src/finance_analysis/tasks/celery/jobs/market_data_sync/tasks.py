@@ -10,7 +10,7 @@ from typing import Any, Optional
 from kombu.exceptions import OperationalError
 
 from finance_analysis.market_review.trading_calendar import get_completed_trading_days
-from finance_analysis.minute_forecast.publisher import forecast_model, forecast_url
+from finance_analysis.daily_forecast.ssh import forecast_cli, forecast_model
 from finance_analysis.tasks.advisory_lock import PostgreSQLAdvisoryLock, TaskAdvisoryLockId
 from finance_analysis.tasks.celery.app import celery_app
 from finance_analysis.tasks.celery.metadata import DAILY_KRONOS_TASK
@@ -27,13 +27,12 @@ from .service import MarketDataSyncError, MarketDataSyncService, resolve_daily_s
 
 CN_DEFINITION = require_scheduled_task_definition(JOB_MARKET_DATA_SYNC_CN)
 US_DEFINITION = require_scheduled_task_definition(JOB_MARKET_DATA_SYNC_US)
-DAILY_KRONOS_LOCKS = {"CN": TaskAdvisoryLockId.DAILY_KRONOS_CN, "US": TaskAdvisoryLockId.DAILY_KRONOS_US}
 logger = logging.getLogger(__name__)
 
 
 def _sync_and_dispatch(market: str, sync_mode: str) -> dict[str, Any]:
     summary = MarketDataSyncService(market=market, sync_mode=sync_mode).run()
-    if forecast_url():
+    if forecast_cli():
         try:
             forecast = forecast_daily_market.delay(market, summary["trade_date"])
             summary["kronos_forecast_task_id"] = forecast.id
@@ -63,18 +62,18 @@ def forecast_daily_market(market: str, trade_date: str) -> dict[str, Any]:
     from finance_analysis.database.repositories.daily_forecast import DailyForecastRepository
     from finance_analysis.database.repositories.universe import UniverseResolver
 
-    url = forecast_url()
-    if not url:
-        raise TaskSkipped("Kronos 服务未配置")
+    cli = forecast_cli()
+    if not cli:
+        raise TaskSkipped("Kronos SSH 命令未配置")
     as_of = date.fromisoformat(trade_date)
-    with PostgreSQLAdvisoryLock(DAILY_KRONOS_LOCKS[market], blocking=True):
+    with PostgreSQLAdvisoryLock(TaskAdvisoryLockId.DAILY_KRONOS_MPS, blocking=True):
         if as_of != get_completed_trading_days(market.lower(), 1)[0]:
             raise TaskSkipped("日线同步日期已不是最新收盘交易日")
         scope = resolve_daily_sync_scope(market, UniverseResolver())
         if not scope:
             raise MarketDataSyncError(f"No enabled daily symbols in the {market} synchronization scope")
         result = run_daily_forecast(
-            market, as_of, [instrument.id for instrument in scope], url, forecast_model(), DailyForecastRepository(),
+            market, as_of, [instrument.id for instrument in scope], cli, forecast_model(), DailyForecastRepository(),
         )
         if not result["published"]:
             raise TaskSkipped("市场已有更新的 Kronos 日 K 预测")

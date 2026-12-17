@@ -1,27 +1,23 @@
 #!/usr/bin/env python3
-"""Prepare and supervise the isolated macOS MPS service used by production Compose."""
+"""Prepare a versioned, on-demand macOS MPS command and retire the legacy LaunchAgent."""
 
 from __future__ import annotations
 
 import argparse
-import errno
 import hashlib
 import json
 import os
 import platform
-import plistlib
+import shlex
 import shutil
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 SOURCE_COMMIT = "67b630e67f6a18c9e9be918d9b4337c960db1e9a"
 LABEL = "cool.ahri.finance-analysis.kronos"
 UNLOAD_TIMEOUT_SECONDS = 15
-BOOTSTRAP_RETRY_SECONDS = 3
 LAUNCHCTL_POLL_SECONDS = 0.2
 CHECKPOINTS = {
     "small": ("Kronos-small", "901c26c1332695a2a8f243eb2f37243a37bea320",
@@ -45,9 +41,10 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def atomic_write(path: Path, body: bytes) -> None:
+def atomic_write(path: Path, body: bytes, mode: int = 0o600) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_bytes(body)
+    temporary.chmod(mode)
     temporary.replace(path)
 
 
@@ -94,7 +91,7 @@ def model_checkpoint(state: Path, model: str) -> tuple[Path, str]:
     return directory, revision
 
 
-def prepare(root: Path, state: Path, model: str, port: int) -> dict:
+def prepare(root: Path, state: Path, model: str) -> dict:
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise ValueError("Managed Kronos requires a macOS ARM64 host")
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -119,34 +116,25 @@ def prepare(root: Path, state: Path, model: str, port: int) -> dict:
         run(uv, "sync", "--locked", "--no-dev", "--project", str(project),
             env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(runtime)})
         ready.touch()
-    code = (project / "server.py").read_bytes()
+    code = (project / "cli.py").read_bytes()
     release = hashlib.sha256(code + lock + SOURCE_COMMIT.encode()).hexdigest()[:20]
-    entry = state / f"server-{release}.py"
+    entry = state / f"cli-{release}.py"
     atomic_write(entry, code)
+    command = [str(python), str(entry), "--source", str(source), "--model-dir", str(model_dir),
+               "--tokenizer-dir", str(tokenizer), "--model", model, "--weights-revision", revision,
+               "--release", release]
+    # Never mutate an already deployed command when preparing a different checkpoint.
+    cli = state / f"run-{release}-{model}-{revision}"
+    atomic_write(cli, f"#!/bin/sh\nexec {shlex.join(command)}\n".encode(), mode=0o700)
     return {
-        "protocol": 1, "device": "mps", "model": model, "weights_revision": revision,
-        "release": release, "port": port,
-        "command": [str(python), str(entry), "--source", str(source), "--model-dir", str(model_dir),
-                    "--tokenizer-dir", str(tokenizer), "--model", model, "--weights-revision", revision,
-                    "--release", release, "--port", str(port)],
+        "protocol": 1, "device": "mps", "interval": "1d", "model": model, "weights_revision": revision,
+        "release": release, "cli": str(cli),
     }
-
-
-def matches(manifest: dict) -> bool:
-    try:
-        url = f"http://127.0.0.1:{manifest['port']}/healthz"
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(url, timeout=2) as response:
-            actual = json.load(response)
-        return all(actual.get(key) == manifest[key] for key in
-                   ("protocol", "device", "model", "weights_revision", "release"))
-    except (OSError, ValueError, AttributeError):
-        return False
 
 
 def service_loaded(target: str) -> bool:
     result = subprocess.run(("launchctl", "print", target), capture_output=True, text=True)
-    if result.returncode and "Could not find service" in result.stderr:
+    if result.returncode and ("Could not find service" in result.stderr or "Could not find domain" in result.stderr):
         return False
     result.check_returncode()
     return True
@@ -161,91 +149,28 @@ def wait_until_unloaded(target: str) -> None:
         time.sleep(min(remaining, LAUNCHCTL_POLL_SECONDS))
 
 
-def bootstrap_agent(domain: str, target: str, path: Path) -> None:
-    deadline = time.monotonic() + BOOTSTRAP_RETRY_SECONDS
-    while True:
-        try:
-            run("launchctl", "bootstrap", domain, str(path), capture_output=True, text=True)
-            return
-        except subprocess.CalledProcessError as exc:
-            remaining = deadline - time.monotonic()
-            # launchctl can still report EIO while launchd finishes removing the prior registration.
-            if exc.returncode != errno.EIO or remaining <= 0 or service_loaded(target):
-                raise ValueError(f"Kronos LaunchAgent 注册失败: {(exc.stderr or '').strip() or exc}") from exc
-            time.sleep(min(remaining, LAUNCHCTL_POLL_SECONDS))
-
-
-def activate(state: Path, manifest: dict) -> None:
-    domain = f"gui/{os.getuid()}"
-    target = f"{domain}/{LABEL}"
-    # LaunchAgents belong to the login session. Validate it before changing a
-    # working service or pausing the container deployment.
-    run("launchctl", "print", domain, stdout=subprocess.DEVNULL)
+def retire_agent() -> None:
+    target = f"gui/{os.getuid()}/{LABEL}"
     path = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    setup = plistlib.dumps({
-        "Label": LABEL, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
-        "WorkingDirectory": str(state), "ProgramArguments": manifest["command"],
-        "StandardOutPath": str(state / "kronos.log"), "StandardErrorPath": str(state / "kronos.log"),
-        "EnvironmentVariables": {"HF_HUB_OFFLINE": "1", "PYTORCH_ENABLE_MPS_FALLBACK": "0",
-                                 "PYTHONUNBUFFERED": "1"},
-    })
-    previous = path.read_bytes() if path.is_file() else None
-
-    was_loaded = service_loaded(target)
-    if previous == setup and was_loaded and matches(manifest):
-        return
-    unload_requested = False
-    setup_written = False
-    try:
-        if was_loaded:
-            run("launchctl", "bootout", target)
-            unload_requested = True
-            wait_until_unloaded(target)
-        atomic_write(path, setup)
-        setup_written = True
-        bootstrap_agent(domain, target, path)
-        deadline = time.monotonic() + 75
-        while time.monotonic() < deadline:
-            if matches(manifest):
-                return
-            time.sleep(1)
-        raise ValueError(f"MPS service is not ready; see {state / 'kronos.log'}")
-    except BaseException as exc:
-        # A bad checkpoint or failed startup should leave the previous agent
-        # available to the still-running application.
-        try:
-            if setup_written:
-                if service_loaded(target):
-                    run("launchctl", "bootout", target)
-                wait_until_unloaded(target)
-                if previous is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    atomic_write(path, previous)
-            if unload_requested and previous is not None:
-                if not setup_written:
-                    wait_until_unloaded(target)
-                bootstrap_agent(domain, target, path)
-        except (OSError, ValueError, subprocess.SubprocessError) as restore_error:
-            raise ValueError(f"{exc}；恢复旧的 Kronos LaunchAgent 失败: {restore_error}") from exc
-        raise
+    if service_loaded(target):
+        run("launchctl", "bootout", target)
+        wait_until_unloaded(target)
+    path.unlink(missing_ok=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--state", type=Path)
+    action.add_argument("--retire-agent", action="store_true")
     parser.add_argument("--model", choices=("small", "base", "large"), default="small")
-    parser.add_argument("--port", type=int, default=18081)
-    parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
-    if not 1024 <= args.port <= 65535:
-        parser.error("port must be between 1024 and 65535")
-    state = args.state.resolve()
     try:
-        manifest = prepare(Path(__file__).resolve().parents[1], state, args.model, args.port)
-        if not args.prepare_only:
-            activate(state, manifest)
+        if args.retire_agent:
+            retire_agent()
+            return
+        state = args.state.resolve()
+        manifest = prepare(Path(__file__).resolve().parents[1], state, args.model)
         atomic_write(state / "manifest.json", json.dumps(manifest).encode())
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Kronos 部署失败: {exc}\n")

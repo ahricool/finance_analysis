@@ -155,10 +155,6 @@ class MarketStreamService:
     def _tracked(self, symbol):
         return symbol in self.cn_feed.targets or symbol in self.manager.desired_targets
 
-    def _forecast_targets(self) -> dict[str, MarketType]:
-        return {**{symbol: "CN" for symbol in self.cn_feed.targets},
-                **{symbol: target.market_type for symbol, target in self.manager.desired_targets.items()}}
-
     def _symbol_lock(self, symbol: str) -> asyncio.Lock:
         return self.symbol_locks.setdefault(symbol, asyncio.Lock())
 
@@ -186,9 +182,6 @@ class MarketStreamService:
             return False
         logger.info("Leader Lock 获取成功")
 
-        from finance_analysis.minute_forecast.publisher import ForecastPublisher, forecast_model, forecast_url
-
-        from finance_analysis.contracts.forecast import run_contract_forecasts
         from finance_analysis.contracts.service import run_collector
 
         tasks = [
@@ -219,16 +212,6 @@ class MarketStreamService:
                     asyncio.create_task(self._check_connection(), name="market-stream-health"),
                 ]
             )
-            if url := forecast_url():
-                # The elected streamer predicts only opted-in securities in the subscription union.
-                # GPU/network waits run outside the subscription and Redis flush loops.
-                tasks.append(asyncio.create_task(
-                    run_contract_forecasts(self.repository.redis, url), name="contract-forecast",
-                ))
-                publisher = ForecastPublisher(self.repository.redis, url, forecast_model())
-                tasks.append(asyncio.create_task(
-                    publisher.run(self.bars_1m, self._forecast_targets), name="market-stream-forecast",
-                ))
             await self.stop_event.wait()
         finally:
             self.stop_event.set()

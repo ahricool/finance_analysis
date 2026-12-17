@@ -126,6 +126,7 @@ def test_old_tables_removed_and_default_seed_runs_once_on_fresh_and_existing_db(
             assert not {"crypto_strategy_state", "crypto_strategy_snapshot"}.intersection(
                 inspect(connection).get_table_names()
             )
+            assert "minute_forecast_preference" not in inspect(connection).get_table_names()
             assert "futures_metric_sample" in inspect(connection).get_table_names()
             symbols = set(connection.execute(text("SELECT symbol FROM futures_contract")).scalars())
             from finance_analysis.crypto_strategy.catalog import CATALOG
@@ -231,9 +232,7 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
     FuturesDailyBar.__table__.create(engine)
     from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationTrade
     from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
-    from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
     OpportunityAlertPreference.__table__.create(engine)
-    MinuteForecastPreference.__table__.create(engine)
     SimulationAccount.__table__.create(engine)
     SimulationTrade.__table__.create(engine)
     session_factory = sessionmaker(engine)
@@ -263,12 +262,10 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
             assert db.get(FuturesContract, "SOXLUSDT").underlying_symbol == "SOXL.US"
         alert_pref = base + "/SOXLUSDT/opportunity-alert"
         assert client.put(alert_pref, json={"enabled": True}).json() == {"enabled": True}
-        forecast_pref = base + "/SOXLUSDT/forecast/preference"
-        assert client.put(forecast_pref, json={"enabled": True}).json() == {"enabled": True}
-        assert client.get(forecast_pref).json() == {"enabled": True}
+        assert client.get(base + "/SOXLUSDT/forecast").status_code == 404
+        assert client.put(base + "/SOXLUSDT/forecast/preference", json={"enabled": True}).status_code == 404
         assert client.delete(base + "/SOXLUSDT").status_code == 204
         with session_factory() as db:
-            assert db.get(MinuteForecastPreference, "SOXLUSDT") is None
             assert db.get(OpportunityAlertPreference, "SOXLUSDT") is None
         assert client.delete(base + "/SOXLUSDT").status_code == 404
         with session_factory() as db:
