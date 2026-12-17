@@ -175,7 +175,7 @@ const overlays = computed<OverlayCreate[]>(() => {
           v-if="!isNative"
           class="mt-2 text-xs text-muted-foreground"
         >
-          由原生1分钟 K 线聚合，按交易时段切分；不完整历史周期不补造。分钟形态及预测请切回1min。
+          由原生1分钟 K 线聚合，按交易时段切分；不完整历史周期不补造。分钟形态请切回1min。
         </p>
         <div
           v-if="selected"

@@ -6,9 +6,9 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import Session
 
+from finance_analysis.interfaces.api.v1.schemas.market_data import OpportunityAlertPreferencePayload
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.interfaces.api.v1.endpoints import crypto, market_data
-from finance_analysis.minute_forecast.models import MinuteForecastPreferencePayload
 
 
 def test_default_off_and_independent_stock_contract_switches():
@@ -25,9 +25,9 @@ def test_default_off_and_independent_stock_contract_switches():
         for endpoint, symbol in ((market_data, "AAPL.US"), (crypto, "BTCUSDT")):
             assert not endpoint.get_opportunity_alert(symbol, session).enabled
             for enabled in (True, True, False, True):
-                endpoint.set_opportunity_alert(symbol, MinuteForecastPreferencePayload(enabled=enabled), session)
+                endpoint.set_opportunity_alert(symbol, OpportunityAlertPreferencePayload(enabled=enabled), session)
                 assert endpoint.get_opportunity_alert(symbol, session).enabled == enabled
-        crypto.set_opportunity_alert("BTCUSDT", MinuteForecastPreferencePayload(enabled=False), session)
+        crypto.set_opportunity_alert("BTCUSDT", OpportunityAlertPreferencePayload(enabled=False), session)
         assert market_data.get_opportunity_alert("AAPL.US", session).enabled
     with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
         tracking.downgrade()

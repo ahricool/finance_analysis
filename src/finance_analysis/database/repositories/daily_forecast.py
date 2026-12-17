@@ -9,12 +9,13 @@ from sqlalchemy import and_, delete, func, insert, select, true
 from sqlalchemy.orm import Session
 
 from finance_analysis.core.time import coerce_aware_utc
-from finance_analysis.daily_forecast.models import DailyForecast, DailyForecastAccuracy, DailyForecastBar
+from finance_analysis.daily_forecast.models import (
+    AverageError, DailyForecast, DailyForecastAccuracy, DailyForecastBar, ForecastError, RecentErrors,
+)
 from finance_analysis.database.models.daily_forecast import DailyForecastAccuracyState, DailyForecastSnapshot
 from finance_analysis.database.models.stock import Instrument, StockDaily
 from finance_analysis.database.session import DatabaseManager
 from finance_analysis.market_review.trading_calendar import get_market_session_bounds
-from finance_analysis.minute_forecast.models import AverageError, ForecastError, RecentErrors
 
 
 def _settle_next_session(session: Session, market: str, as_of: date) -> None:
@@ -121,7 +122,7 @@ class DailyForecastRepository:
         return dict(result)
 
     def replace_market(self, market: str, as_of: date, forecasts: Sequence[DailyForecast]) -> bool:
-        """Called while holding the market's forecast task lock."""
+        """Called while holding the shared forecast task lock."""
         table = DailyForecastSnapshot
         with self.db.session_scope() as session:
             scope = table.market == market

@@ -106,7 +106,6 @@ const maPeriods = computed(() => props.interval === '1m' ? [20] : [5, 10, 20]);
           :price-precision="precision"
           :timezone="interval === '1m' ? getDisplayTimezone() : undefined"
           live-snapshot
-          contract-forecast
           :overlays="overlays"
         />
         <div

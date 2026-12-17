@@ -160,11 +160,9 @@ from .live_trade import LiveTradeControl, LiveTradeControlEvent, LiveExchangeRec
 
 __all__.extend(["LiveTradeControl", "LiveTradeControlEvent", "LiveExchangeRecord", "LiveAccountSnapshot"])
 
-from .minute_forecast import MinuteForecastPreference
-
 from .opportunity_alert import OpportunityAlertPreference
 
-__all__.extend(["MinuteForecastPreference", "OpportunityAlertPreference"])
+__all__.append("OpportunityAlertPreference")
 
 from .crypto_strategy import ContractExecution, ContractRiskState, CryptoStrategyPeriod
 

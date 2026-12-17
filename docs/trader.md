@@ -5,7 +5,7 @@
 
 ## 责任边界
 
-- Streamer：CN/US/HK 与 Binance 公共行情、分钟 K、通用趋势/形态、Kronos 推理调度。继续订阅自选、持仓、日内策略观察池及未退出旧标的。
+- Streamer：CN/US/HK 与 Binance 公共行情、分钟 K、通用趋势/形态。继续订阅自选、持仓、日内策略观察池及未退出旧标的。
 - Trader：日内期权模拟交易、Binance Demo 账户与已注册策略、Live 账户与策略执行。三套预设共用模型目标，Paper 与 Live 的实际成交各自核对。
 - REST/SSE/WS API 只读已发布的行情/策略结果；管理员的 Demo 意图和开关仍写 DB，由 Trader 消费。
 

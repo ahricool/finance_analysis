@@ -105,5 +105,9 @@ class OpportunityTracking(BaseModel):
     signals: list[OpportunitySignal]
 
 
+class OpportunityAlertPreferencePayload(BaseModel):
+    enabled: bool
+
+
 class OpportunityTrackingResponse(BaseModel):
     items: dict[str, OpportunityTracking]
