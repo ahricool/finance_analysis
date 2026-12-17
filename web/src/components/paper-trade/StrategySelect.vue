@@ -38,7 +38,7 @@ onMounted(load);
       @change="change"
     />
     <p class="text-xs text-muted-foreground">
-      切换时按账户权益结算上一策略区间。
+      切换时结束上一执行期，收益仅统计策略持仓。
     </p>
     <AppApiErrorAlert
       v-if="error"

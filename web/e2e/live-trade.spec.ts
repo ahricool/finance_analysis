@@ -62,6 +62,8 @@ test('live account switch requires confirmation and is persisted through the FA 
   });
   await page.goto('/crypto/live-trade');
   await expect(page.getByTestId('live-trade-page')).toBeVisible();
+  const external = page.locator('section').filter({ has: page.getByRole('heading', { name: '非策略管理仓位' }) });
+  await expect(external.getByRole('cell', { name: '0.001', exact: true })).toBeVisible();
   await expect(page.getByTestId('live-switch-status')).toContainText('自动交易已关闭');
   const controls = page.locator('section').filter({ has: page.getByTestId('live-trading-switch') });
   const strategy = controls.getByRole('combobox', { name: '交易策略' });

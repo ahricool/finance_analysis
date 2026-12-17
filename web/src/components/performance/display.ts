@@ -16,6 +16,7 @@ export const tradeFields = (t: Trade) => [
   ['开仓均价', num(t.entry, 8)], ['平仓价', num(t.exit, 8)],
   ['数量（绝对值）', num(Math.abs(t.quantity), 8)], ['持仓时间', duration(t.duration)],
   ['成交毛收益', num(t.gross, 6)], ['已实现收益', num(t.pnl, 6)],
+  ...(t.capital != null ? [['开仓账户权益', num(t.capital)]] : []),
   ['单笔收益率', pct(t.rate)], ['利润捕获率', pct(t.capture)],
   ['MFE 最大浮盈', pct(t.mfe)], ['MAE 最大浮亏', pct(t.mae)],
   ['手续费', num(t.fee, 6)], ['资金费', num(t.funding, 6)], ['滑点（已含）', num(t.slippage, 6)],

@@ -10,6 +10,7 @@ import EquityChart from '@/components/paper-trade/EquityChart.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import { paperTradeApi, type PaperSnapshot } from '@/api/paperTrade';
+import ExternalPositions from '@/components/paper-trade/ExternalPositions.vue';
 import PaperTable, { type Column } from '@/components/paper-trade/PaperTable.vue';
 import { contractsApi, type ContractQuote } from '@/api/contracts';
 
@@ -194,6 +195,11 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         :columns="positions"
       />
     </section>
+    <ExternalPositions
+      :positions="view?.positions ?? []"
+      :complete="Boolean(view?.complete && !loadFailed)"
+      :contracts="contracts"
+    />
 
     <section class="space-y-4 rounded-xl border bg-card p-4 sm:p-5">
       <h2 class="text-lg font-semibold">

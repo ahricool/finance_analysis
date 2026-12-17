@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from finance_analysis.crypto_strategy.catalog import DUAL_ALPHA_BETA
-from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod
+from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
 from finance_analysis.database.models.live_trade import LiveAccountSnapshot, LiveExchangeRecord
 from finance_analysis.database.models.paper_trade import PaperAccountSnapshot, PaperExchangeRecord
 from finance_analysis.interfaces.api.deps import get_db, require_admin
@@ -52,7 +52,7 @@ def account(request):
             schema = f"period_stats_{uuid4().hex}"
             conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
             conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
-        for model in (CryptoStrategyPeriod, PaperAccountSnapshot, PaperExchangeRecord,
+        for model in (ContractExecution, CryptoStrategyPeriod, PaperAccountSnapshot, PaperExchangeRecord,
                       LiveAccountSnapshot, LiveExchangeRecord):
             model.__table__.create(conn)
         app = FastAPI()
@@ -75,9 +75,9 @@ def test_private_and_isolated(account):
     response = client.get("/live/strategy-periods")
     assert response.headers["cache-control"] == "private, no-store"
     row, = response.json()
-    assert row["profit"] == 1
+    assert row["profit"] == 0 and row["equity"] == 101
     assert row["trade_count"] == row["holding_seconds"] == 0
-    assert row["annualized_return"] == pytest.approx(1.01**365 - 1)
+    assert row["annualized_return"] == 0
 
     def deny():
         raise HTTPException(403)
@@ -87,62 +87,86 @@ def test_private_and_isolated(account):
         assert client.get(f"/{env}/strategy-periods").status_code == 403
 
 
-def test_full_history_frozen_boundaries_and_open_short(account):
+def trade(db, hour, side, qty, price, *, env="paper", symbol="BTCUSDT", equity=None, fee=0, period_id=1):
+    model = PaperExchangeRecord if env == "paper" else LiveExchangeRecord
+    row = fill(hour, symbol, qty, side, model=model)
+    row.payload.update(orderId=row.exchange_id, price=price, commission=fee, commissionAsset="USDT")
+    db.add(row)
+    if equity is not None:
+        db.add(ContractExecution(
+            id=uuid4().hex, environment=env, period_id=period_id, symbol=symbol, action="MARKET",
+            created_at=at(hour), updated_at=at(hour), status="FILLED",
+            payload=dict(filled=str(qty), order={"side": side}, exchange_id=row.exchange_id,
+                         reduce_only=False, equity=str(equity), strategy=DUAL_ALPHA_BETA),
+        ))
+
+
+@pytest.mark.parametrize("env", ["paper", "live"])
+def test_transfer_external_add_manual_reduction_and_new_capital(account, env):
     client, db = account
-    db.add_all([period("paper", 0, 48, final=90), period("paper", 48, initial=90)])
-    db.add_all([point(-1, 999), point(1, 120), point(2, "NaN"), point(3, 72)])
-    db.add_all(point(4 + i / 60, 100) for i in range(1500))
-    db.add_all([
-        point(47.999, 200, synced_at=at(48.001).isoformat()),
-        point(60, 99, complete=True, positions=[{"symbol": "BTCUSDT", "positionAmt": "-2"}]),
-        fill(-1, "BTCUSDT", "1", "BUY"), fill(1, "BTCUSDT", "1", "SELL", kind="order"),
-        fill(1, "BTCUSDT", "1", "BUY"), fill(2, "ETHUSDT", "0.25", "SELL"),
-        fill(3, "BTCUSDT", "0.3", "SELL"), fill(4, "BTCUSDT", "0.7", "SELL"),
-        fill(5, "ETHUSDT", "0.25", "BUY"), fill(48, "BTCUSDT", "1", "SELL"),
-        fill(52, "BTCUSDT", "1", "SELL"), fill(61, "BTCUSDT", "2", "BUY"),
-    ])
+    model = PaperAccountSnapshot if env == "paper" else LiveAccountSnapshot
+    db.add(period(env, 0, initial=600))
+    db.flush()
+    trade(db, 1, "BUY", 2, 100, equity=1000, fee=1, env=env)
+    trade(db, 2, "BUY", 1, 500, env=env, fee=7)
+    trade(db, 3, "SELL", 1, 110, env=env, fee=1)
+    for hour, balance in [(4, 1090), (5, 9090), (6, 300)]:
+        db.add(point(hour, balance, model, complete=True, positions=[
+            {"symbol": "BTCUSDT", "positionAmt": "2", "markPrice": "110"}]))
+        db.flush()
+        row, = client.get(f"/{env}/strategy-periods").json()
+        assert row["equity"] == balance
+        assert row["profit"] == 18 and row["return_rate"] == 0.018
+        assert row["max_drawdown"] == 0 and row["trade_count"] == 2
+
+    # Two units sold, only the last strategy unit and half the exit fee belong to FA.
+    trade(db, 7, "SELL", 2, 105, env=env, fee=2)
+    trade(db, 8, "SELL", 1, 90, env=env, equity=2000)
+    trade(db, 9, "BUY", 1, 70, env=env)
+    trade(db, 10, "BUY", 1, 75, env=env)
+    db.add(point(24, 8000, model, complete=True, positions=[
+        {"symbol": "BTCUSDT", "positionAmt": "1", "markPrice": "200"}]))
+    db.flush()
+    row, = client.get(f"/{env}/strategy-periods").json()
+    assert row["profit"] == 32 and row["return_rate"] == 0.022
+    assert row["trade_count"] == 5 and row["holding_seconds"] == 7 * 3600
+    assert row["max_drawdown"] == pytest.approx(1 - 1.012 / 1.018)
+    assert row["annualized_return"] == pytest.approx(1.022**365 - 1)
+
+
+def test_frozen_boundaries_union_of_overlapping_trades_and_funding(account):
+    client, db = account
+    db.add_all([period("paper", 0, 48, final=9999), period("paper", 48, initial=9999)])
+    db.flush()
+    trade(db, 1, "BUY", 1, 100, equity=100)
+    trade(db, 2, "SELL", 1, 100, equity=100, symbol="ETHUSDT")
+    trade(db, 3, "BUY", 1, 110)
+    funding = fill(3.5, "BTCUSDT", 0, "", "income")
+    funding.payload = dict(incomeType="FUNDING_FEE", income="-4", asset="USDT")
+    db.add(funding)
+    trade(db, 4, "SELL", 1, 110)
+    trade(db, 5, "BUY", 1, 100, symbol="ETHUSDT")
+    trade(db, 48, "BUY", 1, 100)
+    db.add_all([point(2, 9000, marks={"BTCUSDT": "120", "ETHUSDT": "100"}),
+                point(3, 50000, marks={"BTCUSDT": "90", "ETHUSDT": "100"}),
+                point(47.999, 200, synced_at=at(48.001).isoformat(), complete=True, positions=[])])
     db.flush()
     current, previous = client.get("/paper/strategy-periods").json()
-    assert current["id"] != previous["id"] and current["strategy"] == previous["strategy"]
-    assert current["ended_at"] is None and current["as_of"] == "2026-06-03T12:00:00Z"
-    assert current["profit"] == 9 and current["return_rate"] == 0.1
-    assert current["duration_seconds"] == current["holding_seconds"] == 12 * 3600
-    assert current["max_drawdown"] == pytest.approx(101 / 200)
-    assert current["trade_count"] == 2 and current["trades_per_day"] == 4
-    assert previous["profit"] == -10 and previous["return_rate"] == -0.1
-    assert previous["max_drawdown"] == 0.4
-    assert previous["trade_count"] == 5 and previous["trades_per_day"] == 2.5
-    assert previous["holding_seconds"] == 4 * 3600
+    assert current["profit"] == 0 and current["trade_count"] == 0
+    assert previous["equity"] == 9999 and previous["profit"] == 8
+    assert previous["return_rate"] == 0.08 and previous["max_drawdown"] == 0.25
+    assert previous["holding_seconds"] == 4 * 3600 and previous["trade_count"] == 4
 
 
-def test_no_snapshot_missing_fills_and_extreme_annualization(account):
+def test_no_snapshot_incomplete_and_unreconciled(account):
     client, db = account
-    db.add_all([period("paper", 0, 1, final=200), point(0.5, 300), period("paper", 2),
-                fill(0.1, "BTCUSDT", 1, "BUY"), point(1.5, 2000)])
+    db.add(period("paper", 0))
     db.flush()
-    waiting, closed = client.get("/paper/strategy-periods").json()
-    for key in ("profit", "return_rate", "duration_seconds", "holding_seconds", "trades_per_day", "trade_count"):
-        assert waiting[key] is None
-    assert closed["holding_seconds"] is None
-    assert closed["annualized_return"] is None
-    assert closed["max_drawdown"] == pytest.approx(1 / 3)
-    db.add_all([point(3, "bad", complete=False), fill(2, "BTCUSDT", "bad", "BUY")])
-    db.flush()
-    row = client.get("/paper/strategy-periods").json()[0]
-    assert row["profit"] is None and row["holding_seconds"] is None
-
-
-def test_live_incomplete_and_unreconciled_positions_do_not_invent_holding_time(account):
-    client, db = account
-    db.add_all([
-        period("live", 0),
-        fill(1, "BTCUSDT", 1, "BUY", model=LiveExchangeRecord),
-        point(2, 105, LiveAccountSnapshot, complete=True, positions=[]),
-    ])
-    db.flush()
-    row, = client.get("/live/strategy-periods").json()
-    assert row["holding_seconds"] is None and row["trade_count"] == 1
-    db.add(point(3, "1e999", LiveAccountSnapshot, complete=False))
-    db.flush()
-    row, = client.get("/live/strategy-periods").json()
-    assert row["profit"] is None and row["holding_seconds"] is None
+    trade(db, 1, "BUY", 1, 100, equity=100)
+    for row in (None, point(2, 101, complete=True, positions=[]), point(3, "1e999", complete=False)):
+        if row:
+            db.add(row)
+        db.flush()
+        current, = client.get("/paper/strategy-periods").json()
+        for key in ("profit", "return_rate", "annualized_return", "holding_seconds", "trade_count"):
+            assert current[key] is None

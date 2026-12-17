@@ -88,15 +88,8 @@ def exchange(db, env, key, start, end, symbol):
         ]
         if symbol:
             filters.append(Command.symbol == symbol)
-        candidates = select(Command.symbol).where(
-            *filters, Command.updated_at >= start, Command.payload["reduce_only"].as_boolean().is_(True)
-        )
-        commands = bounded(
-            db,
-            select(Command).where(
-                *filters, Command.symbol.in_(candidates), Command.payload["filled"].as_string().is_not(None)
-            ),
-        )
+        # Manual exits have no reduce-only command. Include opening instructions on carry-in symbols.
+        commands = bounded(db, select(Command).where(*filters))
         if not commands:
             continue
         symbols = {c.symbol for c in commands}

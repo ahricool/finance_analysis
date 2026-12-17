@@ -35,7 +35,7 @@ const visible = computed(() => sort.sorted.slice((page.value - 1) * 10, page.val
 watch(() => sort.sortKey + sort.direction, () => { page.value = 1; });
 watch(pages, value => { page.value = Math.min(page.value, value); });
 const labels: Record<string, string> = {
-  STRATEGY: 'FA 策略', EXTERNAL: 'App / 外部',
+  STRATEGY: 'FA 策略', MIXED: '策略与外部混合', EXTERNAL: 'App / 外部',
   QUEUED: '待提交', UNKNOWN: '待核对',
   PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCELED: '已取消',
   FAILED: '失败', BLOCKED: '条件未通过', FINISHED: 'Algo 已结束',

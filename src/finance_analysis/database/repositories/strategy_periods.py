@@ -6,7 +6,8 @@ from typing import Literal
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod as Period
+from finance_analysis.core.time import coerce_aware_utc
+from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod as Period
 from finance_analysis.database.repositories.performance import VENUES
 
 Environment = Literal["paper", "live"]
@@ -34,11 +35,25 @@ def samples(db: Session, environment: Environment, start: datetime):
     return db.execute(query.execution_options(yield_per=1000))
 
 
-def trades(db: Session, environment: Environment, start: datetime):
-    model, _ = VENUES[environment]
-    query = (
-        select(model.timestamp, model.symbol, model.payload)
-        .where(model.kind == "trade", model.timestamp >= int(start.timestamp() * 1000))
-        .order_by(model.timestamp, model.symbol, model.exchange_id)
+def instructions(db, period):
+    return db.scalars(select(ContractExecution).where(
+        ContractExecution.environment == period.environment, ContractExecution.period_id == period.id,
+        ContractExecution.action.in_(("MARKET", "STOP")),
+    )).all()
+
+
+def records(db, period, commands, *, funding=True):
+    symbols = {r.symbol for r in commands if r.payload.get("filled")}
+    if not symbols:
+        return []
+    model, _ = VENUES[period.environment]
+    kind = model.kind == "trade"
+    if funding:
+        kind = kind | ((model.kind == "income") & (model.payload["incomeType"].as_string() == "FUNDING_FEE"))
+    query = select(model).where(
+        kind, model.symbol.in_(symbols),
+        model.timestamp >= int(coerce_aware_utc(period.started_at).timestamp() * 1000),
     )
-    return db.execute(query.execution_options(yield_per=1000))
+    if period.ended_at:
+        query = query.where(model.timestamp < int(coerce_aware_utc(period.ended_at).timestamp() * 1000))
+    return db.scalars(query).all()

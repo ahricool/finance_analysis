@@ -97,10 +97,27 @@ def position_notional(row):
     return abs(D(row["positionAmt"]) * D(row["markPrice"]))
 
 
-def check_margin(account, equity, positions, owned, additional_margin):
+def entry_budget(view, owned):
+    """Reserve external margin once. Available balance is still checked immediately before an increase."""
+    account = view["account"]
+    equity = D(account["totalMarginBalance"])
+    reserved = D(account.get("totalOpenOrderInitialMargin") or 0)
+    for p in view["positions"]:
+        amount = D(p["positionAmt"])
+        external = amount - owned.get(p["symbol"], D(0))
+        if not amount or not external:
+            continue
+        margin = D(p.get("positionInitialMargin") or 0)
+        if margin <= 0:
+            return D(0)
+        reserved += margin * abs(external / amount)
+    return max(D(0), equity - reserved)
+
+
+def check_margin(account, equity, positions, additional_margin):
     used = D(0)
     for position in positions:
-        if position["symbol"] in owned and D(position["positionAmt"]):
+        if D(position["positionAmt"]):
             margin = D(position["positionInitialMargin"])
             if margin <= 0:
                 raise ValueError("等待同步持仓初始保证金")
@@ -120,7 +137,7 @@ def check_flexible_budget(account, equity, positions, symbol, actual, price, lev
     if actual:
         held = active_position(positions, symbol)
         additional += max(D(0), max(position_notional(held), abs(actual * price)) / leverage - D(held["positionInitialMargin"]))
-    check_margin(account, equity, positions, {p["symbol"] for p in positions}, additional)
+    check_margin(account, equity, positions, additional)
 
 
 async def record_order(env, row, order):
@@ -384,11 +401,18 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     config = view.get("configuration", {})
     if config.get("dualSidePosition") is not False or config.get("canTrade") is not True:
         return False
-    owned, done, frozen_equity = await asyncio.to_thread(commands.execution_state, env, model["period"], model["revision"])
+    state = await asyncio.to_thread(commands.portfolio_state, env, model, view["positions"], order_locks)
+    if state is None:
+        return False
+    book, done, released = state
+    owned = book.owned
+    for symbol in sorted(book.invalid - order_locks):
+        await asyncio.to_thread(commands.record_block, env, model, symbol, "等待策略指令、成交和净仓核对")
+    order_locks.update(book.invalid)
     if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
         return False
     protect = set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}
-    for symbol in sorted(protect - reconciling):
+    for symbol in sorted(protect - order_locks, key=lambda s: (s not in book.released, s)):
         try:
             if await maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):
                 return True
@@ -396,15 +420,20 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             logger.warning("Portfolio stop unavailable: %s %s %s", env, symbol, exc)
     mode = model.get("leverage_mode", "fixed")
     pool = CATALOG[model["strategy"]]["declared_symbols"]
-    targets = {s: t for s, t in model["targets"].items() if s in pool}
+    targets = {s: t for s, t in model["targets"].items() if s in pool and s not in released}
     cap = min(6, FLEX_GROSS_CAP[model["strategy"]])
     weight_scale = flexible_weight_scale(targets, cap) if mode == "flexible" else D(1)
     sym_filled_rev = {}
     if owned and any("qty_revision" in target for target in targets.values()):
         sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
-    equity = D(frozen_equity or view["account"]["totalMarginBalance"])
-    if equity <= 0:
-        return False
+    total = D(view["account"]["totalMarginBalance"])
+    budget = entry_budget(view, owned)
+
+    def sizing_equity(symbol):
+        entry = book.entries.get(symbol, {})
+        base = D(entry.get("sizing_equity") or entry.get("equity") or budget)
+        return base * book.remaining_scale.get(symbol, D(1))
+
     leverages = exchange_leverages(view)
     # Reductions release capital before opening additional legs. A reversal is two independently reconciled orders.
     def priority(symbol):
@@ -413,7 +442,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         ref = D(targets.get(symbol, {}).get("price", 0))
         leverage = targets.get(symbol, {}).get("leverage") if mode == "flexible" else leverages.get(symbol)
         weight *= weight_scale
-        trim = leverage is not None and abs(current * ref) > abs(weight * equity * leverage)
+        trim = leverage is not None and abs(current * ref) > abs(weight * sizing_equity(symbol) * leverage)
         return (0 if current and (current * weight <= 0 or trim) else 1, symbol)
 
     for symbol in sorted(set(targets) | set(owned), key=priority):
@@ -422,11 +451,18 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         try:
             target = targets.get(symbol, {})
             weight = D(target.get("weight", 0)) * weight_scale
-            actual = position_amount(view["positions"], symbol)
-            if actual != owned.get(symbol, D(0)):
+            net = position_amount(view["positions"], symbol)
+            actual = owned.get(symbol, D(0))
+            if net and not actual:
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所持仓与策略成交记录不一致")
                 continue
             closing = bool(actual and actual * weight <= 0)
+            mixed = net != actual
+            equity = sizing_equity(symbol)
+            if not closing and (equity <= 0 or mixed or total <= 0):
+                continue
+            if not closing and (target.get("qty_revision") or model["revision"]) <= book.reduced.get(symbol, -1):
+                continue
             if symbol in locked and not closing:
                 continue
             root = commands.exchange_key(env, model["period"], model["revision"], symbol, "target")
@@ -446,7 +482,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 if type(level) is not int or not 1 <= level <= 20:
                     raise ValueError("等待策略发布有效杠杆")
                 leverage = min(level, symbol_cap(symbol))
-            qty_rev = commands.quantity_revision(model, target)
+            qty_rev = target.get("qty_revision")
             quantity_filled = (actual * weight > 0 and qty_rev is not None
                                and sym_filled_rev.get(symbol, 0) >= int(qty_rev))
             confirmed = leverages.get(symbol)
@@ -478,7 +514,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 continue
             adjust = flexible_target and model["enabled"] and fresh and price_ok
             latest = await client.positions()
-            if position_amount(latest, symbol) != actual:
+            if position_amount(latest, symbol) != net:
                 continue
             if adjust and (not reducing or confirmed != leverage):
                 try:
@@ -488,7 +524,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                     adjust = confirmed != leverage
                     if adjust or (delta and not reducing):
                         increase = abs(delta) * price if not reducing else D(0)
-                        check_flexible_budget(view["account"], equity, latest, symbol, actual, price, leverage, increase, cap)
+                        check_flexible_budget(view["account"], total, latest, symbol, actual, price, leverage, increase, cap)
                 except (ValueError, ArithmeticError, KeyError):
                     if not reducing:
                         raise
@@ -497,7 +533,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             else:
                 adjust = False
                 if delta and not reducing:
-                    check_margin(view["account"], equity, latest, owned, abs(delta) * price / leverage)
+                    check_margin(view["account"], total, latest, abs(delta) * price / leverage)
             if not delta and not adjust:
                 continue
             order = {"symbol": symbol, "type": "MARKET", "side": "BUY" if delta > 0 else "SELL",
@@ -517,7 +553,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                     await manual_leverage(env, client, leader, row, set(pool), leverages)
                     return True
                 continue
-            payload = {"weight": str(weight), "equity": str(equity), "leverage": leverage,
+            payload = {"weight": str(weight), "equity": str(total), "sizing_equity": str(equity), "leverage": leverage,
                        "reference": str(price), "confirmed_leverage": confirmed,
                        "reduce_only": reducing, "order": order}
             key = await asyncio.to_thread(commands.claim_order, env, model, symbol, leg, payload)
@@ -597,7 +633,10 @@ def _mark_price_for(view, symbol):
 
 async def maintain_stop(env, client, leader, view, rules, model, owned, pending, symbol):
     working = {r["symbol"]: r for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
-    actual = position_amount(view["positions"], symbol)
+    net = position_amount(view["positions"], symbol)
+    actual = owned.get(symbol, D(0))
+    if actual * net <= 0 or abs(actual) > abs(net):
+        actual = D(0)
     current = working.get(symbol)
     target = model["targets"].get(symbol, {})
     stop = target.get("stop_price")
@@ -605,6 +644,8 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
         order = current["payload"]["order"]
         correct_side = (actual > 0 and order["side"] == "SELL") or (actual < 0 and order["side"] == "BUY")
         need_replace = not (correct_side and abs(actual) == D(order["quantity"]) and owned.get(symbol) == actual)
+        if net != actual and actual * D(target.get("weight", 0)) <= 0:
+            need_replace = True
         if not need_replace and stop and actual:
             try:
                 rule = contract_rule(rules, symbol)
@@ -645,7 +686,7 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
         order = {"symbol": symbol, "algoType": "CONDITIONAL", "type": "STOP_MARKET", "reduceOnly": "true",
                  "positionSide": "BOTH", "workingType": "MARK_PRICE", "side": "SELL" if actual > 0 else "BUY",
                  "quantity": format(abs(actual), "f"), "triggerPrice": format(trigger, "f")}
-        if not await leader.renew() or position_amount(await client.positions(), symbol) != actual:
+        if not await leader.renew() or position_amount(await client.positions(), symbol) != net:
             return False
         leg = f"stop:{actual.normalize()}:{trigger.normalize()}"
         payload = {"order": order, "weight": target["weight"], "reduce_only": True}

@@ -194,7 +194,7 @@ function duration(seconds: number | null) {
         @page-change="page = $event"
       />
       <p class="text-xs leading-relaxed text-muted-foreground">
-        收益按执行期账户权益变化计算，含浮盈亏、外部交易和转账。最大回撤按权益快照及期初、期末权益计算。
+        收益只计策略持仓的已实现和浮动盈亏、手续费及资金费。各仓收益除以该仓首次开仓时的账户总权益后相加，出入金不计收益。最大回撤按策略净值计算。
         年化按 365 天复利折算，短期波动可能很大。日均笔数按已同步成交折算至 24 小时。多合约同时持仓只计一次，缺失值显示「—」。
       </p>
     </template>
