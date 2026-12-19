@@ -1,5 +1,6 @@
 """Bounded structured decisions, with portfolio membership enforced by code."""
 
+from decimal import ROUND_DOWN, Decimal
 from typing import Literal
 from urllib.parse import urlparse
 
@@ -74,14 +75,20 @@ def validate_decision(raw, context):
             and holding.get("quantity") is not None
             and row["action"] in {"REDUCE", "SELL"}
         ):
-            quantity = holding.get("quantity") or 0
-            bought = holding.get("today_buy_quantity") or 0
-            allowed = max(0, (quantity - bought) / quantity * 100) if quantity > 0 else 0
+            quantity = Decimal(str(holding.get("quantity") or 0))
+            bought = Decimal(str(holding.get("today_buy_quantity") or 0))
+            allowed = (quantity - bought) * 100 / quantity if quantity > 0 else Decimal(0)
+            allowed = allowed.quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
             if allowed <= 0:
                 row.update(action="WATCH", change_pct=0, confidence="LOW")
-                row["rationale"] = "当前持仓均为当日买入，T+1约束下不建议当日卖出。" + row["rationale"][:420]
-            elif bought > 0 and row["change_pct"] > allowed:
-                row.update(action="REDUCE", change_pct=round(allowed, 4))
+                reason = (
+                    "T+1可卖比例不足0.0001%，本轮仅观察。"
+                    if quantity > bought
+                    else "当前持仓均为当日买入，T+1约束下不建议当日卖出。"
+                )
+                row["rationale"] = reason + row["rationale"][:420]
+            elif bought > 0 and Decimal(str(row["change_pct"])) > allowed:
+                row.update(action="REDUCE", change_pct=float(allowed))
                 row["rationale"] = "已按T+1限制缩小减仓比例。" + row["rationale"][:450]
         output[row["position_id"]] = row
     for key, holding in expected.items():

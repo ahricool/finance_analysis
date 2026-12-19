@@ -338,6 +338,62 @@ def test_public_api_never_queries_admin_tables(db):
     assert len(response.json()["reports"]) == 2
 
 
+@pytest.mark.parametrize("partial", [True, False])
+def test_stop_filled_after_report_end_does_not_erase_prior_realized_pnl(db, partial):
+    seed(db)
+    stop = db.get(ContractExecution, "4")
+    stop.created_at = start + timedelta(hours=3, minutes=5)
+    if partial:
+        match = db.get(PaperExchangeRecord, ("trade", symbol, "4"))
+        match.payload = {**match.payload, "qty": 0.5, "commission": 0.5}
+        db.add(PaperExchangeRecord(kind="trade", symbol=symbol, exchange_id="44", timestamp=stamp(3.25),
+                                   payload=match.payload))
+    # Unrelated trades after the cutoff must not affect reconciliation.
+    db.add(PaperExchangeRecord(kind="trade", symbol=symbol, exchange_id="55", timestamp=stamp(3.75),
+                               payload={"orderId": 55, "price": 100, "qty": 1, "side": "BUY"}))
+    db.flush()
+    for cutoff in (timedelta(hours=3, minutes=30), timedelta(hours=4)):
+        if cutoff == timedelta(hours=4):
+            db.delete(db.get(PaperExchangeRecord, ("trade", symbol, "55")))
+        result = service.report(db, market="contract", key=key, environment="paper", start=start,
+                                end=start + cutoff, admin=True)
+        assert not result["warnings"]
+        report, = result["reports"]
+        assert report["count"] == 1 and report["pnl"] == 9
+    assert paper(db)["reports"][0]["count"] == 2
+    # Absence of a linked fill remains a real reconciliation failure.
+    db.delete(db.get(PaperExchangeRecord, ("trade", symbol, "4")))
+    missing = service.report(db, market="contract", key=key, environment="paper", start=start,
+                             end=start + timedelta(hours=3, minutes=30), admin=True)
+    assert missing["warnings"] and not missing["reports"]
+
+
+def test_manual_exit_split_across_cutoff_is_only_counted_at_its_last_fill(db):
+    seed(db)
+    for key_id in ("3", "4"):
+        db.delete(db.get(ContractExecution, key_id))
+    second = db.get(PaperExchangeRecord, ("trade", symbol, "4"))
+    second.payload = {**second.payload, "orderId": 3}
+
+    def reports(first, last):
+        result = service.report(db, market="contract", key=key, environment="paper", admin=True,
+                                start=start + timedelta(hours=first), end=start + timedelta(hours=last))
+        assert not result["warnings"]
+        return [(r["count"], r["pnl"]) for r in result["reports"]]
+
+    assert reports(2, 3.5) == []
+    assert reports(3.5, 5) == reports(2, 5) == [(1, -2)]
+
+
+def test_spanning_order_cannot_use_fills_from_another_strategy_period(db):
+    seed(db)
+    db.get(ContractExecution, "4").created_at = start + timedelta(hours=3, minutes=5)
+    db.get(CryptoStrategyPeriod, 1).ended_at = start + timedelta(hours=4)
+    result = service.report(db, market="contract", key=key, environment="paper", start=start,
+                            end=start + timedelta(hours=3, minutes=30), admin=True)
+    assert result["warnings"] and not result["reports"]
+
+
 def test_exchange_split_fills_and_millisecond_checkpoint(db):
     seed(db)
     db.add(PaperAccountSnapshot(observed_at=start + timedelta(minutes=15), payload={"flat_since_sync": stamp(0.25)}))

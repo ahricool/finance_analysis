@@ -126,3 +126,20 @@ def test_cn_t_plus_one_caps_or_suppresses_sell_advice():
     assert row["action"] == "REDUCE" and row["change_pct"] == 60
     snapshot["holdings"][0]["today_buy_quantity"] = 100
     assert validate_decision(output("SELL"), snapshot)["positions"][0]["action"] == "WATCH"
+
+
+@pytest.mark.parametrize(
+    "quantity,bought,action,percent",
+    [
+        (3_000_000, 1_000_000, "REDUCE", 66.6666),
+        (100, 71, "REDUCE", 29.0),
+        (1_000_000, 999_999, "REDUCE", 0.0001),
+        (1_500_000, 1_499_999, "WATCH", 0.0),
+    ],
+)
+def test_t_plus_one_cap_never_rounds_above_sellable_quantity(quantity, bought, action, percent):
+    snapshot = context()
+    snapshot["holdings"][0].update(quantity=quantity, today_buy_quantity=bought)
+    row = validate_decision(output("SELL"), snapshot)["positions"][0]
+    assert row["action"] == action and row["change_pct"] == percent
+    assert row["change_pct"] * quantity / 100 <= quantity - bought

@@ -72,6 +72,16 @@ def test_missing_previous_close_only_disables_daily_metrics():
     assert Decimal(result["unrealized_pnl_pct"]) == 30
 
 
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "unavailable", 0])
+def test_nonfinite_price_and_previous_close_are_unavailable_independently(bad):
+    item = {"market": "CN", "quantity": Decimal(100), "average_cost": Decimal(10)}
+    result = valuation.position_valuation(item, quote(price=bad), [], now=NOW)
+    assert result["quote_status"] == "unavailable" and result["market_value"] is None
+    result = valuation.position_valuation(item, quote(pre_close=bad), [], now=NOW)
+    assert result["day_pnl"] is None and result["change_amount"] is None
+    assert Decimal(result["market_value"]) == 1300
+
+
 def test_live_snapshot_does_not_initialize_accounts_or_call_market_for_empty_portfolio(monkeypatch):
     service = _service()
     monkeypatch.setattr(service, "ensure_accounts", lambda uid: pytest.fail("stream must be read-only"))
@@ -84,6 +94,23 @@ def test_live_snapshot_does_not_initialize_accounts_or_call_market_for_empty_por
     )
     assert result["accounts"] == result["positions"] == []
     assert result["cash"] == "0"
+
+
+@pytest.mark.parametrize("as_of", [
+    datetime(2026, 7, 16, 0, 40, tzinfo=timezone.utc),
+    datetime(2026, 1, 16, 1, 40, tzinfo=timezone.utc),
+])
+def test_evening_us_trade_counts_on_the_quote_day_after_utc_midnight(monkeypatch, as_of):
+    service = _service()
+    account = next(a for a in service.ensure_accounts(3) if a["market"] == "US")
+    service.buy(3, account_id=account["id"], symbol="AAPL.US", quantity=10, price=12,
+                executed_at=as_of - timedelta(minutes=10))
+    monkeypatch.setattr(valuation, "utc_now", lambda: as_of)
+    feed = SimpleNamespace(
+        get_realtime_quotes=lambda symbols: SimpleNamespace(data={"AAPL.US": quote(quote_time=as_of)})
+    )
+    row = valuation.portfolio_summary(3, "US", service=service, market_data=feed)["positions"][0]
+    assert Decimal(row["day_pnl"]) == 10
 
 
 def test_slow_quote_fetch_keeps_fact_snapshot_time_for_client_ordering(monkeypatch):

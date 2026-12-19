@@ -1,12 +1,12 @@
 """DB portfolio buy/sell/cash and CORE/ADDON lot attribution."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -102,6 +102,61 @@ def test_buy_addon_sell_preserves_cash_and_updates_lots_and_average_cost():
     assert cash == Decimal("100000")
 
 
+def test_future_trades_never_enter_the_current_ledger(monkeypatch):
+    service = _service()
+    account = service.ensure_accounts(1)[0]
+    now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr("finance_analysis.portfolio.service.utc_now", lambda: now)
+    future = now + timedelta(days=30)
+    buy = dict(account_id=account["id"], symbol="600519.SH", quantity="10", price="10")
+    with pytest.raises(PortfolioError, match="不能晚于"):
+        service.buy(1, **buy, executed_at=future)
+    assert not service.list_positions(1)
+    position = service.buy(1, **buy, executed_at=now)
+    sell = dict(position_id=position["id"], quantity=1, price=11)
+    with pytest.raises(PortfolioError, match="不能晚于"):
+        service.buy(1, **buy, executed_at=future)
+    with pytest.raises(PortfolioError, match="不能晚于"):
+        service.sell(1, **sell, executed_at=future)
+    assert service.sell(1, **sell)["quantity"] == 9
+    assert len(service.list_operations(1, position["id"])) == 2
+
+
+def test_trade_order_rejects_backdated_lot_changes_without_mutating_position():
+    service = _service()
+    account = service.ensure_accounts(1)[0]
+    opened = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    buy = dict(account_id=account["id"], symbol="600519.SH", quantity="10", price="10")
+    position = service.buy(1, **buy, executed_at=opened)
+    sell = dict(position_id=position["id"], quantity="1", price="12")
+    with pytest.raises(PortfolioError, match="成交时间"):
+        service.sell(1, **sell, executed_at=opened - timedelta(days=1))
+    service.buy(1, **buy, executed_at=opened + timedelta(days=1))
+    with pytest.raises(PortfolioError, match="成交时间"):
+        service.sell(1, **sell, executed_at=opened)
+    service.sell(1, **sell, executed_at=opened + timedelta(days=1))
+    with pytest.raises(PortfolioError, match="成交时间"):
+        service.buy(1, **buy, executed_at=opened)
+    assert service.get_position(1, position["id"])["quantity"] == 19
+    assert len(service.list_operations(1, position["id"])) == 3
+
+
+def test_snapshot_fetches_all_lots_in_one_query_and_groups_by_position():
+    service = _service()
+    account = service.ensure_accounts(1)[0]
+    for symbol, qty in [("600519.SH", 1), ("510300.SH", 3), ("600519.SH", 2)]:
+        service.buy(1, account_id=account["id"], symbol=symbol, quantity=qty, price=10)
+    statements = []
+    event.listen(service.repository.db.engine, "before_cursor_execute",
+                 lambda conn, cursor, statement, *args: statements.append(statement))
+    _, positions = service.read_snapshot(1, "CN")
+    assert len(statements) == 3
+    assert sum("FROM position_lot" in query for query in statements) == 1
+    assert {p["symbol"]: [lot["original_quantity"] for lot in p["lots"]] for p in positions} == {
+        "600519.SH": [1, 2], "510300.SH": [3],
+    }
+
+
 def test_full_sell_closes_position_and_next_buy_starts_new_core():
     service = _service()
     cn = next(item for item in service.ensure_accounts(7) if item["market"] == "CN")
@@ -123,7 +178,7 @@ def test_buy_and_full_sell_with_zero_cash():
     assert service.list_accounts(3, market="CN")[0]["cash"] == Decimal("0")
 
 
-@pytest.mark.parametrize("amount", ["-1", "NaN", "Infinity", "-Infinity", "abc", "1e20"])
+@pytest.mark.parametrize("amount", ["-1", "NaN", "Infinity", "-Infinity", "abc", "1e20", "1.000000009"])
 def test_set_cash_rejects_invalid_amount(amount):
     service = _service()
     cn = next(item for item in service.ensure_accounts(3) if item["market"] == "CN")
