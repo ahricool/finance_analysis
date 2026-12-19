@@ -39,15 +39,16 @@ def validate_training_dates(dates, split=None):
             "label_cutoff": str(effective[-1].date()), "initial_train_end": str(train_end.date())}
 
 
-def _check_label_coverage(eligible, codes):
+def _label_coverage(eligible, codes):
     coverage = len(eligible) / len(codes) if codes else 0
+    error = None
     if coverage < get_quant_config().minimum_universe_coverage:
-        raise ValueError(f"训练有效标签覆盖不足：{len(eligible)}/{len(codes)}，请补齐历史行情")
-    return coverage
+        error = f"训练有效标签覆盖不足：{len(eligible)}/{len(codes)}，请补齐历史行情"
+    return coverage, error
 
 
-def validate_training_artifact(root, dataset, split=None, *, codes):
-    """Check the saved calendar before reusing an immutable training dataset."""
+def training_artifact_metrics(root, dataset, split=None, *, codes):
+    """Inspect the frozen data against current members, including below-threshold datasets."""
     dates = (root / "calendars/day.txt").read_text(encoding="utf-8").splitlines()
     calendar = validate_market_calendar(dataset.market, dataset.date_from, dataset.date_to, dates)
     result = validate_training_dates(calendar, split)
@@ -56,7 +57,15 @@ def validate_training_artifact(root, dataset, split=None, *, codes):
         eligible = legacy_training_codes(root, calendar, get_quant_market_config(dataset.market), codes)
     else:
         eligible = codes.intersection(stored)
-    return {**result, "coverage": _check_label_coverage(eligible, codes)}
+    coverage, error = _label_coverage(eligible, codes)
+    return {**result, "coverage": coverage, "coverage_error": error, "training_symbols": sorted(eligible)}
+
+
+def validate_training_artifact(root, dataset, split=None, *, codes):
+    result = training_artifact_metrics(root, dataset, split, codes=codes)
+    if result["coverage_error"]:
+        raise ValueError(result["coverage_error"])
+    return result
 
 
 def training_preflight(repository, market, date_from, date_to):
@@ -75,7 +84,9 @@ def training_inputs(repository, market, date_from, date_to):
     calendar = validate_market_history(frame, config, date_from, date_to)
     result = validate_training_dates(calendar)
     eligible = training_eligible_codes(frame, calendar, codes)
-    coverage = _check_label_coverage(eligible, codes)
+    coverage, error = _label_coverage(eligible, codes)
+    if error:
+        raise ValueError(error)
     summary = {
         **result, "market": market, "universe": config.default_universe,
         "member_count": len(codes), "eligible_count": len(eligible), "coverage": coverage,

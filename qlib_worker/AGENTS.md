@@ -66,6 +66,7 @@ qlib_worker/
 - `model_run_id` 为正整数。
 - URI、模型键、版本和交易日期为非空字符串。
 - 可选配置必须为 JSON object。
+- 训练任务可携带 `training_symbols`，为主应用审核通过的非空、无重复证券代码数组。只允许快照内非基准标的，预测仍用当日工件的范围。旧任务省略该字段时沿用原快照和原请求摘要。
 - 未知 schema version 立即失败，不能猜测或静默兼容。
 - 日频预测使用 `DailyPredictPayload`：一份 dataset + Cross Section / Time Series 两个 model artifact。Worker 只 `qlib.init()` / `Alpha158.load_features()` 一次，再分别预测。
 

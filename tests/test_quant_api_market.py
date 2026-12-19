@@ -259,6 +259,8 @@ def test_nominal_symbol_count_does_not_override_mature_coverage(monkeypatch):
     repository.get_dataset = lambda _: dataset
     payload = client.get("/quant/datasets/5?market=US").json()
     assert payload["trainable"] is False
+    assert payload["symbol_count"] == 2 and payload["training_eligible_count"] == 1
+    assert payload["universe_coverage_ratio"] == 0.5
     assert "训练有效标签覆盖不足：1/2" in payload["training_unavailable_reason"]
     response = client.post("/quant/model-runs", json={
         "market": "US", "model_key": "cross_section_lgbm", "model_version": "sparse", "dataset_snapshot_id": 5,
@@ -281,6 +283,7 @@ def test_calendar_gap_only_disables_affected_dataset_and_blocks_model_creation(m
     monkeypatch.setattr(quant_endpoint, "ArtifactStore", lambda: SimpleNamespace(resolve_uri=roots.__getitem__))
     payload = client.get("/quant/datasets?market=US").json()
     assert [item["trainable"] for item in payload] == [False, True]
+    assert payload[0]["universe_coverage_ratio"] is None and payload[0]["training_eligible_count"] is None
     assert days[50].isoformat() in payload[0]["training_unavailable_reason"]
     for root in roots.values():
         root.__truediv__.return_value.read_text.assert_called_once()

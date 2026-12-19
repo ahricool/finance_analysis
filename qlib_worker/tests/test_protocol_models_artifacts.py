@@ -32,6 +32,10 @@ def train_payload(**overrides):
 def test_task_protocol_accepts_json_payload_and_rejects_unknown_version() -> None:
     parsed = TrainPayload.parse(train_payload())
     assert parsed.model_run_id == 42
+    assert parsed.training_symbols is None
+    for invalid in (None, [], "A.US", [None], [""], ["A.US", "A.US"]):
+        with pytest.raises(ValueError, match="training_symbols"):
+            TrainPayload.parse(train_payload(training_symbols=invalid))
     with pytest.raises(ValueError, match="schema_version"):
         TrainPayload.parse(train_payload(schema_version=2))
     with pytest.raises(ValueError, match="schema_version"):

@@ -28,7 +28,7 @@ from finance_analysis.quant.datasets.artifact_store import ArtifactStore
 from finance_analysis.quant.markets import get_universe_codes
 from finance_analysis.quant.models import QLIB_TRAINABLE_MODEL_KEYS
 from finance_analysis.quant.signal_returns import signal_returns
-from finance_analysis.quant.training import training_preflight, validate_training_artifact
+from finance_analysis.quant.training import training_artifact_metrics, training_preflight, validate_training_artifact
 from finance_analysis.tasks.celery.schedule import QUEUE_ANALYSIS
 
 router = APIRouter()
@@ -82,24 +82,26 @@ def _universe(repo: QuantRepository, market: str, key: str | None):
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
-def _dataset_payload(row) -> dict:
-    codes = get_universe_codes(row.market)
+def _dataset_payload(row, codes) -> dict:
     universe_members = len(codes)
-    dataset_symbols = int(row.symbol_count or 0)
-    coverage_ratio = dataset_symbols / universe_members if universe_members else 0.0
     minimum_coverage = get_quant_config().minimum_universe_coverage
     training_error = None
+    coverage_ratio = eligible_count = None
     try:
         root = ArtifactStore().resolve_uri(row.artifact_uri or "")
-        validate_training_artifact(root, row, codes=codes)
+        metrics = training_artifact_metrics(root, row, codes=codes)
+        coverage_ratio = metrics["coverage"]
+        eligible_count = len(metrics["training_symbols"])
+        training_error = metrics["coverage_error"]
     except Exception as exc:
         training_error = str(exc)
     return {
         **encoded(row),
         "universe_member_count": universe_members,
+        "training_eligible_count": eligible_count,
         "universe_coverage_ratio": coverage_ratio,
         "minimum_universe_coverage": minimum_coverage,
-        "trainable": (row.status == "ready" and training_error is None and coverage_ratio >= minimum_coverage),
+        "trainable": row.status == "ready" and training_error is None,
         "training_unavailable_reason": training_error,
     }
 
@@ -188,7 +190,8 @@ async def models(market: QuantMarket = "US", _: User = Depends(require_admin)):
 def datasets(market: QuantMarket = "US", _: User = Depends(require_admin)):
     repo = QuantRepository()
     universe = _universe(repo, market, None)
-    return [_dataset_payload(row) for row in repo.list_datasets(market=market, universe_id=universe.id)]
+    codes = get_universe_codes(market)
+    return [_dataset_payload(row, codes) for row in repo.list_datasets(market=market, universe_id=universe.id)]
 
 
 @router.get("/datasets/{snapshot_id}")
@@ -198,7 +201,7 @@ def dataset(snapshot_id: int, market: QuantMarket = "US", _: User = Depends(requ
     row = repo.get_dataset(snapshot_id)
     if not row or row.market != market or row.universe_id != universe.id:
         raise HTTPException(404, "Dataset snapshot not found")
-    return _dataset_payload(row)
+    return _dataset_payload(row, get_universe_codes(row.market))
 
 
 @router.delete("/datasets/{snapshot_id}")

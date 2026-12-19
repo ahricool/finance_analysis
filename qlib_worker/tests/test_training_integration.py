@@ -80,6 +80,7 @@ def test_train_retry_restart_and_predict(monkeypatch, tmp_path: Path) -> None:
         "dataset_uri": dataset_uri,
         "model_key": "cross_section_lgbm",
         "model_version": "integration-v1",
+        "training_symbols": ["A.US", "B.US"],
         "parameters": {"n_estimators": 10, "learning_rate": 0.1},
         "feature_config": {"base": "Alpha158"},
         "target_config": {
@@ -98,6 +99,8 @@ def test_train_retry_restart_and_predict(monkeypatch, tmp_path: Path) -> None:
             "embargo_days": 2,
         },
     }
+    with pytest.raises(ValueError, match="training_symbols"):
+        train_model.run(**{**payload, "training_symbols": ["OUTSIDE.US"]})
     trained = train_model.run(**payload)
     retried = train_model.run(**payload)
     assert retried == trained
@@ -112,6 +115,8 @@ def test_train_retry_restart_and_predict(monkeypatch, tmp_path: Path) -> None:
     metrics = json.loads((artifact / "metrics.json").read_text())
     test_predictions = pd.read_parquet(artifact / "test_predictions.parquet")
     assert test_predictions.index.is_unique
+    assert set(test_predictions.index.get_level_values("instrument")) == {"A.US", "B.US"}
+    assert metadata["training_symbols"] == ["A.US", "B.US"]
     assert metrics["fold_count"] >= 2
     second_test = metrics["folds"][1]["split"]["test"]
     assert second_test[0] <= metrics["folds"][0]["split"]["test"][1]

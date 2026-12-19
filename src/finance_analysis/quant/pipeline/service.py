@@ -87,7 +87,7 @@ class QuantTrainingPipeline:
             )
         from finance_analysis.quant.training import validate_training_artifact
         root = (self.artifact_store or ArtifactStore()).resolve_uri(dataset.artifact_uri)
-        validate_training_artifact(root, dataset, run.split_config, codes=codes)
+        admission = validate_training_artifact(root, dataset, run.split_config, codes=codes)
         split_config = dict(run.split_config or {})
         stored_horizon = split_config.get("prediction_horizon", DEFAULT_PREDICTION_HORIZON)
         if int(stored_horizon) != DEFAULT_PREDICTION_HORIZON:
@@ -109,6 +109,7 @@ class QuantTrainingPipeline:
             "schema_version": PROTOCOL_VERSION,
             "model_run_id": run.id,
             "dataset_uri": dataset.artifact_uri,
+            "training_symbols": admission["training_symbols"],
             "model_key": run.model_key,
             "model_version": run.model_version,
             "market": run.market,

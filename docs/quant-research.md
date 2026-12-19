@@ -170,6 +170,11 @@ provider.
    listing, manual model creation and dispatch check these symbols against the
    current universe. Older snapshots without that report are checked in place
    using their frozen prices and benchmarks, without rewriting the files.
+   The API keeps the original `symbol_count`. Its `training_eligible_count` and
+   `universe_coverage_ratio` count only current members with sufficient labels,
+   or return null if the artifact cannot be assessed. The main worker passes this
+   set as `training_symbols` to Qlib so sparse or retired names cannot re-enter
+   through a larger frozen dataset. Daily inference uses its own input universe.
 3. One immutable training input serves both model runs. Training is asynchronous;
    the tracked task completes only after the DB callback, not at dispatch. Calendar
    reindexing ensures a missing stock session does not shift the label horizon.

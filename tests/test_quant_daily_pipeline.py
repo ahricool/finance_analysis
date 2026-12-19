@@ -518,6 +518,36 @@ def test_training_rechecks_immutable_calendar_before_claiming_run(tmp_path):
     assert target.read_text() == original
 
 
+def test_training_dispatch_passes_only_current_mature_members_to_worker(tmp_path):
+    from finance_analysis.market_review.trading_calendar import get_trading_days_between
+
+    repository = MagicMock()
+    repository.get_model_run.return_value = SimpleNamespace(
+        id=5, market="US", universe_id=9, dataset_snapshot_id=4, status="draft", split_config={},
+        model_key="cross_section_lgbm", model_version="example", target_config={}, feature_config={}, parameters={},
+    )
+    repository.get_universe.return_value = SimpleNamespace(id=9, key="us_quant", market="US", enabled=True)
+    dataset = SimpleNamespace(
+        id=4, market="US", universe_id=9, status="ready", artifact_uri="quant://datasets/mixed",
+        symbol_count=4, date_from=date(2020, 1, 1), date_to=date(2025, 12, 31),
+        validation_result={"training_eligible_v1": ["REMOVED.US", "AAPL.US"]},
+    )
+    repository.get_dataset.return_value = dataset
+    days = get_trading_days_between("us", dataset.date_from, dataset.date_to)
+    (tmp_path / "calendars").mkdir()
+    (tmp_path / "calendars/day.txt").write_text("\n".join(map(str, days)))
+    store = MagicMock()
+    store.resolve_uri.return_value = tmp_path
+    pipeline = QuantTrainingPipeline(repository, store)
+    with pytest.raises(ValueError, match="训练有效标签覆盖不足：1/2"):
+        pipeline.prepare(5)
+    repository.update_model_run.assert_not_called()
+    dataset.validation_result["training_eligible_v1"].append("NVDA.US")
+    payload = pipeline.prepare(5)
+    assert payload["training_symbols"] == ["AAPL.US", "NVDA.US"]
+    repository.update_model_run.assert_called_once()
+
+
 def test_portfolio_context_uses_twenty_day_turnover_and_realized_risk() -> None:
     dates = pd.bdate_range(end=TRADE_DATE, periods=61)
     bars = pd.DataFrame(

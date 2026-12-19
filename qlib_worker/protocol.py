@@ -60,16 +60,25 @@ class TrainPayload:
     feature_config: dict[str, Any] = field(default_factory=dict)
     target_config: dict[str, Any] = field(default_factory=dict)
     split_config: dict[str, Any] = field(default_factory=dict)
+    training_symbols: list[str] | None = None
 
     @classmethod
     def parse(cls, payload: Mapping[str, Any]) -> "TrainPayload":
         _validate_base(payload)
+        symbols = payload.get("training_symbols")
+        if "training_symbols" in payload and (
+            not isinstance(symbols, list) or not symbols
+            or any(not isinstance(code, str) or not code.strip() for code in symbols)
+            or len(set(symbols)) != len(symbols)
+        ):
+            raise ValueError("training_symbols must be a non-empty list of unique instruments")
         return cls(
             schema_version=SCHEMA_VERSION,
             model_run_id=int(payload["model_run_id"]),
             dataset_uri=_required_string(payload, "dataset_uri"),
             model_key=_required_string(payload, "model_key"),
             model_version=_required_string(payload, "model_version"),
+            training_symbols=symbols,
             parameters=_mapping(payload.get("parameters"), "parameters"),
             feature_config=_mapping(payload.get("feature_config"), "feature_config"),
             target_config=_mapping(payload.get("target_config"), "target_config"),
