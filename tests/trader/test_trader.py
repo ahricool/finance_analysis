@@ -154,14 +154,30 @@ async def test_trader_stops_on_lease_loss(monkeypatch):
 
 
 def test_health_requires_own_host_and_matching_lease():
+    from finance_analysis.market_stream.health import healthy as streamer_healthy
+
     redis = Mock()
-    redis.hgetall.return_value = {"status": "READY", "instance_id": "trader:1:abc", "lease_token": "owner"}
+    state = {"status": "READY", "instance_id": "trader:1:abc", "lease_token": "owner",
+             "intraday_options": "RUNNING", "contract_simulation": "RUNNING", "paper_alerts": "RUNNING",
+             "live_alerts": "RUNNING", "paper_trade": "INACTIVE", "live_monitor": "INACTIVE"}
+    redis.hgetall.return_value = state
     redis.get.return_value = "owner"
     redis.ttl.return_value = 25
     assert healthy(redis, "trader")
+    for name in ("intraday_options", "contract_simulation", "live_monitor", "paper_trade", "paper_alerts", "live_alerts"):
+        redis.hgetall.return_value = {**state, name: "RETRYING"}
+        assert not healthy(redis, "trader")
+    redis.hgetall.return_value = state
     assert not healthy(redis, "other")
     redis.get.return_value = "new-owner"
     assert not healthy(redis, "trader")
+    redis.hgetall.return_value = {"instance_id": "stream:1:abc", "lease_token": "owner", "trading_owner": "trader"}
+    assert not streamer_healthy(redis, "stream")
+    redis.get.return_value = "owner"
+    assert streamer_healthy(redis, "stream")
+    assert not streamer_healthy(redis, "other")
+    redis.ttl.return_value = 0
+    assert not streamer_healthy(redis, "stream")
 
 
 @pytest.mark.asyncio

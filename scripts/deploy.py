@@ -293,9 +293,10 @@ class Deployment:
         for service in services:
             container = containers.get(service, {})
             state = container.get("state", {})
-            if container.get("image") != self.pending["image_ids"][service] or not state.get("Running"):
+            unavailable = any(state.get(flag) for flag in ("Restarting", "Paused", "Dead"))
+            if container.get("image") != self.pending["image_ids"][service] or not state.get("Running") or unavailable:
                 raise DeployError(f"{service} 未运行目标镜像")
-            if service != "streamer" and state.get("Health", {}).get("Status") != "healthy":
+            if state.get("Health", {}).get("Status") != "healthy":
                 raise DeployError(f"{service} 未通过健康检查")
 
     def replace(self) -> None:

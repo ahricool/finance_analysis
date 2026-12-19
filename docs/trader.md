@@ -23,7 +23,7 @@ Demo 实际报价/标记价与成交来源保持原有执行层定义，不能�
 
 - 独立 Redis `lock:trader:leader` 保证一位 Trader；每10秒续约，失锁退出。Paper Trade 执行前再次确认此 lease。
 - `rt:trader:heartbeat`（30秒过期）记录实例、模块状态、时间；Compose 健康检查验证当前容器 hostname 和 leader lease。
-- 未配置 Demo/Live 密钥时对应模块不运行，不影响期权模拟和 Trader 健康；单个模块异常重试，与其他模块隔离。
+- 未配置 Demo/Live 密钥时对应模块允许处于 INACTIVE。期权、合约模拟和两路成交提醒须处于 RUNNING。模块重试期间心跳为 DEGRADED，探针失败，其他模块继续运行。Compose 按健康检查的重试次数判定持续故障。
 - Trader 不依赖 Streamer 进程存活才能启动。行情缺失/过期时阻止基于生产行情的新信号，交易所已存在的保护单、账户同步和可执行的已有仓位管理不依赖浏览器。
 - 首次升级必须停止旧 Streamer（旧版本同时执行交易）；标准 `bash deploy.sh` 先优雅停止旧 Trader/Streamer 再迁移和启动新服务。
   若旧版 Streamer 仍持有 leader 且未发布 `trading_owner=trader`，新 Trader 等待交接，不启动第二个交易执行器。

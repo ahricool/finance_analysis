@@ -72,12 +72,14 @@ async def test_service_request_stop_is_graceful_and_heartbeat_has_ttl(monkeypatc
     task = asyncio.create_task(service.run())
     await wait_until(lambda: bool(FakeStreamingClient.instances))
     await wait_until(lambda: keys.STREAMER_HEARTBEAT_KEY in redis.hashes)
+    assert redis.hashes[keys.STREAMER_HEARTBEAT_KEY]["lease_token"] == await redis.get(keys.LEADER_LOCK_KEY)
     service.request_stop()
     assert await asyncio.wait_for(task, timeout=1)
     assert FakeStreamingClient.instances[0].closed
     assert redis.closed
     assert await redis.ttl(keys.STREAMER_HEARTBEAT_KEY) == 30
     assert redis.hashes[keys.STREAMER_HEARTBEAT_KEY]["trading_owner"] == "trader"
+    assert await redis.get(keys.LEADER_LOCK_KEY) is None
     forbidden.assert_not_called()
 
 

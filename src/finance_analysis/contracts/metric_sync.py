@@ -7,7 +7,7 @@ import time
 from finance_analysis.core.shutdown import join_thread
 from finance_analysis.contracts.metrics import DAY, ENDPOINTS, HOUR, MINUTE, STEP, aligned, normalize
 from finance_analysis.contracts.metrics import LIST_METRIC_MAX_AGE, list_metrics, price_buckets, summarize_hour
-from finance_analysis.contracts.service import key, now_ms, read_json
+from finance_analysis.contracts.cache import key, now_ms, read_json
 from finance_analysis.database.repositories import contracts as repo
 from finance_analysis.integrations.crypto.binance import MarketCooldown, number
 

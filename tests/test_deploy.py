@@ -31,6 +31,19 @@ def deployment(tmp_path):
     return instance
 
 
+@pytest.mark.parametrize("state", [
+    {"Restarting": True}, {"Paused": True}, {"Dead": True}, {"Health": {}}, {"Health": {"Status": "starting"}},
+])
+def test_verify_rejects_unready_streamer_even_if_running(deployment, state):
+    deployment.pending = {"image_ids": {"streamer": "target"}}
+    ready = {"Running": True, "Health": {"Status": "healthy"}}
+    deployment.containers = Mock(return_value={"streamer": {"image": "target", "state": ready}})
+    deployment.verify_apps(("streamer",))
+    ready.update(state)
+    with pytest.raises(deploy.DeployError):
+        deployment.verify_apps(("streamer",))
+
+
 @pytest.mark.parametrize("args", [[], ["--resume"]])
 @pytest.mark.parametrize("phase", ["draining", "replacing", "starting_beat"])
 def test_retry_prepares_new_release_despite_old_pending(deployment, args, phase):

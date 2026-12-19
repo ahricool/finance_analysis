@@ -126,6 +126,10 @@ COMPOSITE_WINDOWS = (15, 30, 60)
 WINDOW_WEIGHTS = (0.30, 0.45, 0.25)
 
 
+def result_key(symbol: str) -> str:
+    return f"rt:intraday-options:{VERSION}:{symbol}"
+
+
 def normalize_universe_symbols(raw_codes: Iterable[str]) -> tuple[str, ...]:
     """Normalize DB universe codes: canonical `.US`, drop dual-class duplicates, prepend SPY/QQQ."""
     members: set[str] = set()

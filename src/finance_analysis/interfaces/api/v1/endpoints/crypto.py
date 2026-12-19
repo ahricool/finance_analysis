@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 
 from finance_analysis.interfaces.api.v1.schemas.market_data import OpportunityAlertPreferencePayload
 from finance_analysis.interfaces.api.v1.schemas.intraday_options_stream import SnapshotStream
-from finance_analysis.contracts.service import DAY, cached_candles, key, live_snapshot, now_ms, read_json
+from finance_analysis.contracts.cache import DAY, cached_candles, key, live_snapshot, now_ms, read_json
 from finance_analysis.contracts.underlying import underlying_symbol
 from finance_analysis.database.models.contracts import FuturesContract
 from finance_analysis.database.repositories import contracts as repository
