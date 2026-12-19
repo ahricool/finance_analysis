@@ -125,4 +125,4 @@ v3 的 A3_Core_Auto 以风险预算除以止损距离，按评分、方向共识
 
 制动乘数在区间内从 1 线性下降到 0.25。账户硬上限为 6× 毛敞口和 100% 保证金。
 
-TradFi 保留 `soxl_us_open_micro_flag_1x` 主键及原模拟成交、账户选择历史。旧版 SOXL 研究的离线复核入口为 `finance_analysis.crypto_strategy.soxl_backtest`。
+TradFi 跨周期趋势恢复使用 `tradfi_trend_recovery_4h_1x`。迁移 `0121_tradfi_strategy_key` 同步更新模拟账户、持仓与历史成交、资金费、Paper / Live 选择周期、执行指令和提醒，保留成交事实与订单编号。旧版 SOXL 研究的离线复核入口为 `finance_analysis.crypto_strategy.soxl_backtest`。

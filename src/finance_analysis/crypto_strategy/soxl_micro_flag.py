@@ -9,7 +9,6 @@ from finance_analysis.market_stream.session import session_bounds
 from finance_analysis.paper_trade.strategy import D, MINUTE
 
 SYMBOL = "SOXLUSDT"
-KEY = "soxl_us_open_micro_flag_1x"
 NY = ZoneInfo("America/New_York")
 
 
