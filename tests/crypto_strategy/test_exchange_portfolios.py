@@ -47,7 +47,8 @@ def db(monkeypatch):
 def rule(symbol):
     return {"symbol": symbol, "quoteAsset": "USDT", "marginAsset": "USDT", "contractType": "PERPETUAL",
             "status": "TRADING", "underlyingType": "COIN", "orderTypes": ["MARKET"],
-            "filters": [{"filterType": "LOT_SIZE", "minQty": ".001", "maxQty": "1000", "stepSize": ".001"}]}
+            "filters": [{"filterType": "LOT_SIZE", "minQty": ".001", "maxQty": "1000", "stepSize": ".001"},
+                        {"filterType": "PRICE_FILTER", "tickSize": ".01"}]}
 
 
 class Exchange:
@@ -74,6 +75,9 @@ class Exchange:
 
     async def quote(self, symbol):
         return {"price": "100", "time": execution.millis()}
+
+    async def funding(self, symbol):
+        return {"symbol": symbol, "markPrice": "100", "time": execution.millis()}
 
     async def submit(self, order):
         self.orders.append(order)
@@ -113,6 +117,16 @@ def seed(db, preset, holdings=(("BTCUSDT", 2), ("SOLUSDT", -1))):
                                   opened=stamp, stage=0, profile={"mark_price": "100"}))
         publish_allocation(s, preset, stamp)
     return stamp
+
+
+def set_model_stop(db, env, symbol, price):
+    preset = commands.model_state(env)["strategy"]
+    with db() as session:
+        account = session.get(SimulationAccount, preset)
+        targets = account.allocation["targets"]
+        updated = {**targets, symbol: {**targets[symbol], "stop_price": price}}
+        account.allocation = {**account.allocation, "targets": updated}
+    return commands.model_state(env)
 
 
 async def cycle(env, exchange):
@@ -266,7 +280,6 @@ async def test_protective_stop_is_reduce_only_and_linked_to_actual_child_fill(db
     leader = AsyncMock()
     leader.renew.return_value = True
     rules = [rule("BTCUSDT")]
-    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
     async def process(opened=None):
         view = await client.view()
         view["open_algos"] = [opened] if opened else []
@@ -317,7 +330,6 @@ async def test_tradfi_ratchet_replaces_stop_without_repeating_market_order(db, m
     leader = AsyncMock()
     leader.renew.return_value = True
     rules = [rule(symbol)]
-    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
 
     async def process(mark, opened=None):
         view = await client.view()
@@ -976,10 +988,8 @@ async def test_mixed_position_protection_exit_and_budget(db, env):
     assert position["source"] == "MIXED" and Decimal(position["externalAmt"]) == 3
     assert await cycle(env, client)
     assert client.held["SOLUSDT"] == Decimal("-.7")
-    model = commands.model_state(env)
-    model["targets"]["BTCUSDT"]["stop_price"] = "90"
+    model = set_model_stop(db, env, "BTCUSDT", "90")
     rules = [rule("BTCUSDT")]
-    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
     client.protect = AsyncMock(return_value={})
     state = commands.portfolio_state(env, model, await client.positions(), set())
     assert await execution.maintain_stop(env, client, AsyncMock(), view, rules, model, state[0].owned, [], "BTCUSDT")
@@ -1083,13 +1093,11 @@ async def test_detached_model_advances_and_retires_without_touching_simulation(d
 async def test_stopped_before_protect_can_reclaim_immediately_without_touching_manual_lots(db, env):
     seed(db, "fa_corr_swing_12h_1x")
     symbol = "BTCUSDT"
-    model = commands.model_state(env)
-    model["targets"][symbol]["stop_price"] = "95"
+    model = set_model_stop(db, env, symbol, "95")
     client = Exchange(500, 5)
     client.held[symbol] = Decimal(3)
     client.protect = AsyncMock(side_effect=lambda order: {**order, "algoId": "123"})
     rules = [rule(symbol)]
-    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
     stop = asyncio.Event()
     leader = AsyncMock()
     leader.renew.return_value = True
@@ -1131,3 +1139,291 @@ def test_release_unsent_is_scoped_to_the_claim(db, action, before, after):
     commands.release_unsent("paper", "local")
     rows = commands.active_commands("paper")
     assert [row["status"] for row in rows] == ([] if after is None else [after])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_confirmed_rejection_can_retry_only_the_exit_leg(db, monkeypatch, env, reverse):
+    symbol = "BTCUSDT"
+    stamp = seed(db, simulation.CORR_SWING, ((symbol, 2),))
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    with db() as session:
+        account = session.get(SimulationAccount, simulation.CORR_SWING)
+        targets = {symbol: {"weight": "-.1", "price": "100"}} if reverse else {}
+        account.allocation = {"revision": stamp + 1, "targets": targets}
+    submit = client.submit
+    client.submit = AsyncMock(side_effect=DemoError(-1021))
+    assert await cycle(env, client)
+    original = client.submit.await_args.args[0]
+    assert original["reduceOnly"] == "true"
+    assert not await cycle(env, client)  # cooldown
+    client.submit.assert_awaited_once()
+    client.submit = submit
+    monkeypatch.setattr(commands, "utc_now", lambda: utc_now() + timedelta(seconds=16))
+    assert await cycle(env, client)
+    assert client.held[symbol] == 0
+    retry = client.orders[-1]
+    assert retry["reduceOnly"] == "true" and retry["newClientOrderId"] != original["newClientOrderId"]
+    assert commands.recent(env)[0]["payload"]["retry_of"] == original["newClientOrderId"]
+    assert await cycle(env, client) == reverse
+    assert client.held[symbol] == (-1 if reverse else 0)
+    assert not await cycle(env, client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["rejected", "partial", "timeout", "increase", "no_quantity", "stale_rejection"])
+async def test_only_definite_unfilled_closes_have_a_bounded_retry_budget(db, monkeypatch, kind):
+    symbol = "BTCUSDT"
+    stamp = seed(db, simulation.CORR_SWING, ((symbol, 2),))
+    client = Exchange(1000, 1)
+    if kind != "increase":
+        assert await cycle("paper", client)
+        with db() as session:
+            session.get(SimulationAccount, simulation.CORR_SWING).allocation = {"revision": stamp + 1, "targets": {}}
+
+    async def reject(order):
+        if kind == "timeout":
+            raise DemoError("NETWORK", uncertain=True)
+        identity = {"orderId": 99, "symbol": symbol, "clientOrderId": order["newClientOrderId"]}
+        if kind == "no_quantity":
+            return {**identity, "status": "REJECTED"}
+        if kind == "stale_rejection":
+            return {**identity, "status": "PARTIALLY_FILLED", "executedQty": "1"}
+        return {**identity, "status": "REJECTED", "executedQty": "1" if kind == "partial" else "0"}
+
+    client.submit = AsyncMock(side_effect=reject)
+    monkeypatch.setattr(commands, "EXIT_RETRY_BACKOFF_SECONDS", (0, 0))
+    assert await cycle("paper", client)
+    if kind == "timeout":
+        row = commands.active_commands("paper")[0]
+        assert row["status"] == "UNKNOWN"
+        commands.transition("paper", row["id"], "FAILED", "订单未到达交易所（核对超时）")
+    if kind == "stale_rejection":
+        row = commands.active_commands("paper")[0]
+        await execution.record_order("paper", row, {
+            "orderId": 99, "symbol": symbol, "clientOrderId": row["id"], "status": "REJECTED", "executedQty": "0",
+        })
+        receipt = commands.recent("paper")[0]
+        assert receipt["payload"]["filled"] == "1"
+        assert not receipt["payload"]["rejected"]
+    for _ in range(4):
+        await cycle("paper", client)
+    ids = [c.args[0]["newClientOrderId"] for c in client.submit.await_args_list]
+    assert len(ids) == len(set(ids)) == (3 if kind == "rejected" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("weight,stop,mark,age", [
+    (".2", "100.5", "100", 0), ("-.2", "99.5", "100", 0),
+    (".2", "99.999", "100", 0), ("-.2", "100.001", "100", 0),
+    (".2", "99", "99", 0), ("-.2", "101", "102", 0), (".2", "99", "100", 61_000),
+])
+async def test_fixed_entry_requires_valid_rounded_stop_at_quote_and_mark(db, env, weight, stop, mark, age):
+    stamp = seed(db, simulation.CORR_SWING, ())
+    with db() as session:
+        session.get(SimulationAccount, simulation.CORR_SWING).allocation = {"revision": stamp, "targets": {
+            "BTCUSDT": {"weight": weight, "price": "101", "stop_price": stop}}}
+    client = Exchange(1000, 1)
+    client.funding = AsyncMock(return_value={"symbol": "BTCUSDT", "markPrice": mark, "time": stamp - age})
+    assert not await cycle(env, client)
+    assert not client.orders
+    assert commands.recent(env)[0]["status"] == "BLOCKED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("closing", [True, False])
+async def test_manual_leverage_waits_for_exit_or_missing_stop(db, env, closing):
+    symbol = "BTCUSDT"
+    stamp = seed(db, simulation.CORR_SWING, ((symbol, 2),))
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    with db() as session:
+        targets = {} if closing else {symbol: {"weight": ".2", "price": "100", "stop_price": "95"}}
+        session.get(SimulationAccount, simulation.CORR_SWING).allocation = {"revision": stamp + 1, "targets": targets}
+    client.protect = AsyncMock(side_effect=lambda order: {**order, "algoId": "77", "algoStatus": "NEW"})
+    commands.queue_leverage(env, symbol, 2, uuid4(), 1)
+    assert await cycle(env, client)
+    client.set_leverage.assert_not_awaited()
+    if closing:
+        assert client.held[symbol] == 0
+        client.set_leverage.return_value = {"symbol": symbol, "leverage": 2}
+        assert await cycle(env, client)
+        client.set_leverage.assert_awaited_once_with(symbol, 2)
+    else:
+        client.protect.assert_awaited_once()
+        assert client.held[symbol] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_directory_outage_preserves_surviving_flexible_position(db, env, monkeypatch):
+    preset = simulation.CORR_SWING
+    stamp = seed(db, preset)
+    with db() as session:
+        commands.control(session, env).leverage_mode = "flexible"
+        account = session.get(SimulationAccount, preset)
+        account.allocation = None
+        for trade in session.scalars(select(SimulationTrade)):
+            trade.profile = {**trade.profile, "leverage": 1, "stop_price": "98" if trade.quantity > 0 else "102"}
+        publish_allocation(session, preset, stamp)
+        original = account.allocation["flexible_targets"]["BTCUSDT"]
+    client = Exchange(1000, 1)
+    monkeypatch.setattr(execution, "maintain_stop", AsyncMock(return_value=False))
+    client.leverage_brackets = AsyncMock(return_value=[
+        {"symbol": sym, "brackets": [{"initialLeverage": 10, "notionalCap": 1000000, "notionalFloor": 0}]}
+        for sym in ("BTCUSDT", "SOLUSDT")
+    ])
+    assert await cycle(env, client)
+    assert await cycle(env, client)
+    assert client.held == {"BTCUSDT": 2, "SOLUSDT": -1}
+    with db() as session:
+        trade = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "SOLUSDT"))
+        trade.closed, trade.exit, trade.reason, trade.profit = stamp + 1, 102, "STOP", -2
+        session.get(SimulationAccount, preset).evaluated = stamp + 1
+        session.info["eligible_symbols"] = set()
+        publish_allocation(session, preset, stamp + 1)
+        assert session.get(SimulationAccount, preset).allocation["flexible_targets"] == {"BTCUSDT": original}
+        assert session.get(SimulationAccount, preset).allocation["entry_blocked"] == ["BTCUSDT"]
+    assert await cycle(env, client)
+    assert client.held == {"BTCUSDT": 2, "SOLUSDT": 0}
+    with db() as session:
+        session.info["eligible_symbols"] = {"BTCUSDT", "SOLUSDT"}
+        session.get(SimulationAccount, preset).evaluated = stamp + 2
+        publish_allocation(session, preset, stamp + 2)
+        assert "entry_blocked" not in session.get(SimulationAccount, preset).allocation
+    assert not await cycle(env, client)
+    assert len(client.orders) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("mode", ["fixed", "flexible"])
+async def test_outage_allows_exit_but_no_reverse_entry_until_symbol_returns(db, env, mode):
+    symbol, preset = "BTCUSDT", simulation.CORR_SWING
+    stamp = seed(db, preset, ((symbol, 2),))
+    with db() as session:
+        commands.control(session, env).leverage_mode = mode
+        if mode == "flexible":
+            trade = session.scalar(select(SimulationTrade))
+            trade.profile = {**trade.profile, "leverage": 1, "stop_price": "95"}
+            session.get(SimulationAccount, preset).allocation = None
+            publish_allocation(session, preset, stamp)
+    client = Exchange(1000, 1)
+    client.leverage_brackets = AsyncMock(return_value=[
+        {"symbol": symbol, "brackets": [{"initialLeverage": 10, "notionalCap": 1000000, "notionalFloor": 0}]}
+    ])
+    assert await cycle(env, client)
+    assert client.held[symbol] == 2
+    for tick, eligible in enumerate((set(), {"SOLUSDT"}, {symbol}), 1):
+        with db() as session:
+            trade = session.scalar(select(SimulationTrade))
+            trade.quantity = -1
+            trade.profile = {**trade.profile, "leverage": 1, "stop_price": "105"}
+            session.info["eligible_symbols"] = eligible
+            session.get(SimulationAccount, preset).evaluated = stamp + tick
+            publish_allocation(session, preset, stamp + tick)
+        model = commands.model_state(env)
+        assert model["revision"] == stamp + 1
+        if tick == 1:
+            assert await cycle(env, client)
+            assert client.held[symbol] == 0 and client.orders[-1]["reduceOnly"] == "true"
+        if symbol not in eligible:
+            assert not await cycle(env, client)
+            assert len(client.orders) == 2
+            assert not commands.queue_auto_leverage(env, model, symbol, 2)
+            assert not commands.claim_order(env, model, symbol, "target", {"reduce_only": False})
+        else:
+            assert await cycle(env, client)
+            assert client.held[symbol] == -1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_stop_update_after_price_check_defers_entry_without_changing_revision(db, env):
+    symbol = "BTCUSDT"
+    stamp = seed(db, simulation.CORR_SWING, ((symbol, 2),))
+    with db() as session:
+        trade = session.scalar(select(SimulationTrade))
+        trade.profile = {**trade.profile, "stop_price": "95"}
+        session.get(SimulationAccount, simulation.CORR_SWING).evaluated = stamp + 1
+        publish_allocation(session, simulation.CORR_SWING, stamp + 1)
+    client = Exchange(1000, 1)
+
+    async def open_orders(algos=False):
+        if algos:
+            with db() as session:
+                trade = session.scalar(select(SimulationTrade))
+                trade.profile = {**trade.profile, "stop_price": "99.999"}
+                session.get(SimulationAccount, simulation.CORR_SWING).evaluated = stamp + 2
+                publish_allocation(session, simulation.CORR_SWING, stamp + 2)
+        return []
+
+    client.open_orders = open_orders
+    assert not await cycle(env, client)
+    current = commands.model_state(env)
+    assert current["revision"] == stamp
+    assert current["targets"][symbol]["stop_price"] == "99.999"
+    assert not await cycle(env, client)
+    assert not client.orders
+
+
+def test_automatic_leverage_rechecks_same_revision_stop_at_queue_and_claim(db):
+    stamp = seed(db, TRADFI, holdings=())
+    symbol = "QQQUSDT"
+
+    def publish(stop_price):
+        with db() as session:
+            account = session.get(SimulationAccount, TRADFI)
+            account.allocation = {"revision": stamp, "targets": {symbol: {
+                "weight": ".1", "leverage": 2, "price": "100", "stop_price": stop_price}}}
+
+    with db() as session:
+        commands.control(session, "paper").leverage_mode = "flexible"
+        session.add(FuturesContract(symbol=symbol, category="ETF"))
+    publish("90")
+    model = commands.model_state("paper")
+    publish("95")
+    assert commands.queue_auto_leverage("paper", model, symbol, 2) is None
+    row = commands.queue_auto_leverage("paper", commands.model_state("paper"), symbol, 2)
+    publish("99")
+    assert not commands.claim_leverage("paper", row["id"])
+    assert commands.recent("paper")[0]["status"] == "QUEUED"
+    checked = commands.queue_auto_leverage("paper", commands.model_state("paper"), symbol, 2)
+    assert checked["id"] == row["id"] and checked["payload"]["stop_price"] == "99"
+    assert commands.claim_leverage("paper", row["id"])
+    assert not commands.claim_leverage("paper", row["id"])
+
+
+@pytest.mark.asyncio
+async def test_stop_receipts_preserve_child_and_highest_confirmed_fill(db):
+    symbol = "BTCUSDT"
+    stamp = seed(db, simulation.CORR_SWING, ((symbol, 2),))
+    model = commands.model_state("paper")
+    oid = commands.claim_order("paper", model, symbol, "stop:2:95", {
+        "weight": ".2", "reduce_only": True, "order": {"side": "SELL", "quantity": "2"},
+    }, protection=True)
+    assert oid and model["revision"] == stamp
+    client = Exchange(1000, 1)
+
+    async def receipt(child, status, qty):
+        client.query = AsyncMock(return_value={
+            "symbol": symbol, "clientAlgoId": oid, "algoId": 123, "algoStatus": "FINISHED", "actualOrderId": child,
+        })
+        client.order_by_id = AsyncMock(return_value={
+            "symbol": symbol, "orderId": child, "status": status, "executedQty": qty,
+        })
+        row = commands.active_commands("paper")[0]
+        await execution.reconcile_stop("paper", client, row, await client.view())
+        return commands.recent("paper")[0]
+
+    assert (await receipt(345, "FILLED", "0"))["status"] == "SENDING"
+    assert (await receipt(345, "CANCELED", "-1"))["status"] == "SENDING"
+    assert (await receipt(345, "PARTIALLY_FILLED", "1"))["status"] == "ACCEPTED"
+    mismatch = await receipt(346, "FILLED", "2")
+    assert mismatch["status"] == "ACCEPTED" and mismatch["payload"]["child_id"] == "345"
+    terminal = await receipt(345, "CANCELED", "0")
+    assert terminal["status"] == "CANCELED" and terminal["payload"]["filled"] == "1"

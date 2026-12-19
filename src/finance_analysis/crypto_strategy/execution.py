@@ -194,12 +194,14 @@ async def record_order(env, row, order):
     if order.get("clientOrderId") != row["id"] or order.get("symbol") != row["symbol"]:
         return
     status = order.get("status")
-    if status == "FILLED" and D(order.get("executedQty", 0)) <= 0:
+    filled = D(order.get("executedQty", 0))
+    if filled < 0 or (status == "FILLED" and not filled):
         return
     state = {"FILLED": "FILLED", "CANCELED": "CANCELED", "EXPIRED": "EXPIRED",
              "EXPIRED_IN_MATCH": "EXPIRED", "REJECTED": "FAILED"}.get(status, "ACCEPTED")
     await asyncio.to_thread(commands.transition, env, row["id"], state, None, {
-        "exchange_id": str(order["orderId"]), "filled": str(D(order.get("executedQty", "0"))),
+        "exchange_id": str(order["orderId"]), "filled": str(filled),
+        "rejected": status == "REJECTED" and "executedQty" in order and not filled,
     })
 
 
@@ -441,7 +443,11 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     other_algos = [a for a in view["open_algos"] if a.get("clientAlgoId") not in ours]
 
     queued = [r for r in pending if r["action"] == "LEVERAGE" and r["status"] == "QUEUED"]
-    if queued:
+    pending = [r for r in pending if r["status"] != "QUEUED" or r["action"] != "LEVERAGE"]
+
+    async def process_queued():
+        if not queued:
+            return False
         tradable = {r["symbol"] for r in rules if r.get("status") == "TRADING"}
         strategy_symbols = tradable.intersection(view.get("strategy_symbols", []))
         current = exchange_leverages(view)
@@ -456,20 +462,20 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
 
     model = await asyncio.to_thread(commands.model_state, env)
     if not model or (env == "live" and not model["enabled"]) or not 0 <= millis() - model["evaluated"] <= 90_000:
-        return False
+        return await process_queued()
     config = view.get("configuration", {})
     if config.get("dualSidePosition") is not False or config.get("canTrade") is not True:
-        return False
+        return await process_queued()
     state = await asyncio.to_thread(commands.portfolio_state, env, model, view["positions"], order_locks)
     if state is None:
-        return False
+        return await process_queued()
     book, done, released = state
     owned = book.owned
     for symbol in sorted(book.invalid - order_locks):
         await asyncio.to_thread(commands.record_block, env, model, symbol, "等待策略指令、成交和净仓核对")
     order_locks.update(book.invalid)
     if not model["enabled"] and not owned and not any(r["action"] == "STOP" for r in pending):
-        return False
+        return await process_queued()
     protect = set(owned) | {r["symbol"] for r in pending if r["action"] == "STOP"}
     for symbol in sorted(protect - order_locks, key=lambda s: (s not in book.released, s)):
         if isinstance(leader, ExecutionGate):
@@ -520,6 +526,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所持仓与策略成交记录不一致")
                 continue
             closing = bool(actual and actual * weight <= 0)
+            if queued and not closing:
+                continue
             mixed = net != actual
             equity = sizing_equity(symbol)
             if not closing and (equity <= 0 or mixed or total <= 0):
@@ -560,7 +568,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 delta, reducing, leg = D(0), False, "target"
             else:
                 delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, rebalance=rebalance)
-            if not reducing and not model["enabled"]:
+            can_increase = model["enabled"] and symbol not in model.get("entry_blocked", ())
+            if not reducing and not can_increase:
                 continue
             if commands.exchange_key(env, model["period"], model["revision"], symbol, leg) in done:
                 continue
@@ -575,7 +584,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             if not reducing and not price_ok:
                 await asyncio.to_thread(commands.record_block, env, model, symbol, "交易所报价偏离模型参考价超过 2%")
                 continue
-            adjust = flexible_target and model["enabled"] and fresh and price_ok
+            adjust = flexible_target and can_increase and fresh and price_ok
             latest = await client.positions()
             if position_amount(latest, symbol) != net:
                 continue
@@ -599,6 +608,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                     check_margin(view["account"], total, latest, abs(delta) * price / leverage)
             if not delta and not adjust:
                 continue
+            if delta and not reducing and target.get("stop_price") is not None:
+                await check_entry_stop(client, symbol, rule, target["stop_price"], delta, price, actual, latest)
             order = {"symbol": symbol, "type": "MARKET", "side": "BUY" if delta > 0 else "SELL",
                      "positionSide": "BOTH", "quantity": format(abs(delta), "f"), "newOrderRespType": "RESULT"}
             if reducing:
@@ -625,7 +636,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             try:
                 result = await client.submit({**order, "newClientOrderId": key})
             except EXCHANGE_ERRORS as exc:
-                await asyncio.to_thread(commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc))
+                await asyncio.to_thread(commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED",
+                                        str(exc), {"rejected": not exc.uncertain})
             except ValueError as exc:
                 await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
             else:
@@ -637,7 +649,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             await asyncio.to_thread(commands.record_block, env, model, symbol, f"合约不可交易 ({exc.code})")
         except (ValueError, ArithmeticError, KeyError) as exc:
             await asyncio.to_thread(commands.record_block, env, model, symbol, str(exc))
-    return False
+    return await process_queued()
 
 
 async def reconcile_stop(env, client, row, view):
@@ -674,13 +686,32 @@ async def reconcile_stop(env, client, row, view):
         if child.get("symbol") != row["symbol"] or str(child["orderId"]) != str(order["actualOrderId"]):
             return
         state = child["status"] if child["status"] in {"FILLED", "CANCELED", "EXPIRED", "REJECTED"} else "ACCEPTED"
-        details.update(child_id=str(child["orderId"]), filled=str(D(child["executedQty"])))
+        filled = D(child["executedQty"])
+        if filled < 0 or (state == "FILLED" and not filled):
+            return
+        details.update(child_id=str(child["orderId"]), filled=str(filled))
     await asyncio.to_thread(commands.transition, env, row["id"], state, None, details)
 
 
 def _rounded_stop_trigger(rule, stop, actual):
     tick = D(filters(rule)["PRICE_FILTER"]["tickSize"])
     return (D(stop) / tick).to_integral_value(rounding=ROUND_CEILING if actual > 0 else ROUND_FLOOR) * tick
+
+
+async def check_entry_stop(client, symbol, rule, stop, delta, price, actual, positions):
+    """Validate the same tick-rounded MARK_PRICE trigger that protection will submit."""
+    trigger = _rounded_stop_trigger(rule, stop, delta)
+    if trigger <= 0 or (price - trigger) * delta <= 0:
+        raise ValueError("交易所报价已触及策略止损价")
+    if actual:
+        mark = D(active_position(positions, symbol)["markPrice"])
+    else:
+        premium = await client.funding(symbol)
+        if premium.get("symbol") != symbol or abs(millis() - int(premium.get("time") or 0)) > 60_000:
+            raise ValueError("等待同步最新标记价格")
+        mark = D(premium["markPrice"])
+    if mark <= 0 or (mark - trigger) * delta <= 0:
+        raise ValueError("标记价格已触及策略止损价")
 
 
 def _mark_price_for(view, symbol):
@@ -748,6 +779,7 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
         trigger = _rounded_stop_trigger(rule, stop, actual)
         mark = _mark_price_for(view, symbol)
         if mark is not None and ((actual > 0 and trigger >= mark) or (actual < 0 and trigger <= mark)):
+            await asyncio.to_thread(commands.record_block, env, model, symbol, "标记价格已触及止损价，无法挂保护单")
             return False
         order = {"symbol": symbol, "algoType": "CONDITIONAL", "type": "STOP_MARKET", "reduceOnly": "true",
                  "positionSide": "BOTH", "workingType": "MARK_PRICE", "side": "SELL" if actual > 0 else "BUY",
