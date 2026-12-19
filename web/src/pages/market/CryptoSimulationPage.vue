@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import { computed } from 'vue';
 import { usdt, type SimulationAccount } from '@/api/cryptoStrategy';
 import { useCryptoSimulation } from '@/composables/useCryptoSimulation';
@@ -52,23 +53,17 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
 </script>
 
 <template>
-  <main class="page-shell min-w-0 space-y-5">
-    <header class="flex flex-wrap items-end justify-between gap-3 border-b pb-5">
-      <div>
-        <h1 class="text-3xl font-semibold tracking-tight">
-          合约策略模拟
-        </h1>
-        <p
-          v-if="snapshot"
-          class="mt-2 text-sm text-muted-foreground"
-        >
-          {{ snapshot.items.length }} 个独立模拟账户 · 每个策略初始权益 {{ usdt(snapshot.initial_equity) }}
+  <div class="min-w-0 space-y-5">
+    <PageHeader
+      title="合约策略模拟"
+      :description="snapshot ? `${snapshot.items.length} 个独立模拟账户 · 每个策略初始权益 ${usdt(snapshot.initial_equity)}` : undefined"
+    >
+      <template #actions>
+        <p class="text-xs text-muted-foreground">
+          每 5 秒更新 · 金额单位 USDT
         </p>
-      </div>
-      <p class="text-xs text-muted-foreground">
-        每 5 秒更新 · 金额单位 USDT
-      </p>
-    </header>
+      </template>
+    </PageHeader>
     <AppApiErrorAlert
       v-if="error"
       :error="error"
@@ -130,5 +125,5 @@ const accounts = computed(() => (snapshot.value?.items ?? []).map(item => {
     >
       累计盈亏含持仓浮盈亏。年化按实际运行时长以 365 天复利折算，运行时间较短时波动较大。
     </p>
-  </main>
+  </div>
 </template>

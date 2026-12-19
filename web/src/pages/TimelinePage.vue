@@ -126,31 +126,12 @@ onBeforeUnmount(() => { requestId++; });
     <PageHeader
       title="投资时间线"
       en="Investment Timeline"
-      description="公共市场信息看板：财报与宏观事件统一按事件时间从新到旧排列，未来事件同样排在最前。"
+      description="财报与宏观事件按时间倒序排列，即将发生的事件排在最前。"
     />
 
-    <div class="mt-4 space-y-3 rounded-xl border border-border bg-card p-3 shadow-sm sm:p-4">
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-3 shadow-panel sm:p-4">
       <div
-        class="flex flex-wrap items-center gap-2"
-      >
-        <label class="flex h-10 items-center gap-2 px-2 text-sm">
-          <input
-            v-model="highConfidence"
-            type="checkbox"
-            class="size-4 rounded accent-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 focus-visible:ring-offset-2"
-          >
-          仅高置信度
-        </label>
-        <FieldSelect
-          :model-value="importance"
-          :options="[{ value: '', label: '全部重要性' }, ...(['critical', 'high', 'normal', 'low'] as const).map(value => ({ value, label: `${importanceNames[value]} 及以上` }))]"
-          aria-label="重要性"
-          class="w-full sm:ml-auto sm:w-40"
-          @update:model-value="importance = $event as Importance | ''"
-        />
-      </div>
-      <div
-        class="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1"
+        class="flex min-w-0 basis-full items-center gap-1 overflow-x-auto border-b pb-3"
         aria-label="内容类型筛选"
       >
         <Button
@@ -171,14 +152,14 @@ onBeforeUnmount(() => { requestId++; });
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <div
-          class="flex max-w-full gap-1 overflow-x-auto"
+          class="flex max-w-full gap-1 overflow-x-auto rounded-lg bg-muted p-1"
           aria-label="截止日期快捷筛选"
         >
           <Button
             v-for="option in presets"
             :key="option.value"
             type="button"
-            size="lg"
+            size="sm"
             class="px-3"
             :variant="preset === option.value ? 'default' : 'ghost'"
             :aria-label="option.label"
@@ -194,6 +175,23 @@ onBeforeUnmount(() => { requestId++; });
           class="w-full sm:w-56"
           placeholder="截止日期"
           @update:model-value="selectCustomDate"
+        />
+      </div>
+      <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+        <label class="flex h-10 items-center gap-2 px-2 text-sm">
+          <input
+            v-model="highConfidence"
+            type="checkbox"
+            class="size-4 rounded accent-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 focus-visible:ring-offset-2"
+          >
+          仅高置信度
+        </label>
+        <FieldSelect
+          :model-value="importance"
+          :options="[{ value: '', label: '全部重要性' }, ...(['critical', 'high', 'normal', 'low'] as const).map(value => ({ value, label: `${importanceNames[value]} 及以上` }))]"
+          aria-label="重要性"
+          class="w-full sm:ml-auto sm:w-40"
+          @update:model-value="importance = $event as Importance | ''"
         />
       </div>
     </div>
@@ -236,11 +234,12 @@ onBeforeUnmount(() => { requestId++; });
         :key="group.key"
         class="space-y-2.5"
       >
-        <h2 class="sticky top-14 z-10 -mx-1 bg-background/90 px-1 py-1.5 text-xs font-medium tabular-nums text-muted-foreground backdrop-blur">
+        <h2 class="sticky top-14 z-10 -mx-1 bg-background/90 px-1 py-1.5 flex items-center gap-3 text-sm font-semibold tabular-nums backdrop-blur after:h-px after:flex-1 after:bg-border">
           {{ dayHeading(group.key) }}
         </h2>
         <div
-          class="columns-1 gap-3 md:columns-2"
+          class="columns-1 gap-3"
+          :class="group.items.length > 1 && 'md:columns-2'"
           data-testid="timeline-columns"
         >
           <div

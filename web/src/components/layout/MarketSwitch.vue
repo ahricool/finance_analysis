@@ -35,7 +35,7 @@ async function setChecked(checked: boolean) {
 
 <template>
   <div
-    class="mr-2 flex shrink-0 items-center gap-1.5 text-xs font-medium"
+    class="mr-1 flex shrink-0 items-center gap-2 border-r border-white/15 pr-3 text-xs font-semibold sm:mr-2 sm:pr-4"
     data-testid="global-market-control"
   >
     <span :class="!disabled && displayedMarket === 'CN' ? 'text-foreground' : 'text-muted-foreground'">A 股</span>

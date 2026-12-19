@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import SortableTableHeader from '@/components/stocks/SortableTableHeader.vue';
 import { useTableSort, sortField, sortTime } from '@/composables/useTableSort';
 import IndicatorHelpLabel from '@/components/app/IndicatorHelpLabel.vue';
@@ -408,32 +409,26 @@ const scheduleTable = useTableSort(() => scheduledItems.value, (row, key) => {
       :active-key="activeTab"
       label="任务中心导航"
     >
-      <header class="flex flex-wrap items-start justify-between gap-4 border-b border-border/60 pb-5">
-        <div class="min-w-0 max-w-3xl">
-          <h2 class="text-lg font-semibold tracking-tight">
-            {{ activeTab === 'scheduled' ? '定时任务' : '执行记录' }}
-          </h2>
-          <p class="mt-1 text-sm text-muted-foreground">
-            {{ activeTab === 'scheduled' ? 'Scheduled Tasks' : 'Task Runs' }}
-          </p>
-          <p class="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-            {{ activeTab === 'scheduled'
-              ? '查看任务的运行计划、最近结果与下次执行时间，打开详情可手动运行任务。'
-              : isAdmin
-                ? '查看系统与用户任务的执行进度、耗时和结果，按状态或日期定位失败原因。'
-                : '查看自己的任务执行进度、耗时和结果，按状态或日期定位失败原因。' }}
-          </p>
-        </div>
-        <LoadingButton
-          variant="outline"
-          size="sm"
-          :loading="activeTab === 'scheduled' ? scheduledLoading : runsLoading"
-          @click="refreshCurrent"
-        >
-          <RefreshCcw class="size-4" />
-          刷新
-        </LoadingButton>
-      </header>
+      <PageHeader
+        :title="activeTab === 'scheduled' ? '定时任务' : '执行记录'"
+        :en="activeTab === 'scheduled' ? 'Scheduled Tasks' : 'Task Runs'"
+        :description="activeTab === 'scheduled'
+          ? '查看任务的运行计划、最近结果与下次执行时间，打开详情可手动运行任务。'
+          : isAdmin
+            ? '查看系统与用户任务的执行进度、耗时和结果，按状态或日期定位失败原因。'
+            : '查看自己的任务执行进度、耗时和结果，按状态或日期定位失败原因。'"
+      >
+        <template #actions>
+          <LoadingButton
+            variant="outline"
+            :loading="activeTab === 'scheduled' ? scheduledLoading : runsLoading"
+            @click="refreshCurrent"
+          >
+            <RefreshCcw class="size-4" />
+            刷新
+          </LoadingButton>
+        </template>
+      </PageHeader>
       <AppApiErrorAlert
         v-if="pageError"
         :error="pageError"
@@ -450,29 +445,29 @@ const scheduleTable = useTableSort(() => scheduledItems.value, (row, key) => {
               data-testid="scheduled-overview"
               class="grid grid-cols-2 gap-3 sm:grid-cols-4"
             >
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   定时任务
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ scheduledOverview.total }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums">{{ scheduledOverview.total }}</strong>
               </div>
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   正常
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ scheduledOverview.ok }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums text-success">{{ scheduledOverview.ok }}</strong>
               </div>
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   执行中
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ scheduledOverview.running }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums">{{ scheduledOverview.running }}</strong>
               </div>
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   异常 / 不可用
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ scheduledOverview.issue }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums text-destructive">{{ scheduledOverview.issue }}</strong>
               </div>
             </div>
 
@@ -594,29 +589,29 @@ const scheduleTable = useTableSort(() => scheduledItems.value, (row, key) => {
               data-testid="runs-overview"
               class="grid grid-cols-2 gap-3 sm:grid-cols-4"
             >
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   总记录
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ runOverview.total }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums">{{ runOverview.total }}</strong>
               </div>
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   执行中
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ runOverview.running }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums">{{ runOverview.running }}</strong>
               </div>
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   成功
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ runOverview.success }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums text-success">{{ runOverview.success }}</strong>
               </div>
-              <div class="rounded border p-3">
+              <div class="rounded-lg bg-muted/70 p-4">
                 <p class="text-xs text-muted-foreground">
                   失败 / 部分失败
                 </p>
-                <strong class="mt-1 block tabular-nums">{{ runOverview.failed }}</strong>
+                <strong class="mt-1 block text-2xl font-semibold tracking-tight tabular-nums text-destructive">{{ runOverview.failed }}</strong>
               </div>
             </div>
 

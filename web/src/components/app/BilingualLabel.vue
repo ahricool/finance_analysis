@@ -54,7 +54,7 @@ const aria = computed(() => {
       <span :class="wrap ? 'whitespace-normal break-words' : 'truncate'">{{ pair.zh }}</span>
       <span
         v-if="pair.en && !compact && pair.en !== pair.zh"
-        class="text-[0.7em] font-normal tracking-wide text-muted-foreground"
+        class="text-[max(0.6875rem,0.72em)] font-normal tracking-wide text-muted-foreground"
         :class="wrap ? 'whitespace-normal break-words' : 'truncate'"
       >{{ pair.en }}</span>
     </span>

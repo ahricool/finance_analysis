@@ -37,7 +37,7 @@ function toggle(event: MouseEvent | KeyboardEvent) {
     ref="row"
     data-slot="table-row"
     v-bind="$attrs"
-    :class="cn('border-b transition-colors hover:bg-muted/50', symbol && 'cursor-pointer focus-visible:bg-muted/70', $attrs.class as string)"
+    :class="cn('border-b border-border/75 transition-colors hover:bg-muted/70 aria-expanded:bg-muted/70', symbol && 'cursor-pointer focus-visible:bg-muted/70', $attrs.class as string)"
     :tabindex="symbol ? 0 : undefined"
     :aria-expanded="symbol ? expanded : undefined"
     @click="toggle"

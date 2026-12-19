@@ -1,47 +1,43 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
-@import '@fontsource-variable/inter';
 
 @custom-variant dark (&:is(.dark *));
 
-/*
- * Theme tokens follow the shadcn-vue neutral preset.
- * The neutral scale carries the whole UI; the light-pink brand color is
- * reserved for the logo, key CTAs, focus ring, and rare selected states.
- */
+/* Cool neutral surfaces, rose actions and independent financial colors. */
 :root {
   color-scheme: light;
   font-family:
     'Inter Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
     'PingFang SC', 'Microsoft YaHei', sans-serif;
 
-  --background: 0 0% 100%;
-  --foreground: 0 0% 3.9%;
+  --background: 219 35% 96.5%;
+  --foreground: 222 42% 15%;
   --card: 0 0% 100%;
-  --card-foreground: 0 0% 3.9%;
+  --card-foreground: var(--foreground);
   --popover: 0 0% 100%;
-  --popover-foreground: 0 0% 3.9%;
-  --primary: 0 0% 9%;
-  --primary-foreground: 0 0% 98%;
-  --secondary: 0 0% 96.1%;
-  --secondary-foreground: 0 0% 9%;
-  --muted: 0 0% 96.1%;
-  --muted-foreground: 0 0% 45.1%;
-  --accent: 0 0% 96.1%;
-  --accent-foreground: 0 0% 9%;
-  --destructive: 0 72.2% 50.6%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 0 0% 89.8%;
-  --input: 0 0% 89.8%;
+  --popover-foreground: var(--foreground);
+  --primary: 222 45% 18%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 218 32% 93%;
+  --secondary-foreground: 220 34% 25%;
+  --muted: 218 33% 95%;
+  --muted-foreground: 217 17% 40%;
+  --accent: 218 38% 93%;
+  --accent-foreground: 222 42% 15%;
+  --destructive: 353 76% 43%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 217 28% 89%;
+  --input: 217 24% 82%;
   --ring: var(--brand);
   --radius: 0.625rem;
+  --panel-shadow: 0 1px 2px hsl(222 40% 16% / 0.04), 0 4px 14px hsl(222 40% 16% / 0.025);
 
-  --brand: 342 64% 68%;
+  --brand: 340 70% 43%;
   --brand-foreground: 0 0% 100%;
-  --success: 152 60% 38%;
-  --warning: 36 92% 46%;
-  --market-up: 0 72% 52%;
-  --market-down: 152 60% 38%;
+  --success: 155 77% 26%;
+  --warning: 32 97% 32%;
+  --market-up: 356 74% 46%;
+  --market-down: 162 88% 25%;
 
   /* Motion: keep transitions short and consistent site-wide. */
   --motion-fast: 120ms;
@@ -53,40 +49,38 @@
 .dark {
   color-scheme: dark;
 
-  --background: 0 0% 3.9%;
-  --foreground: 0 0% 98%;
-  --card: 0 0% 6.5%;
-  --card-foreground: 0 0% 98%;
-  --popover: 0 0% 6.5%;
-  --popover-foreground: 0 0% 98%;
-  --primary: 0 0% 98%;
-  --primary-foreground: 0 0% 9%;
-  --secondary: 0 0% 14.9%;
-  --secondary-foreground: 0 0% 98%;
-  --muted: 0 0% 14.9%;
-  --muted-foreground: 0 0% 63.9%;
-  --accent: 0 0% 14.9%;
-  --accent-foreground: 0 0% 98%;
-  --destructive: 0 62.8% 50.6%;
-  --destructive-foreground: 0 0% 98%;
-  --border: 0 0% 18%;
-  --input: 0 0% 18%;
+  --background: 221 37% 8%;
+  --foreground: 218 38% 94%;
+  --card: 220 30% 12%;
+  --card-foreground: var(--foreground);
+  --popover: 220 28% 15%;
+  --popover-foreground: var(--foreground);
+  --primary: 217 36% 94%;
+  --primary-foreground: 222 42% 12%;
+  --secondary: 219 23% 22%;
+  --secondary-foreground: 215 35% 91%;
+  --muted: 220 25% 17%;
+  --muted-foreground: 217 19% 70%;
+  --accent: 219 24% 22%;
+  --accent-foreground: 218 38% 94%;
+  --destructive: 355 94% 73%;
+  --destructive-foreground: 221 37% 8%;
+  --border: 218 22% 23%;
+  --input: 217 19% 33%;
   --ring: var(--brand);
 
-  --brand: 342 70% 72%;
-  --brand-foreground: 230 25% 12%;
-  --success: 152 55% 50%;
-  --warning: 38 90% 58%;
-  --market-up: 0 72% 64%;
-  --market-down: 152 55% 50%;
+  --brand: 338 95% 74%;
+  --brand-foreground: 221 37% 8%;
+  --success: 155 61% 58%;
+  --warning: 39 94% 65%;
+  --market-up: 359 97% 71%;
+  --market-down: 161 62% 53%;
 
-  --motion-fast: 120ms;
-  --motion-base: 180ms;
-  --motion-slow: 280ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --panel-shadow: 0 2px 6px hsl(220 50% 2% / 0.18);
 }
 
 @theme inline {
+  --shadow-panel: var(--panel-shadow);
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
 
@@ -158,6 +152,15 @@
     cursor: pointer;
   }
 
+  :where(button, a, summary, [tabindex]):focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
+  }
+
+  :where(table, time, [data-slot='card-title']) {
+    font-variant-numeric: tabular-nums;
+  }
+
   ::selection {
     background: hsl(var(--brand) / 0.22);
   }
@@ -166,7 +169,7 @@
 @layer utilities {
   /* Consistent page shell spacing under Shell main (already px-4/px-6). */
   .page-shell {
-    @apply space-y-6 py-4 sm:py-6;
+    @apply space-y-5 py-4 sm:py-6;
   }
 
   /* Prevent page-level horizontal overflow; tables scroll in their own containers. */
@@ -178,11 +181,16 @@
   }
 
   .research-toolbar {
-    @apply rounded-lg border border-border/60 bg-muted/20 p-3;
+    @apply rounded-xl border bg-card p-3 shadow-panel sm:gap-3;
   }
 
   .research-toolbar > div {
     @apply min-w-0 flex-wrap;
+  }
+
+  [data-slot='table-container'] {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--input)) transparent;
   }
 
   /* Headers set the minimum column width, including labels and help icons.
@@ -216,7 +224,11 @@
     overflow-wrap: anywhere;
   }
 
-  tr:is(:hover, :focus-within) > td.instrument-column {
+  .instrument-column:not(:has(+ .instrument-column)) {
+    box-shadow: 1px 0 hsl(var(--border));
+  }
+
+  tr:is(:hover, :focus-within, [aria-expanded=true]) > td.instrument-column {
     @apply bg-muted;
   }
 
@@ -235,7 +247,7 @@
   }
 
   .surface-card {
-    @apply overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs;
+    @apply overflow-hidden rounded-xl border border-border bg-card shadow-panel;
   }
 
   .page-enter-active,

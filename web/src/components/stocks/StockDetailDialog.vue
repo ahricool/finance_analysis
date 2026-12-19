@@ -207,31 +207,33 @@ function movementClass(value: number | null | undefined): string {
     :open="isOpen"
     @update:open="emit('update:open', $event)"
   >
-    <DialogContent class="flex max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl">
-      <DialogHeader class="shrink-0 p-6 pr-16 text-left">
-        <DialogTitle class="flex flex-wrap items-center gap-2 break-words">
-          <StockIdentity
-            v-if="stockMarket"
-            :code="stock?.code"
-            :name="stock?.name"
+    <DialogContent class="flex max-h-[calc(100dvh-2rem)] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl sm:p-0">
+      <div class="max-h-[40dvh] shrink-0 overflow-y-auto overscroll-contain">
+        <DialogHeader class="p-4 pr-14 text-left sm:px-6 sm:pr-16">
+          <DialogTitle class="flex flex-wrap items-center gap-2 text-lg font-semibold break-words">
+            <StockIdentity
+              v-if="stockMarket"
+              :code="stock?.code"
+              :name="stock?.name"
+            />
+            <span v-else>{{ stock?.code.replace(/\.(CRYPTO|OTHER)$/, '') }}</span>
+            <span
+              class="rounded-lg border border-border/60 bg-background px-2 py-0.5 text-xs text-muted-foreground"
+            >{{ marketName }}</span>
+          </DialogTitle>
+          <DialogDescription>{{ stockMarket ? '查看同一股票或 ETF 的行情、持仓与研究详情；各页签保留各自的数据日期与口径。' : '锚定资产详情；不使用永续合约行情替代标的资产数据。' }}</DialogDescription>
+          <StockIndustryTags
+            v-if="stock && ['CN', 'US'].includes(stock.marketType) && isOpen"
+            :key="stock.code"
+            :code="stock.code"
           />
-          <span v-else>{{ stock?.code.replace(/\.(CRYPTO|OTHER)$/, '') }}</span>
-          <span
-            class="rounded-lg border border-border/60 bg-background px-2 py-0.5 text-xs text-muted-foreground"
-          >{{ marketName }}</span>
-        </DialogTitle>
-        <DialogDescription>{{ stockMarket ? '查看同一股票或 ETF 的行情、持仓与研究详情；各页签保留各自的数据日期与口径。' : '锚定资产详情；不使用永续合约行情替代标的资产数据。' }}</DialogDescription>
-        <StockIndustryTags
-          v-if="stock && ['CN', 'US'].includes(stock.marketType) && isOpen"
-          :key="stock.code"
-          :code="stock.code"
+        </DialogHeader>
+        <OpportunityAlertSwitch
+          v-if="stock && stockMarket && isOpen"
+          :symbol="stock.code"
+          class="mx-4 mb-3 sm:mx-6"
         />
-      </DialogHeader>
-      <OpportunityAlertSwitch
-        v-if="stock && stockMarket && isOpen"
-        :symbol="stock.code"
-        class="mx-4 mb-3 shrink-0 sm:mx-6"
-      />
+      </div>
       <Tabs
         v-model="activeTab"
         class="flex min-h-0 min-w-0 flex-1 flex-col gap-0"
@@ -261,7 +263,7 @@ function movementClass(value: number | null | undefined): string {
           <div
             v-if="!stockMarket"
             data-testid="underlying-empty"
-            class="space-y-6 p-6"
+            class="space-y-6 p-4 sm:p-6"
           >
             <section>
               <h3 class="mb-3 text-sm font-semibold">
@@ -295,18 +297,21 @@ function movementClass(value: number | null | undefined): string {
             :context="detailContext"
             class="p-4 sm:p-6"
           />
-          <OptionsPanel
+          <div
             v-else-if="activeTab === 'options'"
-            :key="stock.code"
-            :symbol="stock.code"
-            :market="stockMarket"
-            :initial-view="optionsView ?? context?.view"
-            :initial-date="optionsDate ?? context?.tradeDate"
-            class="p-6"
-          />
+            class="p-4 sm:p-6"
+          >
+            <OptionsPanel
+              :key="stock.code"
+              :symbol="stock.code"
+              :market="stockMarket"
+              :initial-view="optionsView ?? context?.view"
+              :initial-date="optionsDate ?? context?.tradeDate"
+            />
+          </div>
           <div
             v-else
-            class="space-y-6 p-6"
+            class="space-y-6 p-4 sm:p-6"
           >
             <section>
               <h3 class="mb-3 text-sm font-semibold text-foreground">

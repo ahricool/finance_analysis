@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import EquityChart from '@/components/paper-trade/EquityChart.vue';
@@ -96,29 +97,26 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
 
 <template>
   <div
-    class="space-y-5 py-6"
+    class="space-y-5"
     data-testid="live-trade-page"
   >
-    <header class="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 class="text-3xl font-semibold tracking-tight">
-          实盘交易
-        </h1>
-        <p class="mt-1 text-sm text-muted-foreground">
-          Live Trade · Binance USDⓈ-M
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
-        <span class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-sm font-semibold">Binance · LIVE · 真实账户</span>
-        <Button
-          variant="outline"
-          :disabled="loading || updating"
-          @click="refreshPage"
-        >
-          刷新
-        </Button>
-      </div>
-    </header>
+    <PageHeader
+      title="实盘交易"
+      en="Live Trade · Binance USDⓈ-M"
+    >
+      <template #actions>
+        <div class="flex items-center gap-2">
+          <span class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-1.5 text-sm font-semibold">Binance · LIVE · 真实账户</span>
+          <Button
+            variant="outline"
+            :disabled="loading || updating"
+            @click="refreshPage"
+          >
+            刷新
+          </Button>
+        </div>
+      </template>
+    </PageHeader>
     <TradeAlertSwitch venue="live" />
     <AppApiErrorAlert
       v-if="error"

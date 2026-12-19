@@ -50,7 +50,7 @@ const surprise = computed(() => formatSurprise(payload.value.epsSurprisePct));
       </span>
     </p>
     <p
-      v-if="payload.reportingPeriod || item.title"
+      v-if="payload.reportingPeriod || (item.symbol && item.title)"
       class="mt-1.5 break-words text-sm text-muted-foreground"
     >
       {{ payload.reportingPeriod || item.title }}

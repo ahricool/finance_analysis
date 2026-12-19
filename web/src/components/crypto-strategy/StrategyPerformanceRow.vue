@@ -4,14 +4,15 @@ defineProps<{ metrics: Metric[] }>();
 </script>
 
 <template>
-  <article class="min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm">
+  <article class="surface-card min-w-0">
     <div class="grid items-center gap-5 p-4 sm:p-5 xl:grid-cols-[minmax(12rem,1fr)_minmax(0,3fr)]">
-      <header class="min-w-0 space-y-1.5">
+      <header class="min-w-0 space-y-1.5 xl:border-r xl:pr-4">
         <slot name="identity" />
       </header>
       <dl
         v-if="metrics.length"
-        class="grid grid-cols-2 gap-x-3 gap-y-4 tabular-nums sm:grid-cols-5"
+        class="grid min-w-0 grid-cols-2 gap-x-3 gap-y-4 tabular-nums"
+        :class="metrics.length === 5 ? 'sm:grid-cols-5' : 'sm:grid-cols-4'"
       >
         <div
           v-for="(metric, index) in metrics"

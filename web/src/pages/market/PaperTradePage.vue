@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import TradeAlertSwitch from '@/components/market-data/TradeAlertSwitch.vue';
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
@@ -93,29 +94,26 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
 
 <template>
   <div
-    class="space-y-5 py-6"
+    class="space-y-5"
     data-testid="paper-trade-page"
   >
-    <header class="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 class="text-3xl font-semibold tracking-tight">
-          模拟交易
-        </h1>
-        <p class="mt-1 text-sm text-muted-foreground">
-          Paper Trade · Binance USDⓈ-M Demo Trading
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
-        <span class="rounded-md border border-brand/40 bg-brand/10 px-3 py-1.5 text-sm font-semibold">仅 Binance Demo</span>
-        <Button
-          variant="outline"
-          :disabled="loading"
-          @click="refreshPage"
-        >
-          刷新
-        </Button>
-      </div>
-    </header>
+    <PageHeader
+      title="模拟交易"
+      en="Paper Trade · Binance USDⓈ-M Demo Trading"
+    >
+      <template #actions>
+        <div class="flex items-center gap-2">
+          <span class="rounded-md border border-brand/40 bg-brand/10 px-3 py-1.5 text-sm font-semibold">仅 Binance Demo</span>
+          <Button
+            variant="outline"
+            :disabled="loading"
+            @click="refreshPage"
+          >
+            刷新
+          </Button>
+        </div>
+      </template>
+    </PageHeader>
     <TradeAlertSwitch venue="paper" />
     <AppApiErrorAlert
       v-if="error"

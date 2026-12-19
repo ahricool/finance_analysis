@@ -14,8 +14,8 @@ withDefaults(defineProps<{
 
 <template>
   <header
-    :class="variant === 'page' ? 'md:flex-row md:items-end md:justify-between' : ''"
-    class="flex flex-col gap-4 border-b border-border/60 pb-5"
+    :class="variant === 'page' ? 'md:flex-row md:items-center md:justify-between' : ''"
+    class="flex flex-col gap-4"
   >
     <div class="min-w-0 space-y-2.5">
       <Breadcrumb v-if="section || $slots.breadcrumb">
@@ -31,8 +31,7 @@ withDefaults(defineProps<{
         <div class="flex items-center justify-between gap-4">
           <component
             :is="variant === 'section' ? 'h2' : 'h1'"
-            class="min-w-0 font-semibold tracking-tight text-foreground"
-            :class="variant === 'section' ? 'text-lg' : 'text-2xl sm:text-3xl'"
+            class="min-w-0 text-2xl font-semibold tracking-tight text-foreground sm:text-[1.625rem]"
           >
             {{ title }}
           </component>
@@ -45,14 +44,13 @@ withDefaults(defineProps<{
         </div>
         <p
           v-if="en"
-          class="mt-1 text-xs font-normal tracking-wide text-muted-foreground sm:text-sm"
+          class="mt-1 text-xs font-medium tracking-wide text-muted-foreground"
         >
           {{ en }}
         </p>
         <p
           v-if="description"
-          class="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted-foreground"
-          :class="variant === 'page' && 'sm:text-base'"
+          class="mt-1 max-w-3xl text-sm leading-relaxed text-muted-foreground"
         >
           {{ description }}
         </p>

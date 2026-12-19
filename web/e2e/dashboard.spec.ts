@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { dashboardResponse } from '../tests/fixtures/dashboard';
 
-for (const width of [1280, 1440, 1920]) {
+for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
   for (const theme of ['light', 'dark']) {
     test(`public dashboard at ${width}px in ${theme}`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 1080 });
@@ -19,14 +19,31 @@ for (const width of [1280, 1440, 1920]) {
       await page.goto('/');
       await expect(page).toHaveURL(/\/dashboard$/);
       await expect(page.getByRole('heading', { name: '市场动态', exact: true })).toBeVisible();
-      await expect(page.getByTestId('desktop-main-nav').getByRole('link', { name: '市场动态', exact: true })).toBeVisible();
+      if (width >= 1024) {
+        const nav = page.getByTestId('desktop-main-nav');
+        await expect(nav.getByRole('link', { name: '市场动态', exact: true })).toBeVisible();
+        const last = await nav.getByRole('button', { name: '任务中心' }).boundingBox();
+        const market = await page.getByTestId('global-market-control').boundingBox();
+        expect(last!.x + last!.width).toBeLessThan(market!.x);
+      } else {
+        await expect(page.getByTestId('mobile-nav-trigger')).toBeVisible();
+      }
       await expect(page.getByTestId('dashboard-feed-item')).toHaveCount(8);
       await expect(page.getByTestId('dashboard-feed-item').first()).toContainText('ORCL FY27 Q1');
-      await expect(page.getByText('114,820', { exact: false })).toBeVisible();
+      const structure = page.getByRole('region', { name: 'Market Structure' });
+      await expect(structure.getByText('2.8%', { exact: true })).toHaveCount(2);
+      const metric = structure.locator('summary').first();
+      await metric.click();
+      await expect(structure.getByText(/5D 基准收益/).first()).toBeVisible();
+      await metric.click();
       const regime = page.getByRole('region', { name: '市场环境', exact: true });
       for (const value of ['72.4', '53.2', '趋势 76', '宽度 71', '风险 68', '数据日期 2026-09-18']) {
         await expect(regime).toContainText(value);
       }
+      const rings = regime.locator('circle[stroke-dasharray]');
+      await expect(rings).toHaveCount(2);
+      await expect(rings.first()).toHaveAttribute('stroke-dasharray', '72.4 100');
+      await expect(rings.last()).toHaveAttribute('stroke-dasharray', '53.2 100');
       await expect(page.getByTestId('market-dashboard')).not.toContainText('最大风险敞口');
       const labels = ['Market Structure', '市场环境', '策略变化', 'Latest', "What's Next", 'Model Pulse'];
       let previousBottom = 0;

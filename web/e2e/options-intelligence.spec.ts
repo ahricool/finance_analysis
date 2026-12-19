@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 const score = (value: number | null) => ({ value, method: 'initial_absolute_volume_oi_rules', confidence: 'low', evidence_count: 1, reason: value == null ? 'fresh_real_quotes_unavailable' : null });
-const metric = { symbol: 'AAPL.US', status: 'warming_up', underlying_price: 220, observed_at: '2026-10-07T21:00:00Z',
+const metric = { symbol: 'AAPL.US', name: 'Apple', status: 'warming_up', underlying_price: 220, observed_at: '2026-10-07T21:00:00Z',
   history_days: 0, scores: { bearish_demand: score(null), unusual_activity: score(87), liquidity_risk: score(null) },
   evidence_grade: 'C', limitations: ['quote_timestamp_unknown', 'oi_as_of_unknown'], iv_30d: .31, iv_percentile: null, iv_sample_count: 0,
   skew_30d: null, term_structure: [{ expiration: '2026-11-06', dte: 30, atm_iv: .31, expected_move: 19.55, source: 'yfinance', feed_type: 'delayed', expected_move_method: 'iv_sqrt_act365' }],
@@ -18,13 +18,14 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await page.route('**/api/v1/**', route => {
         const path = new URL(route.request().url()).pathname;
         if (path.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
+        if (path.endsWith('/classification')) return route.fulfill({ json: { memberships: { indices: [], industries: [] } } });
         if (path.endsWith('/options-intelligence')) return route.fulfill({ json: { items: [metric] } });
         if (path.endsWith('/options-intelligence/AAPL.US')) return route.fulfill({ json: { symbol: 'AAPL.US', latest: metric, daily_history: [{ ...metric, trade_date: '2026-10-07', skew_30d: 0.1 }], events: [], analyses: [], reason: null } });
         return route.fulfill({ json: {} });
       });
       await page.goto('/research/options-intelligence');
       await expect(page.getByTestId('options-scanner')).toContainText('AAPL.US');
-      await page.getByRole('button', { name: 'AAPL.US', exact: true }).click();
+      await page.getByRole('button', { name: 'AAPL.US - Apple', exact: true }).click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('tab', { name: '期权', exact: true }).click();
       await dialog.getByTestId('options-data-tab').click();
@@ -60,6 +61,7 @@ test('preview mode reaches the stock detail and hints explain snapshot scores', 
     if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: {
       loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} },
     } });
+    if (url.pathname.endsWith('/classification')) return route.fulfill({ json: { memberships: { indices: [], industries: [] } } });
     const preview = url.searchParams.get('view') === 'preview';
     const data = { ...metric, underlying_price: preview ? 225 : 220, trade_date: '2026-10-07' };
     if (url.pathname.endsWith('/options-intelligence')) return route.fulfill({ json: {
@@ -74,7 +76,7 @@ test('preview mode reaches the stock detail and hints explain snapshot scores', 
   await page.goto('/research/options-intelligence');
   await page.getByTestId('research-mode-preview').click();
   await expect(page.getByTestId('options-scanner')).toContainText('225');
-  await page.getByRole('button', { name: 'AAPL.US', exact: true }).click();
+  await page.getByRole('button', { name: 'AAPL.US - Apple', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('tab', { name: '期权', exact: true }).click();
       await dialog.getByTestId('options-data-tab').click();

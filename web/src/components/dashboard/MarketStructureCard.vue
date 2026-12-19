@@ -13,49 +13,54 @@ const metrics = computed(() => [
   { key: 'breadthDivergence', value: formatPercent(props.snapshot.breadth.breadthDivergence5D),
     state: stateNames[props.snapshot.metrics.states.breadth],
     explanation: '5D 基准收益 − 成分股收益中位数；正值越高，指数领先普通股票越明显。' },
-  { key: 'rotationVelocity', value: `${formatScore(props.snapshot.rotation.rotationVelocity3D)} / 100`,
+  { key: 'rotationVelocity', value: formatScore(props.snapshot.rotation.rotationVelocity3D), scale: true,
     state: stateNames[props.snapshot.metrics.states.rotation ?? ''] ?? '历史不足或成员变化',
     explanation: 'ETF 综合排名与第 3 个历史快照日比较：0 稳定，50 明显轮动，100 完全反转。' },
   { key: 'leadershipConcentration', value: formatPercent(props.snapshot.leadership.leadershipConcentration5D),
     state: 'Top 10% · 5D', explanation: '正收益前 10% 股票占全体正收益之和的比例；描述领涨分布，非市值加权指数贡献。' },
-  { key: 'leadershipHhi', value: `${formatScore(props.snapshot.leadership.leadershipHhi5D)} / 100`,
-    state: '5D · 按样本数归一化', explanation: '正收益份额的平方和归一化到 0–100。均匀上涨为 0，单只股票贡献全部上涨为 100。' },
+  { key: 'leadershipHhi', value: formatScore(props.snapshot.leadership.leadershipHhi5D), scale: true,
+    state: '5D · 样本数归一化', explanation: '正收益份额的平方和归一化到 0–100。均匀上涨为 0，单只股票贡献全部上涨为 100。' },
 ]);
 </script>
 
 <template>
   <div class="space-y-3">
-    <div class="flex justify-between text-sm">
-      <strong>市场结构 · {{ snapshot.market }}</strong>
-      <span class="text-muted-foreground">{{ snapshot.tradeDate }}</span>
-    </div>
     <p
       v-if="snapshot.tradeDate < snapshot.expectedTradeDate"
       class="text-sm text-muted-foreground"
     >
       暂无今日市场结构数据 · 以下为最近正式快照
     </p>
-    <div class="grid grid-cols-2 gap-4">
+    <div class="grid grid-cols-2 gap-3 xl:grid-cols-4">
       <details
         v-for="metric in metrics"
         :key="metric.key"
-        class="group rounded-md border p-3"
+        class="@container group min-w-0 rounded-lg bg-muted/65 p-3 transition-colors open:bg-muted hover:bg-accent"
       >
-        <summary class="flex cursor-pointer list-none items-start gap-1.5 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-          <ChevronRight class="mt-0.5 size-3.5 shrink-0 transition-transform group-open:rotate-90" />
-          <span class="min-w-0 flex-1">
-            <BilingualLabel :label="metric.key" />
-            <strong class="my-2 block text-xl tabular-nums text-foreground">{{ metric.value }}</strong>
-            <span>{{ metric.state }}</span>
+        <summary class="list-none text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
+          <span class="flex min-h-12 items-start justify-between gap-1 @[11rem]:min-h-9">
+            <BilingualLabel
+              :label="metric.key"
+              class="font-medium"
+              wrap
+            />
+            <ChevronRight class="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
           </span>
+          <strong class="mb-1.5 block text-[1.375rem] leading-7 font-semibold tracking-tight tabular-nums text-foreground">
+            {{ metric.value }}<span
+              v-if="metric.scale"
+              class="text-xs font-normal text-muted-foreground"
+            > / 100</span>
+          </strong>
+          <span>{{ metric.state }}</span>
         </summary>
-        <p class="mt-3 pl-5 text-xs leading-5 text-muted-foreground">
+        <p class="mt-3 border-t pt-2 text-xs leading-5 text-muted-foreground">
           {{ metric.explanation }}
         </p>
       </details>
     </div>
-    <details class="text-xs text-muted-foreground">
-      <summary class="cursor-pointer">
+    <details class="text-xs break-words text-muted-foreground">
+      <summary class="w-fit font-medium hover:text-foreground">
         范围与广度明细
       </summary>
       <p class="mt-2 leading-6">

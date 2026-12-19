@@ -33,14 +33,14 @@ defineEmits<{
 
 <template>
   <TableHead
-    :class="cn('whitespace-nowrap px-4 py-3 font-medium', props.class, props.align === 'right' ? 'text-right' : 'text-left')"
+    :class="cn('whitespace-nowrap px-4 py-3', props.class, props.align === 'right' ? 'text-right' : 'text-left')"
     :aria-sort="active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none'"
   >
     <div class="flex min-w-max items-center gap-1">
       <button
         type="button"
         class="flex shrink-0 items-center gap-1.5 transition-colors hover:text-foreground"
-        :class="props.align === 'right' ? 'ml-auto' : ''"
+        :class="[props.align === 'right' && 'ml-auto', active && 'text-brand']"
         @click="$emit('sort')"
       >
         <BilingualLabel

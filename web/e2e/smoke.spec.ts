@@ -173,7 +173,8 @@ test.describe('web smoke', () => {
         await expect(logo).toBeHidden();
         await expect(desktopNav.getByRole('link', { name: '时间线' })).toHaveAttribute('aria-current', 'page');
         await expect(desktopNav.getByRole('button', { name: '市场', exact: true })).toBeVisible();
-        await expect(desktopNav.getByRole('link', { name: '策略' })).toBeVisible();
+        await desktopNav.getByRole('button', { name: '策略', exact: true }).click();
+        await expect(page.getByRole('menuitem', { name: '策略模拟' })).toHaveAttribute('href', '/strategies');
         return;
       }
 
@@ -183,14 +184,14 @@ test.describe('web smoke', () => {
       const marketGroup = drawer.getByRole('list', { name: '市场', exact: true });
       const researchGroup = drawer.getByRole('list', { name: '研究', exact: true });
       const timeline = drawer.getByRole('link', { name: '时间线', exact: true });
-      const strategies = drawer.getByRole('link', { name: '策略', exact: true });
+      const strategies = drawer.getByRole('list', { name: '策略', exact: true });
       await expect(timeline).toHaveAttribute('aria-current', 'page');
       await expect(marketGroup.getByRole('link', { name: '时间线' })).toHaveCount(0);
       await expect(researchGroup.getByRole('link', { name: '策略' })).toHaveCount(0);
       const heatmap = marketGroup.getByRole('link', { name: '热力图' });
       await expect(heatmap).toBeVisible();
       await expect(researchGroup).toBeVisible();
-      await expect(strategies).toBeAttached();
+      await expect(strategies.getByRole('link', { name: '策略模拟' })).toHaveAttribute('href', '/strategies');
       // Measure in one browser frame so the drawer's opening animation cannot skew the comparison.
       const { marketBox, timelineBox, researchBox, strategiesBox } = await drawer.evaluate(nav => {
         const box = (selector: string) => {
@@ -201,7 +202,7 @@ test.describe('web smoke', () => {
           marketBox: box('a[href="/market/heatmap"]'),
           timelineBox: box('a[href="/timeline"]'),
           researchBox: box('[aria-labelledby="mobile-nav-research"]'),
-          strategiesBox: box('a[href="/strategies"]'),
+          strategiesBox: box('#mobile-nav-strategies'),
         };
       });
       expect(marketBox.x).toBeGreaterThan(timelineBox.x);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ChevronsDownUp, ChevronsUpDown } from 'lucide-vue-next';
 import ChartPeriodSelector from './ChartPeriodSelector.vue';
 import { computed, provide, ref, watch } from 'vue';
 import { useElementSize } from '@vueuse/core';
@@ -24,7 +25,7 @@ provide(expansionKey, expansion);
 <template>
   <div
     v-if="charts"
-    class="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/25 px-3 py-2"
+    class="flex flex-wrap items-center justify-between gap-2 border-b bg-card px-3 py-2"
     aria-label="表格 K 线"
     role="toolbar"
   >
@@ -34,14 +35,14 @@ provide(expansionKey, expansion);
         variant="outline"
         @click="expansion.setAll(true)"
       >
-        全部展开
+        <ChevronsUpDown />全部展开
       </Button>
       <Button
         size="sm"
         variant="outline"
         @click="expansion.setAll(false)"
       >
-        全部收起
+        <ChevronsDownUp />全部收起
       </Button>
     </div>
     <ChartPeriodSelector v-model="tableChartPeriod" />

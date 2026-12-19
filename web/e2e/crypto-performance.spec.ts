@@ -36,18 +36,23 @@ for (const view of ['simulation', 'strategy']) {
       }
       if (url.pathname === '/api/v1/crypto/simulation') { runtimeRequests++; return route.fulfill({ json: { initial_equity: 1000, items } }); }
       if (url.pathname === '/api/v1/crypto/strategy/backtests') return route.fulfill({ json: { items: items.map(i => ({
-        ...i, research: { cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '原生 Top-3' },
+        ...i, research: { fixed_1x_cagr_pct: 21.28, fixed_1x_max_dd_pct: 7.26, cagr_pct: 48.35, max_dd_pct: 10.57, sharpe: 2.07, calmar: 4.57, eval_minutes: 240, scope: '原生 Top-3' },
       })) } });
       return route.fulfill({ json: dashboardResponse(url) });
     });
     await page.goto('/crypto/' + view);
-    const rows = page.locator('article').filter({ has: page.getByText(view === 'strategy' ? '年化收益率' : '累计年化收益率', { exact: true }) });
+    const rows = page.locator('article').filter({ has: page.getByText(view === 'strategy' ? '灵活年化' : '累计年化收益率', { exact: true }) });
     await expect(rows).toHaveCount(3);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 960 });
       await expect(rows.first().getByText(view === 'strategy' ? '+48.35%' : '+10.00%', { exact: true })).toHaveCount(view === 'strategy' ? 1 : 2);
-      await expect(rows.first().getByText(view === 'strategy' ? '回测净收益' : '累计盈亏', { exact: true })).toBeVisible();
-      await expect(rows.first().getByText(view === 'strategy' ? '最大回撤' : '运行时间', { exact: true })).toBeVisible();
+      await expect(rows.first().getByText(view === 'strategy' ? '固定 1× 年化' : '累计盈亏', { exact: true })).toBeVisible();
+      await expect(rows.first().getByText(view === 'strategy' ? '灵活最大回撤' : '运行时间', { exact: true })).toBeVisible();
+      if (view === 'strategy') {
+        for (const text of ['+21.28%', '固定 1× 最大回撤', '7.26%', '10.57%']) {
+          await expect(rows.first().getByText(text, { exact: true })).toBeVisible();
+        }
+      }
       const bounds = await rows.evaluateAll(nodes => nodes.map(n => {
         const box = n.getBoundingClientRect();
         return { left: box.left, top: box.top, bottom: box.bottom, width: box.width };
