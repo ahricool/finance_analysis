@@ -987,7 +987,9 @@ def _fill_alert(session, strategy, now, before):
     ])
 
 
-def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligible=None):
+def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligible=None, stop=None):
+    if stop is not None and stop.is_set():
+        return
     with DatabaseManager.get_instance().session_scope() as session:
         if eligible is not None:
             session.info["eligible_symbols"] = eligible
@@ -1004,7 +1006,8 @@ def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligib
         publish_allocation(session, strategy, now)
         venue_model.advance_detached(session, strategy, snapshots, now)
         message = _fill_alert(session, strategy, now, before) if before is not None else None
-    alerts.push(message)
+    if stop is None or not stop.is_set():
+        return alerts.push(message)
 
 
 def _open_simulation_symbols() -> set[str]:
@@ -1155,24 +1158,40 @@ async def load_market_snapshots(
 
 
 async def run(redis, stop):
+    deliveries = set()
     refresher = asyncio.create_task(_HOURLY_CACHE.run(stop))
     try:
         while not stop.is_set():
             start = time.monotonic()
             try:
                 symbols, eligible = await _shared_symbols()
+                if stop.is_set():
+                    break
                 _HOURLY_CACHE.set_symbols(symbols)
                 now = time.time_ns() // 1_000_000
                 snapshots = await load_market_snapshots(redis, symbols, now, include_hourly=True)
+                if stop.is_set():
+                    break
                 tasks = [
-                    asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible)
+                    asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible, stop)
                     for strategy in SIMULATION_CATALOG
                 ]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
+                # The notification executor is shared. Join only futures
+                # submitted by this runtime, including siblings of a failed settlement.
+                for result in results:
+                    if result is not None and not isinstance(result, BaseException):
+                        delivery = asyncio.wrap_future(result)
+                        deliveries.add(delivery)
+                        delivery.add_done_callback(deliveries.discard)
                 for strategy, result in zip(SIMULATION_CATALOG, results):
                     if isinstance(result, Exception):
+                        if stop.is_set():
+                            raise result
                         logger.error("Contract simulation %s failed", strategy, exc_info=result)
             except Exception:
+                if stop.is_set():
+                    raise
                 logger.exception("Contract simulation cycle failed")
             try:
                 await asyncio.wait_for(stop.wait(), max(0, INTERVAL_SECONDS - (time.monotonic() - start)))
@@ -1181,6 +1200,7 @@ async def run(redis, stop):
     finally:
         refresher.cancel()
         await asyncio.gather(refresher, return_exceptions=True)
+        await asyncio.gather(*deliveries)
 
 
 def overview():

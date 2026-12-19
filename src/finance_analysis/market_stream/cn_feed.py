@@ -7,6 +7,7 @@ from datetime import timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
+from finance_analysis.core.shutdown import pause
 from finance_analysis.core.time import utc_now
 from finance_analysis.integrations.market_data import MarketDataService
 from finance_analysis.integrations.market_data.config import CN_STREAM_MINUTE_PROVIDERS
@@ -40,10 +41,14 @@ class CnQuoteFeed:
                 await self.owner._remove_symbol_state(symbol)
         self.targets = targets
         for symbol in targets:
+            if self.owner.stop_event.is_set():
+                return
             if symbol in self.states:
                 continue
             cached = await self.owner.repository.get_recent_bars(symbol, self.owner.config.bar_limit)
             current = await self.owner.repository.get_current_candle(symbol)
+            if self.owner.stop_event.is_set():
+                return
             if any(
                 bar.sampled or bar.source not in CN_STREAM_MINUTE_PROVIDERS
                 for bar in [*cached, *([current] if current is not None else [])]
@@ -77,7 +82,7 @@ class CnQuoteFeed:
                 self.healthy = False
                 logger.warning("CN 批量行情采集失败", exc_info=True)
             elapsed = asyncio.get_running_loop().time() - started
-            await asyncio.sleep(max(1, 5 - elapsed))
+            await pause(self.owner.stop_event, max(1, 5 - elapsed))
 
     async def tick(self):
         now = utc_now()
@@ -91,6 +96,8 @@ class CnQuoteFeed:
         self.healthy = not bool(getattr(result, "failed_symbols", {}))
         now = utc_now()
         for symbol, quote in result.data.items():
+            if self.owner.stop_event.is_set():
+                return
             if symbol not in self.targets or symbol not in requested:
                 continue
             # A successful HTTP request is not evidence of a fresh market observation.
@@ -130,7 +137,7 @@ class CnQuoteFeed:
                 self.minute_healthy = False
                 logger.warning("CN 原生分钟线采集失败", exc_info=True)
             elapsed = asyncio.get_running_loop().time() - started
-            await asyncio.sleep(max(1, self.owner.config.cn_minute_poll_seconds - elapsed))
+            await pause(self.owner.stop_event, max(1, self.owner.config.cn_minute_poll_seconds - elapsed))
 
     async def tick_minutes(self):
         if not self.targets:
@@ -175,6 +182,8 @@ class CnQuoteFeed:
         )
         self.minute_healthy = not bool(result.failed_symbols or result.missing_symbols)
         for symbol, state in owners.items():
+            if self.owner.stop_event.is_set():
+                return
             if self.states.get(symbol) is not state:
                 continue  # Removed/re-added while the HTTP request was running.
             if not active and expected is not None and now - expected > timedelta(minutes=3):
@@ -243,6 +252,8 @@ class CnQuoteFeed:
                 )
                 state.last_candle_at = received_at
                 state.error = None
+                if self.owner.lease_lost:
+                    return
                 persisted = False
                 try:
                     await self.owner.repository.replace_intraday_bars(symbol, candles)
@@ -251,6 +262,8 @@ class CnQuoteFeed:
                     persisted = True
                 except Exception:
                     self.owner.redis_degraded = True
+                    if self.owner.stop_event.is_set():
+                        self.owner.shutdown.failed = True
                     state.error = "minute snapshot cache unavailable"
                     logger.warning("CN 分钟快照写入失败: symbol=%s", symbol, exc_info=True)
                 await self.owner._update_trend_state(symbol, "CN", as_of=end)

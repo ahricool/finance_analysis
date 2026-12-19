@@ -248,3 +248,26 @@ async def test_taker_range_parameters_and_source_timestamp(monkeypatch):
     params = client.market_get.await_args.args[1]
     assert params["startTime"] == T and params["endTime"] == T + 1000
     assert saved.call_args.args[-1] == {T: {"source_time": T - metrics.STEP, "buy": 5, "sell": 2, "ratio": 2.5}}
+
+
+@pytest.mark.asyncio
+async def test_liquidity_reader_cannot_resume_when_cleanup_masks_cancel(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(repo, "contracts", lambda: [{"symbol": S}])
+    started = asyncio.Event()
+
+    async def read(*_):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            raise OSError("transport cleanup failed")
+
+    client = Mock(market_get=AsyncMock(side_effect=read))
+    task = asyncio.create_task(sync.liquidity_loop(Mock(get=AsyncMock(return_value=None)), client))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(OSError, match="transport cleanup"):
+        await asyncio.wait_for(task, 1)
+    client.market_get.assert_awaited_once()

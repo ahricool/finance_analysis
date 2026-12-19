@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import websockets
 from redis.exceptions import RedisError
 
+from finance_analysis.core.shutdown import bounded_io, interruptible_read, pause, join_thread
 from finance_analysis.crypto_strategy import execution
 from finance_analysis.crypto_strategy.simulation import current_strategy_symbols
 from finance_analysis.database.repositories import contracts, paper_trade as repo
@@ -32,12 +33,14 @@ def ms(iso):
 
 
 async def db(fn, *args):
-    return await asyncio.to_thread(fn, *args)
+    return await join_thread(fn, *args)
 
 
 class PaperRuntime:
-    def __init__(self, redis, client, leader):
+    def __init__(self, redis, client, leader, stop_event=None):
         self.redis, self.client, self.leader = redis, client, leader
+        self.stop = stop_event or asyncio.Event()
+        self.gate = execution.ExecutionGate(leader, self.stop)
         self.changed = asyncio.Event()
         self.stream_connected = False
         self.rules = []
@@ -132,34 +135,43 @@ class PaperRuntime:
         # Do not use the default WebSocket logger, which can include listenKey URLs.
         quiet = logging.getLogger("paper_trade.private_stream")
         quiet.disabled = True
-        while True:
+        while not self.stop.is_set():
             try:
+                if not await self.gate.renew():
+                    return
                 listen_key = (await self.client.listen())["listenKey"]
+                if self.stop.is_set():
+                    return
                 async with websockets.connect(f"{WS}/private/ws/{listen_key}", logger=quiet, open_timeout=10) as ws:
                     self.stream_connected = True
                     self.changed.set()
                     renew_at = time.monotonic() + 1800
-                    while True:
+                    while not self.stop.is_set():
                         if time.monotonic() >= renew_at:
+                            if not await self.gate.renew():
+                                return
                             await self.client.listen("PUT")
                             renew_at = time.monotonic() + 1800
-                        try:
-                            event = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
-                        except TimeoutError:
+                        raw = await interruptible_read(self.stop, ws.recv, 30)
+                        if raw is None:
                             continue
+                        event = json.loads(raw)
                         if event.get("e") == "listenKeyExpired":
                             break
                         await self.stream_event(event)
             except Exception:
+                if self.stop.is_set():
+                    raise
                 logger.warning("Binance Demo user stream unavailable; REST reconciliation remains active")
             finally:
                 self.stream_connected = False
                 self.changed.set()
-            await asyncio.sleep(5)
+            await pause(self.stop, 5)
 
     async def history(self, symbol, kind, start, end):
         # Binance limits REST history windows to seven days. A saturated page
         # is split by time; if indivisible, block execution rather than lose fills.
+        self.gate.check()
         rows = await self.client.history(symbol, kind, startTime=start, endTime=end, limit=1000)
         if len(rows) < 1000:
             await db(repo.put_records, kind, rows)
@@ -173,10 +185,15 @@ class PaperRuntime:
     async def sync(self):
         self.basic_view = None
         sync_started = now_ms()
+        self.gate.check()
         await self.client.sync_clock()
+        self.gate.check()
         account = await self.client.account()
+        self.gate.check()
         positions = await self.client.positions()
+        self.gate.check()
         balances = await self.client.balances()
+        self.gate.check()
         alias = next((b.get("accountAlias") for b in balances if b.get("accountAlias")), None)
         try:
             await db(repo.bind_account, alias)
@@ -195,9 +212,12 @@ class PaperRuntime:
             "synced_at": datetime.now(timezone.utc).isoformat(),
             "complete": False,
         }
+        self.gate.check()
         configuration = await self.client.configuration()
+        self.gate.check()
         configs = await self.client.symbol_config()
         if not self.rules or time.monotonic() - self._rules_loaded_at >= 600.0:
+            self.gate.check()
             self.rules = await self.client.rules()
             self._rules_loaded_at = time.monotonic()
         supported = usdt_perpetual_symbols(self.rules)
@@ -218,6 +238,7 @@ class PaperRuntime:
             demo_symbols=demo_symbols,
             shared_symbols=[r["symbol"] for r in shared],
         )
+        self.gate.check()
         orders = [
             {**repo.normalize_ids(r), "source": "EXTERNAL"}
             for r in await self.client.open_orders()
@@ -225,6 +246,7 @@ class PaperRuntime:
         ]
         await db(repo.put_records, "order", orders)
         self.basic_view["open_orders"] = orders
+        self.gate.check()
         algos = [
             {**repo.normalize_ids(r), "source": "EXTERNAL"}
             for r in await self.client.open_orders(True)
@@ -242,6 +264,7 @@ class PaperRuntime:
         for lower, upper in windows:
             page = 1
             while True:
+                self.gate.check()
                 income = await self.client.income(startTime=lower, endTime=upper, limit=1000, page=page)
                 await db(
                     repo.put_records, "income", [r for r in income if not r.get("symbol") or r["symbol"] in supported]
@@ -277,15 +300,14 @@ class PaperRuntime:
                     for lower, upper in windows:
                         await self.history(sym, kind, lower, upper)
 
+        self.gate.check()
         tasks = [asyncio.create_task(_fetch_symbol_history(symbol)) for symbol in sorted(symbols & supported)]
-        try:
-            await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
+        # One failure must not orphan another symbol's database thread.
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, execution.Stopping):
+                raise result
+        self.gate.check()
         for old in previous_orders:
             algo = "algoId" in old
             field = "clientAlgoId" if algo else "clientOrderId"
@@ -297,6 +319,7 @@ class PaperRuntime:
                 )
             ):
                 try:
+                    self.gate.check()
                     row = await self.client.query(old["symbol"], old[field], algo)
                     await db(repo.put_records, "algo" if algo else "order", [row])
                 except DemoError as exc:
@@ -305,6 +328,7 @@ class PaperRuntime:
         funding = {}
         for symbol in {p["symbol"] for p in positions}:
             try:
+                self.gate.check()
                 funding[symbol] = await self.client.funding(symbol)
             except DemoError:
                 # Rate display is optional; accounting uses actual income.
@@ -333,6 +357,7 @@ class PaperRuntime:
             "strategy_symbols": await db(current_strategy_symbols, "paper", demo_symbols),
             "demo_symbols": demo_symbols,
         }
+        self.gate.check()
         await db(repo.save_snapshot, self.view)
         for symbol, generation in event_symbols.items():
             if self.event_symbols.get(symbol) == generation:
@@ -343,15 +368,20 @@ class PaperRuntime:
     async def run(self):
         stream = None
         try:
-            while True:
+            while not self.stop.is_set():
                 try:
                     view = await self.sync()
+                    self.gate.check()
                     if stream is None:
                         stream = asyncio.create_task(self.stream())
                     await self.connection("CONNECTED")
-                    if await execution.run_cycle("paper", self.client, self.leader, view, self.rules):
+                    if await execution.run_cycle("paper", self.client, self.gate, view, self.rules):
                         self.changed.set()
+                except execution.Stopping:
+                    break
                 except DemoError as exc:
+                    if self.stop.is_set():
+                        raise
                     if self.basic_view:
                         await db(repo.save_snapshot, self.basic_view)
                     self._rules_loaded_at = 0.0
@@ -362,8 +392,10 @@ class PaperRuntime:
                     )
                     await self.connection(state, str(exc))
                     if exc.code in {418, 429, -1003}:
-                        await asyncio.sleep(60)
+                        await pause(self.stop, 60)
                 except Exception as exc:
+                    if self.stop.is_set():
+                        raise
                     if self.basic_view:
                         await db(repo.save_snapshot, self.basic_view)
                     logger.warning("Binance Demo reconciliation failed")
@@ -371,29 +403,34 @@ class PaperRuntime:
                         "DEGRADED" if self.basic_view else "UNAVAILABLE",
                         str(exc) if isinstance(exc, ValueError) and str(exc).isupper() else "RECONCILIATION_FAILED",
                     )
-                try:
-                    await asyncio.wait_for(self.changed.wait(), timeout=20)
-                except TimeoutError:
-                    pass
+                await interruptible_read(self.stop, self.changed.wait, 20)
                 self.changed.clear()
-                await asyncio.sleep(2)
+                await pause(self.stop, 2)
         finally:
             if stream:
-                stream.cancel()
-                await asyncio.gather(stream, return_exceptions=True)
+                if not self.stop.is_set():
+                    stream.cancel()
+                    await asyncio.gather(stream, return_exceptions=True)
+                else:
+                    await stream
 
 
-async def run_paper_trade(redis, leader):
+async def run_paper_trade(redis, leader, stop_event=None):
+    stop = stop_event or asyncio.Event()
+    if stop.is_set():
+        return
     config = DemoConfig.from_env()
     if config.status != "CONFIGURED":
         return
     client = DemoClient(config)
     try:
-        while True:
+        while not stop.is_set():
             try:
-                await PaperRuntime(redis, client, leader).run()
+                await PaperRuntime(redis, client, leader, stop).run()
             except Exception:
+                if stop.is_set():
+                    raise
                 logger.warning("Binance Demo runtime stopped unexpectedly; reconnecting")
-                await asyncio.sleep(10)
+                await pause(stop, 10)
     finally:
-        await client.close()
+        await bounded_io(client.close())

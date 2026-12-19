@@ -41,7 +41,7 @@ async def test_service_request_stop_is_graceful_and_heartbeat_has_ttl(monkeypatc
     monkeypatch.setattr(paper, "run_paper_trade", forbidden)
     monkeypatch.setattr(live, "run_live_monitor", forbidden)
     from finance_analysis.contracts import service as contracts
-    monkeypatch.setattr(contracts, 'run_collector', lambda redis: asyncio.sleep(3600))
+    monkeypatch.setattr(contracts, 'run_collector', lambda redis, **kwargs: asyncio.sleep(3600))
     from finance_analysis.database.session import DatabaseManager
     monkeypatch.setattr(DatabaseManager, 'get_instance', lambda: None)
     FakeStreamingClient.instances.clear()
@@ -181,3 +181,45 @@ async def test_redis_flush_failure_is_retried_without_stopping_service() -> None
     assert "AAPL.US" not in service.pending_quotes
     service.request_stop()
     await asyncio.wait_for(task, timeout=0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["command", "contention", "takeover", "disconnect"])
+async def test_cache_error_isolation_requires_known_outcome_and_ownership(monkeypatch, case):
+    from redis.exceptions import ResponseError, WatchError
+    from finance_analysis.market_stream.leader_lock import CacheWriteError, ElectedRedis
+    from tests.market_stream.fakes import FakePipeline
+
+    redis = FakeRedis()
+    service = MarketStreamService(config=MarketStreamConfig(redis_url="redis://fake"),
+                                  repository=RealtimeStateRepository(redis))
+    lock = service.leader_lock
+    assert await lock.acquire()
+    cache = ElectedRedis(lock)
+    attempts = 0
+    original = FakePipeline.execute
+
+    async def fail(pipe):
+        nonlocal attempts
+        attempts += 1
+        if case == "command":
+            raise ResponseError("WRONGTYPE")
+        if case == "disconnect":
+            raise WatchError("Connection lost while watching")
+        if case == "takeover" and attempts == 3:
+            redis.strings[lock.key] = "successor"
+        raise WatchError("Watched variable changed.")
+
+    monkeypatch.setattr(FakePipeline, "execute", fail)
+    safe = case in ("command", "contention")
+    with pytest.raises(CacheWriteError if safe else RuntimeError):
+        await cache.hset("auxiliary", "field", "value")
+    assert attempts == (3 if case in ("contention", "takeover") else 1)
+    assert lock.fenced == service.stop_event.is_set() == (not safe)
+    monkeypatch.setattr(FakePipeline, "execute", original)
+    if safe:
+        assert await cache.set("other", "ok")
+    else:
+        with pytest.raises(RuntimeError):
+            await cache.set("other", "blocked")
+        assert await redis.get("other") is None

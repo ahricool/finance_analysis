@@ -396,3 +396,37 @@ def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history(poo
                 assert connection.exec_driver_sql(f"SELECT enabled, leverage_mode FROM {env}_trade_control").one() == (1, "fixed")
         command.downgrade(config, "0116_us_contract_pool")
         assert "leverage_mode" not in {c["name"] for c in inspect(engine).get_columns("live_trade_control")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flush_fails", [False, True])
+async def test_shutdown_during_disconnect_distinguishes_reader_error_from_flush_failure(flush_fails):
+    import asyncio
+
+    collector = service.ContractCollector(Mock(), Mock())
+    collector.load = AsyncMock()
+    collector.receive_group = AsyncMock(side_effect=OSError("disconnected before shutdown"))
+    collector.repair_all = AsyncMock(return_value=None)
+    flushing = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def finish_writer(finishing):
+        await finishing.wait()
+        flushing.set()
+        await finish.wait()
+        if flush_fails:
+            raise RuntimeError("writer failed")
+
+    collector.flush_loop = finish_writer
+    collector.symbols = AsyncMock(return_value={"BTCUSDT"})
+    task = asyncio.create_task(collector.run_session({"BTCUSDT"}))
+    await asyncio.wait_for(flushing.wait(), 2)
+    task.cancel()
+    await asyncio.sleep(0)
+    finish.set()
+    if flush_fails:
+        with pytest.raises(RuntimeError, match="writer failed"):
+            await task
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await task

@@ -94,7 +94,7 @@ async def test_trader_owns_independent_lease_and_stops_exchange_modules(monkeypa
     async def exchange(name):
         started.add(name)
         try:
-            await asyncio.Event().wait()
+            await service.stop_event.wait()
         finally:
             stopped.add(name)
 
@@ -103,6 +103,7 @@ async def test_trader_owns_independent_lease_and_stops_exchange_modules(monkeypa
         await service.stop_event.wait()
         stopped.add("simulation")
 
+    monkeypatch.setattr(service, "_fill_alerts", AsyncMock())
     monkeypatch.setattr(service, "_run_options", options)
     monkeypatch.setattr(service, "_run_simulation", simulation)
     monkeypatch.setattr(service, "_run_paper", lambda: exchange("paper"))
@@ -147,7 +148,7 @@ async def test_trader_stops_on_lease_loss(monkeypatch):
     )
     assert await service.leader.acquire()
     await redis.set(keys.TRADER_LEADER_LOCK_KEY, "other")
-    monkeypatch.setattr(service, "_pause", AsyncMock())
+    monkeypatch.setattr("finance_analysis.trader.service.pause", AsyncMock(return_value=False))
     await service._renew()
     assert service.failed and service.stop_event.is_set()
 
@@ -254,3 +255,20 @@ async def test_cache_eviction_keeps_required_symbols_and_pending_tasks():
     pending["in_flight"].set_result(None)
     _discard_finished_symbols(pending, cache, ("active", "has_position"))
     assert set(cache) == set(pending) == {"active", "has_position"}
+
+
+def test_daemon_database_waits_respect_explicit_libpq_options(monkeypatch):
+    import os
+    from finance_analysis.core.shutdown import configure_daemon_database
+
+    monkeypatch.delenv("PGCONNECT_TIMEOUT", raising=False)
+    monkeypatch.delenv("PGOPTIONS", raising=False)
+    configure_daemon_database()
+    assert os.environ["PGCONNECT_TIMEOUT"] == "10"
+    assert "lock_timeout=30000" in os.environ["PGOPTIONS"]
+    assert "statement_timeout=120000" in os.environ["PGOPTIONS"]
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "7")
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=60000")
+    configure_daemon_database()
+    assert os.environ["PGCONNECT_TIMEOUT"] == "7"
+    assert os.environ["PGOPTIONS"] == "-c statement_timeout=60000"

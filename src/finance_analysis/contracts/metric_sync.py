@@ -4,6 +4,7 @@ import json
 import logging
 import time
 
+from finance_analysis.core.shutdown import join_thread
 from finance_analysis.contracts.metrics import DAY, ENDPOINTS, HOUR, MINUTE, STEP, aligned, normalize
 from finance_analysis.contracts.metrics import LIST_METRIC_MAX_AGE, list_metrics, price_buckets, summarize_hour
 from finance_analysis.contracts.service import key, now_ms, read_json
@@ -28,7 +29,7 @@ async def collect(redis, client, symbol, source, start, end, recent):
                 bars = await client.klines(symbol, "1m", first, limit=(last - first) // MINUTE, end=last - 1)
             except Exception:
                 # Preserve independently confirmed cache buckets through a REST outage.
-                await asyncio.to_thread(repo.save_samples, symbol, source, samples)
+                await join_thread(repo.save_samples, symbol, source, samples)
                 raise
             samples.update(price_buckets(bars, missing[0], last, "binance_rest_1m"))
     else:
@@ -38,7 +39,7 @@ async def collect(redis, client, symbol, source, start, end, recent):
             "endTime": min(now_ms(), end + STEP - 1), "limit": (end - start) // STEP + 2,
         }, private_stats=source.startswith("top_"))
         samples = normalize(source, raw, symbol, start, end)
-    await asyncio.to_thread(repo.save_samples, symbol, source, samples)
+    await join_thread(repo.save_samples, symbol, source, samples)
     return samples.keys()
 
 
@@ -62,8 +63,12 @@ async def latest(redis, client, symbols, end):
                     else:
                         statuses[source] = "partial" if set(missing).difference(found) else "ok"
                 except PermissionError:
+                    if asyncio.current_task().cancelling():
+                        raise
                     statuses[source] = "unauthorized"
                 except Exception as exc:
+                    if asyncio.current_task().cancelling():
+                        raise
                     statuses[source] = error_status(exc)
             span = HOUR + LIST_METRIC_MAX_AGE
             rows = await asyncio.to_thread(repo.metric_history, symbol, end - span, end, span // STEP + 1)
@@ -126,6 +131,8 @@ async def latest_loop(redis, client, ready):
                     due[symbol] = min(end + STEP, now_ms() + MINUTE) if symbol in pending else end + STEP
             ready.set()
         except Exception:
+            if asyncio.current_task().cancelling():
+                raise
             logger.exception("Contract statistics cycle failed")
         await asyncio.sleep(5)
 
@@ -145,10 +152,14 @@ async def backfill_loop(redis, client, ready):
                         await backfill_page(redis, client, *job, aligned(now_ms()))
                         retry_after.pop(job, None)
                     except Exception as exc:
+                        if asyncio.current_task().cancelling():
+                            raise
                         if not isinstance(exc, PermissionError):
                             error_status(exc)
                         retry_after[job] = time.monotonic() + 300
         except Exception:
+            if asyncio.current_task().cancelling():
+                raise
             logger.exception("Contract statistics backfill failed")
         await asyncio.sleep(15)
 
@@ -197,6 +208,8 @@ async def liquidity_loop(redis, client):
                 try:
                     books = await client.market_get("/fapi/v1/ticker/bookTicker")
                 except Exception as exc:
+                    if asyncio.current_task().cancelling():
+                        raise
                     error_status(exc)
                     books = []
                 for item in books:
@@ -204,6 +217,8 @@ async def liquidity_loop(redis, client):
                         try:
                             await cache_fresh(redis, item["symbol"], "book", book_snapshot(item), 60)
                         except (KeyError, ValueError):
+                            if asyncio.current_task().cancelling():
+                                raise
                             continue
                 for symbol in sorted(symbols):
                     if await redis.get(key(symbol, "depth-demand")):
@@ -211,7 +226,11 @@ async def liquidity_loop(redis, client):
                             item = await client.market_get("/fapi/v1/depth", {"symbol": symbol, "limit": 10})
                             await cache_fresh(redis, symbol, "depth", depth_snapshot(item), 15)
                         except Exception as exc:
+                            if asyncio.current_task().cancelling():
+                                raise
                             error_status(exc)
         except Exception as exc:
+            if asyncio.current_task().cancelling():
+                raise
             error_status(exc)
         await asyncio.sleep(max(1, 5 - (time.monotonic() - tick)))

@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Iterable
 
+from finance_analysis.core.shutdown import Shutdown, bounded_io, pause
 from finance_analysis.core.time import utc_now
 from finance_analysis.intraday_options.config import SYMBOLS as INTRADAY_OPTION_SYMBOLS
 from finance_analysis.integrations.market_data.providers.longbridge.normalizer import MarketEvent, event_to_candle
@@ -26,7 +27,7 @@ from finance_analysis.market_stream.config import (
     market_trading_date,
     us_minute_cutoff,
 )
-from finance_analysis.market_stream.leader_lock import LeaderLock
+from finance_analysis.market_stream.leader_lock import ElectedRedis, LeaderLock, service_redis
 from finance_analysis.market_stream.patterns.detector import calculate_pattern_state
 from finance_analysis.market_stream.patterns.features import quote_updates_preview_bar
 from finance_analysis.market_stream.patterns.models import PatternState
@@ -93,8 +94,8 @@ class MarketStreamService:
         history_loader: Any | None = None,
     ) -> None:
         self.config = config or MarketStreamConfig.from_env()
-        self.repository = repository or RealtimeStateRepository.from_url(
-            self.config.redis_url,
+        self.repository = repository or RealtimeStateRepository(
+            service_redis(self.config.redis_url),
             bar_limit=self.config.bar_limit,
             removed_ttl_seconds=self.config.removed_symbol_cache_ttl_seconds,
             retain_session=True,
@@ -126,7 +127,11 @@ class MarketStreamService:
         self.last_event_at: datetime | None = None
         self.redis_degraded = False
         self.subscription_reconcile_task = None
-        self.stop_event = asyncio.Event()
+        self.shutdown = Shutdown("Streamer")
+        self.stop_event = self.shutdown.stop
+        self.lease_lost = False
+        self.background = []
+        self._background_stopped = False
         self.instance_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         self.warmup_semaphore = asyncio.Semaphore(self.config.warmup_concurrency)
         self.manager = SubscriptionManager(
@@ -147,7 +152,12 @@ class MarketStreamService:
         self.leader_lock = LeaderLock(
             self.repository.redis,
             ttl_seconds=self.config.leader_lock_ttl_seconds,
+            on_failure=self._fence,
         )
+
+    def _fence(self):
+        self.lease_lost = self.shutdown.failed = True
+        self.request_stop()
 
     def _state(self, symbol):
         return self.cn_feed.states.get(symbol) or self.manager.symbol_states.get(symbol)
@@ -159,7 +169,12 @@ class MarketStreamService:
         return self.symbol_locks.setdefault(symbol, asyncio.Lock())
 
     def request_stop(self) -> None:
-        self.stop_event.set()
+        if not self._background_stopped:
+            self._background_stopped = True
+            for task in self.background:
+                task.cancel()
+        self.shutdown.request()
+        self.manager.request_stop()
 
     async def _sync_isolated_symbols(self) -> None:
         from finance_analysis.database.repositories.intraday_simulation import load_universe_symbols
@@ -174,67 +189,119 @@ class MarketStreamService:
     async def run(self) -> bool:
         # Bootstrap once before any concurrent simulation/watchlist worker uses the singleton.
         from finance_analysis.database.session import DatabaseManager
-        await asyncio.to_thread(DatabaseManager.get_instance)
-        logger.info("market streamer 启动: instance_id=%s", self.instance_id)
-        if not await self.leader_lock.acquire():
-            logger.error("Leader Lock 获取失败，已有 streamer 实例运行")
-            await self.repository.close()
-            return False
-        logger.info("Leader Lock 获取成功")
+        self.repository.redis = ElectedRedis(self.leader_lock)
+        watcher = asyncio.create_task(self.shutdown.watch(), name="streamer-shutdown")
+        renewer = None
+        producers = []
+        try:
+            await asyncio.to_thread(DatabaseManager.get_instance)
+            if not self.stop_event.is_set():
+                if await self.leader_lock.acquire():
+                    renewer = asyncio.create_task(self._renew_leader_lock(), name="market-stream-lock")
+                    if not self.stop_event.is_set():
+                        await self._serve(producers, self.background)
+                else:
+                    logger.error("Leader Lock 获取失败，已有 streamer 实例运行")
+                    self.shutdown.failed = True
+        except Exception:
+            self.shutdown.failed = True
+            logger.exception("%s service failed", self.shutdown.name)
+        finally:
+            self.request_stop()
+            if renewer is not None:
+                await self._drain(producers, self.background)
+            await self.shutdown.finish(renewer, self.leader_lock, self.repository, watcher)
+        return not self.shutdown.failed
 
+    async def _serve(self, tasks, background):
         from finance_analysis.contracts.service import run_collector
 
-        tasks = [
+        background.extend([
             asyncio.create_task(dispatch_loop(self.repository.redis), name="rolling-opportunity-notifications"),
-            asyncio.create_task(run_collector(self.repository.redis), name="contract-market"),
-            asyncio.create_task(self._renew_leader_lock(), name="market-stream-lock"),
-            asyncio.create_task(self._consume_events(), name="market-stream-events"),
             asyncio.create_task(
-                self._flush_unconfirmed_candle_events(),
-                name="market-stream-candle-merge",
+                run_collector(self.repository.redis, can_write=self._can_publish), name="contract-market",
             ),
+        ])
+        tasks.extend([
+            asyncio.create_task(self._consume_events(), name="market-stream-events"),
+            asyncio.create_task(self._flush_unconfirmed_candle_events(), name="market-stream-candle-merge"),
             asyncio.create_task(self._flush_redis(), name="market-stream-redis"),
             asyncio.create_task(self._heartbeat(), name="market-stream-heartbeat"),
             asyncio.create_task(self._prune_us_minute_history(), name="market-stream-us-minute-retention"),
             asyncio.create_task(self._refresh_quote_snapshots(), name="market-stream-quote-snapshots"),
-        ]
+        ])
+        await self._sync_isolated_symbols()
+        if self.stop_event.is_set():
+            return
+        snapshot = await self.watchlist_monitor.poll()
+        if self.stop_event.is_set():
+            return
+        self.manager.desired_targets = {s: t for s, t in snapshot.targets.items() if t.market_type != "CN"}
+        await self.cn_feed.reconcile({s: t for s, t in snapshot.targets.items() if t.market_type == "CN"})
+        if self.stop_event.is_set():
+            return
+        startup = asyncio.create_task(self.manager.start(), name="market-stream-connect")
+        tasks.extend(
+            [
+                startup,
+                asyncio.create_task(self._poll_watchlist(), name="market-stream-watchlist"),
+                asyncio.create_task(self.cn_feed.run(), name="market-stream-cn"),
+                asyncio.create_task(self.cn_feed.run_minutes(), name="market-stream-cn-minutes"),
+                asyncio.create_task(self._check_connection(), name="market-stream-health"),
+            ]
+        )
+        stop = asyncio.create_task(self.stop_event.wait(), name="streamer-stop")
         try:
-            await self._sync_isolated_symbols()
-            snapshot = await self.watchlist_monitor.poll()
-            self.manager.desired_targets = {s: t for s, t in snapshot.targets.items() if t.market_type != "CN"}
-            await self.cn_feed.reconcile({s: t for s, t in snapshot.targets.items() if t.market_type == "CN"})
-            tasks.extend(
-                [
-                    asyncio.create_task(self.manager.start(), name="market-stream-connect"),
-                    asyncio.create_task(self._poll_watchlist(), name="market-stream-watchlist"),
-                    asyncio.create_task(self.cn_feed.run(), name="market-stream-cn"),
-                    asyncio.create_task(self.cn_feed.run_minutes(), name="market-stream-cn-minutes"),
-                    asyncio.create_task(self._check_connection(), name="market-stream-health"),
-                ]
-            )
-            await self.stop_event.wait()
+            watching = {stop, *tasks, *background}
+            while not self.stop_event.is_set():
+                done, watching = await asyncio.wait(watching, return_when=asyncio.FIRST_COMPLETED)
+                if startup in done and not startup.cancelled() and startup.exception() is None:
+                    done.remove(startup)  # Successful startup is a one-shot operation.
+                if done and not self.stop_event.is_set():
+                    self.shutdown.failed = True
+                    logger.error("Streamer task stopped unexpectedly: %s", [t.get_name() for t in done])
+                    return
         finally:
-            self.stop_event.set()
-            if self.subscription_reconcile_task is not None:
-                self.subscription_reconcile_task.cancel()
-                await asyncio.gather(self.subscription_reconcile_task, return_exceptions=True)
-            await self.manager.stop()
-            preview_tasks = list(self.pattern_preview_tasks.values())
-            for task in preview_tasks:
-                task.cancel()
-            await asyncio.gather(*preview_tasks, return_exceptions=True)
-            self.pattern_preview_tasks.clear()
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            stop.cancel()
+            await asyncio.gather(stop, return_exceptions=True)
+
+    async def _drain(self, producers, background):
+        await self.shutdown.step("subscriptions", self.manager.quiesce())
+        await self.shutdown.join("feed and periodic flush", producers)
+        if self.subscription_reconcile_task is not None:
+            await self.shutdown.join("reconcile", [self.subscription_reconcile_task])
+        await self.shutdown.join("previews", list(self.pattern_preview_tasks.values()), cancel=True)
+        await self.shutdown.join("contracts and alerts", background, cancelled_ok=True)
+        if not self.lease_lost and await self._check_lease():
+            await self.shutdown.step("events", self._drain_events())
+        if not self.lease_lost and await self._check_lease():
+            await self.shutdown.step("final flush", self._flush_pending_redis())
+        await self.shutdown.step("close SDK", self.manager.stop())
+
+    async def _drain_events(self):
+        # Do not push merged candles into a possibly full bounded queue.
+        while not self.event_queue.empty() and not self.lease_lost:
+            await self._process_event(self.event_queue.get_nowait())
+        pending, self.pending_unconfirmed_candle_events = self.pending_unconfirmed_candle_events, {}
+        for event in pending.values():
+            if self.lease_lost:
+                return False
             try:
-                await self.leader_lock.release()
-            finally:
-                await self.repository.close()
-            logger.info("market streamer 已停止")
-        return True
+                await self._handle_event(event)
+            except Exception:
+                self.shutdown.failed = True
+                logger.exception("Failed to drain candle %s", event.symbol)
+        # Preserve live bars received while historical warmup was still outstanding.
+        for key, buffer in self.warming_buffers.items():
+            state = self._state(key.symbol)
+            if (state and state.generation == key.symbol_generation and self._tracked(key.symbol)
+                    and key.connection_generation == self.manager.connection_generation and buffer):
+                self._queue_pending_bars(key.symbol, buffer.values())
+                self.pending_candles[key.symbol] = max(buffer.values(), key=lambda bar: bar.bar_time)
 
     def _enqueue_event(self, event: MarketEvent) -> None:
+        if self.stop_event.is_set() or event.connection_generation < self.manager.connection_generation:
+            return
         if event.event_type == "candle_1m":
             if not bool(event.payload.get("confirmed")):
                 previous = self.pending_unconfirmed_candle_events.get(event.symbol)
@@ -258,7 +325,8 @@ class MarketStreamService:
     async def _flush_unconfirmed_candle_events(self) -> None:
         interval = self.config.unconfirmed_candle_merge_interval_ms / 1000
         while not self.stop_event.is_set():
-            await asyncio.sleep(interval)
+            if await pause(self.stop_event, interval):
+                return
             self._flush_unconfirmed_candle_events_once()
 
     def _flush_unconfirmed_candle_events_once(self) -> None:
@@ -271,8 +339,12 @@ class MarketStreamService:
             try:
                 await self._sync_isolated_symbols()
                 snapshot = await self.watchlist_monitor.poll()
+                if self.stop_event.is_set():
+                    return
                 await self.cn_feed.reconcile({s: t for s, t in snapshot.targets.items() if t.market_type == "CN"})
                 previous = self.subscription_reconcile_task
+                if self.stop_event.is_set():
+                    return
                 if previous is None or previous.done():
                     if previous is not None:
                         try:
@@ -286,7 +358,7 @@ class MarketStreamService:
                 raise
             except Exception as exc:
                 logger.warning("读取或同步 WatchList 失败: %s", exc)
-            await asyncio.sleep(self.config.watchlist_poll_seconds)
+            await pause(self.stop_event, self.config.watchlist_poll_seconds)
 
     async def _reload_desired_targets(self) -> dict[str, SubscriptionTarget]:
         await self._sync_isolated_symbols()
@@ -295,13 +367,22 @@ class MarketStreamService:
 
     async def _consume_events(self) -> None:
         while not self.stop_event.is_set():
-            event = await self.event_queue.get()
             try:
+                event = await asyncio.wait_for(self.event_queue.get(), timeout=0.25)
+            except TimeoutError:
+                continue
+            await self._process_event(event)
+
+    async def _process_event(self, event):
+        try:
+            if not self.lease_lost:
                 await self._handle_event(event)
-            except Exception as exc:
-                logger.warning("行情事件处理失败: symbol=%s error=%s", event.symbol, exc)
-            finally:
-                self.event_queue.task_done()
+        except Exception as exc:
+            if self.stop_event.is_set():
+                self.shutdown.failed = True
+            logger.warning("行情事件处理失败: symbol=%s error=%s", event.symbol, exc)
+        finally:
+            self.event_queue.task_done()
 
     async def _handle_event(self, event: MarketEvent) -> None:
         if event.connection_generation != self.manager.connection_generation:
@@ -375,7 +456,7 @@ class MarketStreamService:
                 return
             accepted, count = self._update_live_candle_memory(candle, state)
 
-        if not accepted or state is None:
+        if not accepted or state is None or self.lease_lost:
             return
         if candle.confirmed:
             try:
@@ -523,10 +604,14 @@ class MarketStreamService:
                     quote_at = quote.event_time
                 combined, windows = await asyncio.to_thread(trend_summary, ordered, ordered[0].bar_time)
                 sample = observation(opportunities, ordered, combined, windows)
+                if self.lease_lost:
+                    return
                 await queue_observation(self.repository.redis, symbol, sample, quote_at, now)
             except Exception:
                 logger.exception("短线机会计算或入队失败: %s", symbol)
         try:
+            if self.lease_lost:
+                return
             await self.repository.write_trend_state(trend)
             self.pending_trends.pop(symbol, None)
         except Exception as exc:
@@ -558,7 +643,11 @@ class MarketStreamService:
             self.pending_patterns[symbol] = pattern
             return
         try:
+            if self.lease_lost:
+                return
             await self.repository.write_pattern_state(pattern)
+            if self.lease_lost:
+                return
             await self.repository.record_pattern_event(pattern, utc_now())
             self.pending_patterns.pop(symbol, None)
         except Exception as exc:
@@ -582,7 +671,7 @@ class MarketStreamService:
         now = time.monotonic()
         interval = self.config.pattern_preview_interval_seconds
         previous = self.pattern_preview_calculated_at.get(symbol)
-        if previous is not None and now - previous < interval:
+        if previous is not None and now - previous < interval and not self.stop_event.is_set():
             if symbol not in self.pattern_preview_tasks:
                 state = self._state(symbol)
                 if state is not None:
@@ -665,7 +754,9 @@ class MarketStreamService:
             historical: list[CandleState] = []
             history_error = None
             # A complete regular session does not prove extended-hours coverage.
-            if market_type == "US" or not self._cache_has_current_session(cached, market_type):
+            if not self.stop_event.is_set() and (
+                market_type == "US" or not self._cache_has_current_session(cached, market_type)
+            ):
                 try:
                     historical = await self.history_loader.fetch(symbol, market_type, self.config.bar_limit)
                 except Exception as exc:
@@ -752,8 +843,10 @@ class MarketStreamService:
 
         try:
             confirmed_bars = [bar for bar in bars if bar.confirmed]
+            if self.lease_lost:
+                return False
             await self.repository.upsert_bars(state.symbol, confirmed_bars)
-            if bars:
+            if bars and not self.lease_lost:
                 await self.repository.write_current_candle(bars[-1])
             self._discard_pending_bars(state.symbol, confirmed_bars)
             self.redis_degraded = False
@@ -782,8 +875,10 @@ class MarketStreamService:
     async def _flush_redis(self) -> None:
         interval = self.config.redis_flush_interval_ms / 1000
         while not self.stop_event.is_set():
-            await asyncio.sleep(interval)
-            await self._flush_pending_redis()
+            if await pause(self.stop_event, interval):
+                return
+            if not await self._flush_pending_redis() and self.stop_event.is_set():
+                self.shutdown.failed = True
 
     async def _flush_pending_redis(self) -> bool:
         quotes, candles, bars, trends, patterns = (
@@ -803,20 +898,33 @@ class MarketStreamService:
         if not quotes and not candles and not bars and not trends and not patterns:
             return True
         try:
-            await self.repository.write_batch(quotes, candles, trends, patterns)
-            await self.repository.upsert_bars_batch({symbol: list(items.values()) for symbol, items in bars.items()})
+            if quotes or candles or trends or patterns:
+                await bounded_io(self.repository.write_batch(quotes, candles, trends, patterns))
+                quotes, candles, trends, patterns = {}, {}, {}, {}
+            if self.lease_lost:
+                return False
+            if bars:
+                batch = {symbol: list(items.values()) for symbol, items in bars.items()}
+                await bounded_io(self.repository.upsert_bars_batch(batch))
             self.redis_degraded = False
             return True
         except Exception as exc:
             self.redis_degraded = True
+            if isinstance(exc, TimeoutError):
+                self.leader_lock.fence()
+            if self.lease_lost:
+                logger.error("Redis batch unresolved or fenced, skipping replay: %s", exc)
+                return False
             for symbol, quote in quotes.items():
                 self.pending_quotes.setdefault(symbol, quote)
             for symbol, candle in candles.items():
                 self.pending_candles.setdefault(symbol, candle)
             for symbol, items in bars.items():
                 self._queue_pending_bars(symbol, items.values())
-            self.pending_trends.update(trends)
-            self.pending_patterns.update(patterns)
+            for symbol, trend in trends.items():
+                self.pending_trends.setdefault(symbol, trend)
+            for symbol, pattern in patterns.items():
+                self.pending_patterns.setdefault(symbol, pattern)
             logger.warning("Redis 批量写入失败，稍后重试: %s", exc)
             return False
 
@@ -850,6 +958,8 @@ class MarketStreamService:
 
     async def _write_symbol_state(self, state: SymbolRuntimeState) -> None:
         try:
+            if self.lease_lost:
+                return
             await self.repository.write_subscription(
                 state.symbol,
                 state.redis_mapping(utc_now()),
@@ -879,6 +989,8 @@ class MarketStreamService:
             self.quote_snapshot_attempts.pop(symbol, None)
             self.regular_session_closes.pop(symbol, None)
         try:
+            if self.lease_lost:
+                return
             await self.repository.expire_symbol_cache(
                 symbol,
                 ttl_seconds=self.config.removed_symbol_cache_ttl_seconds,
@@ -888,6 +1000,8 @@ class MarketStreamService:
             logger.warning("设置已删除标的缓存 TTL 失败: symbol=%s error=%s", symbol, exc)
 
     async def _cleanup_connection_buffers(self, connection_generation: int) -> None:
+        if self.stop_event.is_set():
+            return
         # Quote sequence values are connection-scoped. Keep the merged fields
         # for partial pushes, but let the new connection establish a baseline.
         for symbol, quote in self.quotes.items():
@@ -937,7 +1051,8 @@ class MarketStreamService:
 
     async def _prune_us_minute_history(self) -> None:
         while not self.stop_event.is_set():
-            await asyncio.sleep(60)
+            if await pause(self.stop_event, 60):
+                return
             try:
                 now = utc_now()
                 await self.repository.prune_us_minutes(self.manager.desired_targets, now)
@@ -991,6 +1106,8 @@ class MarketStreamService:
                     for state in [*self.manager.symbol_states.values(), *self.cn_feed.states.values()]
                     if state.status in renewable_statuses
                 ]
+                if self.lease_lost:
+                    return
                 await self.repository.refresh_subscription_ttls(
                     renewable,
                     ttl_seconds=self.config.subscription_state_ttl_seconds,
@@ -999,12 +1116,13 @@ class MarketStreamService:
             except Exception as exc:
                 self.redis_degraded = True
                 logger.warning("streamer 心跳写入失败: %s", exc)
-            await asyncio.sleep(self.config.heartbeat_seconds)
+            await pause(self.stop_event, self.config.heartbeat_seconds)
 
     async def _refresh_quote_snapshots(self) -> None:
         interval = max(1, self.config.heartbeat_seconds)
         while not self.stop_event.is_set():
-            await asyncio.sleep(interval)
+            if await pause(self.stop_event, interval):
+                return
             try:
                 await self._refresh_quote_snapshots_once()
             except asyncio.CancelledError:
@@ -1042,23 +1160,33 @@ class MarketStreamService:
         # merges into the matching trading date.
         return await self.manager.refresh_quotes(stale, reference_only=False)
 
+    async def _can_publish(self):
+        # ElectedRedis checks the token at EXEC. Renewing once per alert
+        # here would invalidate concurrent WATCH transactions on the lease.
+        return not self.lease_lost
+
+    async def _check_lease(self, *, keepalive=False):
+        try:
+            if await self.leader_lock.renew(keepalive=keepalive):
+                return not self.lease_lost
+            logger.error("Leader Lock 已丢失，停止 streamer")
+        except Exception:
+            logger.exception("Leader Lock 续租失败，停止 streamer")
+        self.lease_lost = self.shutdown.failed = True
+        self.request_stop()
+        return False
+
     async def _renew_leader_lock(self) -> None:
         interval = max(1, self.config.leader_lock_ttl_seconds // 3)
-        while not self.stop_event.is_set():
-            await asyncio.sleep(interval)
-            try:
-                if not await self.leader_lock.renew():
-                    logger.error("Leader Lock 已丢失，停止 streamer")
-                    self.request_stop()
-                    return
-            except Exception as exc:
-                logger.error("Leader Lock 续租失败，停止 streamer: %s", exc)
-                self.request_stop()
+        while not await pause(self.shutdown.drained, interval):
+            await self._check_lease(keepalive=True)
+            if not self.leader_lock.acquired:
                 return
 
     async def _check_connection(self) -> None:
         while not self.stop_event.is_set():
-            await asyncio.sleep(max(self.config.heartbeat_seconds, self.config.watchlist_poll_seconds))
+            if await pause(self.stop_event, max(self.config.heartbeat_seconds, self.config.watchlist_poll_seconds)):
+                return
             if self.manager.connection_status in {ConnectionStatus.READY, ConnectionStatus.DEGRADED}:
                 try:
                     healthy = await self.manager.health_check()
