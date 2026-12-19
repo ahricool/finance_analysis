@@ -162,7 +162,7 @@ async def test_inactive_subscription_is_not_renewed_and_expires() -> None:
 
 
 @pytest.mark.asyncio
-async def test_redis_flush_failure_is_retried_without_stopping_service() -> None:
+async def test_redis_flush_failure_is_retried_without_stopping_service(monkeypatch) -> None:
     redis = FakeRedis()
     service = MarketStreamService(
         config=MarketStreamConfig(redis_url="redis://fake", redis_flush_interval_ms=100),
@@ -174,15 +174,21 @@ async def test_redis_flush_failure_is_retried_without_stopping_service() -> None
         symbol="AAPL.US", last_price=Decimal("1"), event_time=now, received_at=now
     )
     redis.fail_execute = True
-    task = asyncio.create_task(service._flush_redis())
-    await asyncio.sleep(0.12)
-    assert service.redis_degraded
-    assert "AAPL.US" in service.pending_quotes
-    assert not service.stop_event.is_set()
-    await asyncio.sleep(0.12)
-    assert "AAPL.US" not in service.pending_quotes
-    service.request_stop()
-    await asyncio.wait_for(task, timeout=0.5)
+    states = []
+
+    async def observe_tick(stop_event, interval):
+        assert interval == 0.1
+        assert not stop_event.is_set()
+        states.append((service.redis_degraded, "AAPL.US" in service.pending_quotes))
+        if len(states) == 3:
+            service.request_stop()
+        return stop_event.is_set()
+
+    monkeypatch.setattr("finance_analysis.market_stream.service.pause", observe_tick)
+    await asyncio.wait_for(service._flush_redis(), timeout=5)
+    assert states == [(False, True), (True, True), (False, False)]
+    restored = await service.repository.get_quote("AAPL.US")
+    assert restored is not None and restored.last_price == Decimal("1")
 
 
 @pytest.mark.asyncio

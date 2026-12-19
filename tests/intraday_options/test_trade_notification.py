@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -287,6 +288,17 @@ def test_scheduler_dispatches_committed_trade_notifications_without_blocking_red
         loop = asyncio.get_running_loop()
         stop_event = asyncio.Event()
         dispatched = []
+        state_written = Event()
+        write_during_delivery = []
+        redis_set = redis.set
+
+        async def record_write(key, value, **kwargs):
+            result = await redis_set(key, value, **kwargs)
+            if key == "rt:intraday-simulation:NVDA.US":
+                state_written.set()
+            return result
+
+        monkeypatch.setattr(redis, "set", record_write)
         entry = _entry_event()
         retired_exit = _exit_event(return_pct=1.80)
         retired_exit["symbol"] = "TQQQ.US"
@@ -306,10 +318,14 @@ def test_scheduler_dispatches_committed_trade_notifications_without_blocking_red
             dispatched.extend(events)
             if len(dispatched) >= 2:
                 loop.call_soon_threadsafe(stop_event.set)
+            # Waiting for delivery in the compute thread would block this symbol's Redis write.
+            if any(event["symbol"] == "NVDA.US" for event in events):
+                write_during_delivery.append(state_written.wait(timeout=2))
             return len(events)
 
         monkeypatch.setattr(scheduler, "SYMBOLS", ("NVDA.US",))
         monkeypatch.setattr(scheduler, "open_retired_symbols", lambda: {"TQQQ.US"})
+        monkeypatch.setattr(scheduler, "load_daily_context", lambda symbols, day: {})
         monkeypatch.setattr(scheduler, "process_with_events", fake_process_with_events)
         monkeypatch.setattr(scheduler, "notify_trade_events", fake_notify)
         monkeypatch.setattr(scheduler, "utc_now", lambda: now)
@@ -318,6 +334,7 @@ def test_scheduler_dispatches_committed_trade_notifications_without_blocking_red
 
         assert [e["kind"] for e in dispatched] == ["entry", "exit"] or [e["kind"] for e in dispatched] == ["exit", "entry"]
         assert {e["symbol"] for e in dispatched} == {"NVDA.US", "TQQQ.US"}
+        assert write_during_delivery == [True]
         nvda_state = json.loads(await repo.redis.get("rt:intraday-simulation:NVDA.US"))
         assert nvda_state["position"]["symbol"] == "NVDA.US"
 
@@ -339,6 +356,7 @@ def test_scheduler_does_not_notify_when_process_raises_and_survives_notify_failu
 
         monkeypatch.setattr(scheduler, "SYMBOLS", ("NVDA.US",))
         monkeypatch.setattr(scheduler, "open_retired_symbols", lambda: set())
+        monkeypatch.setattr(scheduler, "load_daily_context", lambda symbols, day: {})
         monkeypatch.setattr(scheduler, "process_with_events", failing_process)
         monkeypatch.setattr(scheduler, "notify_trade_events", lambda batch: notified.extend(batch))
         monkeypatch.setattr(scheduler, "utc_now", lambda: now)
