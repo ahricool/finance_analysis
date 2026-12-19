@@ -214,7 +214,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     unmountPage(wrapper);
   });
 
-  it('keeps shared Preview and opportunities when a selected period has no Preview payload', async () => {
+  it.each(['missing', 'previous day'])('keeps shared Preview and opportunities when a selected period has a %s preview', async scenario => {
     mockPreview({ ...ranking('CN'), status: 'completed', tradeDate: '2026-09-10',
       previewTime: '2026-09-10T06:00:00Z', snapshots: [snapshot()] });
     const wrapper = mount(TrendFollowingPage, { global: { stubs: { TrendOpportunities: {
@@ -225,7 +225,10 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     const before = opportunities.props();
     expect(before.mode).toBe('preview');
     expect(before.tradeDate).toBe('2026-09-10');
-    apiMocks.previewRanking.mockResolvedValueOnce(null);
+    apiMocks.previewRanking.mockResolvedValueOnce(scenario === 'missing' ? null : {
+      ...ranking('CN'), status: 'completed', tradeDate: '2026-09-09', previewTime: '2026-09-09T06:30:00Z',
+      snapshots: [{ ...rankingSnapshot(), name: '过期预演标的' }],
+    });
     await wrapper.get('[data-testid="trend-period"]').findAll('button')[1]!.trigger('click');
     await flushPromises();
     expect(apiMocks.previewRanking).toHaveBeenLastCalledWith('CN', 20);
@@ -233,6 +236,14 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(opportunities.props()).toEqual(before);
     expect(wrapper.get('[data-testid="trend-date-readonly"]').text()).toContain('2026-09-10');
     expect(wrapper.get('[data-testid="research-mode-preview"]').attributes('disabled')).toBeUndefined();
+    expect(wrapper.get('[data-testid="research-data-mode-badge"]').text()).toContain('盘中预演不可用');
+    expect(wrapper.text()).not.toContain('过期预演标的');
+    expect(wrapper.find('[data-testid="trend-summary"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="trend-row"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="trend-period"]').findAll('button')[0]!.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('平安银行');
+    expect(opportunities.props()).toEqual(before);
     unmountPage(wrapper);
   });
 

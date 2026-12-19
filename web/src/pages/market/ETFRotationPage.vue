@@ -103,6 +103,7 @@ const officialLatest = shallowRef<ETFRankingResponse | null>(null);
 const officialSelected = shallowRef<ETFRankingResponse | null>(null);
 let generation = 0;
 let datesGeneration = 0;
+let latestDateTask: Promise<string | null | undefined> = Promise.resolve(undefined);
 const rankHistoryRefreshKey = ref(0);
 
 const previewAvailable = computed(() => previewStatus.value != null);
@@ -260,12 +261,29 @@ function applyOfficialRanking(ranking: ETFRankingResponse) {
   candidates.value = ordered.filter(item => item.action === 'BUY' || item.action === 'HOLD').slice(0, ranking.candidateLimit ?? 6);
   exits.value = ordered.filter(item => item.action === 'EXIT');
 }
-async function showPreview() {
+async function loadPreviewBaseline(current: number, requestedMarket: ETFMarket, refresh: boolean) {
+  const latest = await latestDateTask;
+  if (current !== generation || requestedMarket !== market.value || dataMode.value !== 'preview') return;
+  // A successful empty calendar has no baseline. A failed calendar can still use the latest ranking endpoint.
+  if (latest === null || (officialLatest.value && (!latest || officialLatest.value.tradeDate === latest))) return;
+  officialLatest.value = null;
+  if (refresh && selectedDate.value === latest) officialSelected.value = null;
+  const cached = refresh ? null : officialSelected.value;
+  const baseline = cached && cached.tradeDate === latest
+    ? cached : await etfRotationApi.ranking(requestedMarket, latest).catch(() => null);
+  if (current !== generation || requestedMarket !== market.value || dataMode.value !== 'preview') return;
+  if (baseline && (!latest || baseline.tradeDate === latest)) {
+    officialLatest.value = baseline;
+    if (baseline.tradeDate === selectedDate.value) officialSelected.value = baseline;
+  }
+}
+async function showPreview(refresh = false) {
   const current = generation;
   const requestedMarket = market.value;
   await loadPreview();
   if (current === generation && requestedMarket === market.value && dataMode.value === 'preview') {
     applyPreviewPayload(previewPayload.value);
+    if (showingPreview.value) void loadPreviewBaseline(current, requestedMarket, refresh);
   }
 }
 async function load(refreshDates = false, options: { autoSelectMode?: boolean } = {}) {
@@ -286,16 +304,29 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean } 
   if (auxiliary) {
     // Dates belong to the market and remain valid across mode switches.
     const datesRequest = ++datesGeneration;
-    void etfRotationApi.dates(requestedMarket).then(result => {
-      if (datesRequest === datesGeneration && requestedMarket === market.value) availableDates.value = result.items;
+    officialLatest.value = null;
+    latestDateTask = etfRotationApi.dates(requestedMarket).then(result => {
+      if (datesRequest !== datesGeneration || requestedMarket !== market.value) return undefined;
+      availableDates.value = result.items;
+      return result.latest ?? result.items[0] ?? null;
     }).catch(() => undefined);
   }
   const previewTask = auxiliary ? refreshPreviewStatus(refreshVisiblePreview) : Promise.resolve();
   try {
+    if (refreshVisiblePreview) {
+      // Refresh only the latest baseline, keeping the selected historical close independent.
+      await previewTask;
+      if (current === generation) await showPreview(true);
+      return;
+    }
     const ranking = await etfRotationApi.ranking(requestedMarket, requestedDate);
     if (current !== generation) return;
     officialSelected.value = ranking;
-    if (!requestedDate || requestedDate === availableDates.value[0]) officialLatest.value = ranking;
+    void latestDateTask.then(latest => {
+      if (current === generation && (ranking.tradeDate === latest || (!requestedDate && latest === undefined))) {
+        officialLatest.value = ranking;
+      }
+    });
     selectedDate.value = ranking.tradeDate;
     if (dataMode.value === 'official') applyOfficialRanking(ranking);
     loading.value = false;
@@ -375,7 +406,7 @@ watch(market, () => {
 });
 
 let entryDisposed = false;
-onBeforeUnmount(() => { entryDisposed = true; });
+onBeforeUnmount(() => { entryDisposed = true; generation++; datesGeneration++; });
 onMounted(async () => {
   const symbol = typeof route?.query?.symbol === 'string' ? route.query.symbol : '';
   let date = '';

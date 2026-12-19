@@ -601,6 +601,55 @@ describe('ETFRotationPage', () => {
     expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('科创50ETF');
   });
 
+  it('refreshes the preview baseline after another close without moving the selected historical session', async () => {
+    const preview = snapshot({ tradeDate: '2026-08-27' });
+    mockPreview({ ...rankingPayload('CN', preview.tradeDate, preview), status: 'completed', previewTime: '2026-08-27T06:00:00Z' });
+    apiMocks.ranking.mockResolvedValueOnce(rankingPayload('CN', '2026-08-25', snapshot({ action: 'HOLD' })));
+    const wrapper = mount(ETFRotationPage);
+    try {
+      await flushPromises();
+      expect(wrapper.find('[data-testid="etf-preview-change-newBuy"]').exists()).toBe(true);
+      let finishDates!: () => void;
+      apiMocks.dates.mockReturnValueOnce(new Promise(resolve => {
+        finishDates = () => resolve({ market: 'CN', latest: '2026-08-26', items: ['2026-08-26', '2026-08-25'] });
+      }));
+      await wrapper.get('[data-testid="etf-rotation-refresh"]').trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂不可比较');
+      expect(wrapper.find('[data-testid="etf-preview-change-newBuy"]').exists()).toBe(false);
+      finishDates();
+      await flushPromises();
+      expect(apiMocks.ranking.mock.calls).toEqual([['CN', undefined], ['CN', '2026-08-26']]);
+      expect(wrapper.get('[data-testid="research-official-trade-date"]').text()).toContain('2026-08-26');
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂无相对上次正式收盘的新变化');
+      await wrapper.get('[data-testid="research-mode-official"]').trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[data-testid="etf-rotation-date"]').element).toHaveProperty('value', '2026-08-25');
+      expect(apiMocks.ranking).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('never compares against the old close when the latest preview baseline fails', async () => {
+    const preview = snapshot({ tradeDate: '2026-08-27' });
+    mockPreview({ ...rankingPayload('CN', preview.tradeDate, preview), status: 'completed', previewTime: '2026-08-27T06:00:00Z' });
+    const wrapper = mount(ETFRotationPage);
+    try {
+      await flushPromises();
+      apiMocks.dates.mockResolvedValueOnce({ market: 'CN', latest: '2026-08-26', items: ['2026-08-26', '2026-08-25'] });
+      apiMocks.ranking.mockRejectedValueOnce(new Error('正式收盘基线暂不可用'));
+      await wrapper.get('[data-testid="etf-rotation-refresh"]').trigger('click');
+      await flushPromises();
+      expect(apiMocks.ranking).toHaveBeenLastCalledWith('CN', '2026-08-26');
+      expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('科创50ETF');
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂不可比较');
+      expect(wrapper.find('[data-testid="rotation-candidate-vs-official"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it('does not treat incomplete preview items as trading signals', async () => {
     const item = snapshot({ tradeDate: '2026-09-10', name: '半导体ETF', isCandidate: true, action: 'BUY' });
     mockPreview({
@@ -799,6 +848,7 @@ describe('ETFRotationPage', () => {
       finishRanking();
       await flushPromises();
       expect(wrapper.getComponent(StockDetailDialog).props('stock')).toBeNull();
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂无相对上次正式收盘的新变化');
       await switchMode('official');
       expect(apiMocks.dates).toHaveBeenCalledOnce();
       await switchMode('preview');

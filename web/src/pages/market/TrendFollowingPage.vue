@@ -89,14 +89,18 @@ const running = ref(false);
 const error = ref<ParsedApiError | null>(null);
 const dataMode = ref<ResearchDataMode>('official');
 const modeChosenByUser = ref(false);
+// Shared controls use the canonical batch, never the selected period's payload.
+const sharedPreviewInfo = shallowRef<TrendPreviewStatusResponse | null>(null);
 const { previewStatus, previewPayload, previewLoading, previewError, refreshPreviewStatus, loadPreview, resetPreview } =
   useLazyResearchPreview<TrendMarket, TrendPreviewStatusResponse, TrendPreviewRankingResponse>(() => market.value, {
     previewStatus: market => trendFollowingApi.previewStatus(market, 10),
-    preview: market => trendFollowingApi.previewRanking(market, trendPeriod.value),
+    preview: async market => {
+      const payload = await trendFollowingApi.previewRanking(market, trendPeriod.value);
+      // Each period is published independently and a prior session can still be cached.
+      return payload?.tradeDate === sharedPreviewInfo.value?.tradeDate ? payload : null;
+    },
   });
 const previewInfo = computed(() => previewPayload.value ?? previewStatus.value);
-// Shared controls use the canonical batch, never the selected period's payload.
-const sharedPreviewInfo = shallowRef<TrendPreviewStatusResponse | null>(null);
 const officialLatest = shallowRef<{ tradeDate: string; generatedAt: string | null } | null>(null);
 const officialSelected = shallowRef<TrendRankingResponse | null>(null);
 const detailOpen = ref(false);
@@ -310,7 +314,9 @@ async function load(refreshDates = false, options: {
   }).catch(() => undefined);
   const previewTask = auxiliary || options.refreshPreview
     ? refreshPreviewStatus(refreshVisiblePreview || options.refreshPreview === true).then(() => {
-      if (current === generation && !options.refreshPreview) sharedPreviewInfo.value = previewStatus.value;
+      if (current === generation && (!options.refreshPreview || !sharedPreviewInfo.value)) {
+        sharedPreviewInfo.value = previewStatus.value;
+      }
     })
     : Promise.resolve();
   try {
@@ -627,7 +633,7 @@ onMounted(async () => {
           :trend-period="trendPeriod"
           :market="market"
           :as-of="dataMode === 'official' ? selectedDate || undefined : undefined"
-          :include-preview="dataMode === 'preview'"
+          :include-preview="showingPreview"
           :refresh-key="marketOverviewRefreshKey"
         />
 

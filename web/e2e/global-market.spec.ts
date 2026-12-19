@@ -69,27 +69,33 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
   });
 }
 
-test('every selectable page requests the shared market and signal pagination is scoped on the server', async ({ page }) => {
-  const { reads } = await mockMarkets(page);
-  await page.addInitScript(() => localStorage.setItem('selected_market', 'US'));
-  const pages = [
-    ['/market/holdings', '/api/v1/holdings/summary'],
-    ['/market/heatmap', '/api/v1/market-heatmap'],
-    ['/research/etf-rotation', '/api/v1/etf-rotation/preview/status'],
-    ['/research/trend-following', '/api/v1/trend-following/status'],
-    ['/research/confluence', '/api/v1/confluence/ranking'],
-    ['/research/intraday-confirmation', '/api/v1/intraday-confirmation'],
-    ['/research/quant', '/api/v1/quant/status'],
-    ['/strategies', '/api/v1/stock-strategies'],
-    ['/research/signal-center', '/api/v1/signal-center/daily'],
-  ];
-  for (const [path, endpoint] of pages) {
-    reads.length = 0;
-    await page.goto(path!);
+const selectablePages = [
+  ['/market/holdings', '/api/v1/holdings/summary'],
+  ['/market/heatmap', '/api/v1/market-heatmap'],
+  ['/research/etf-rotation', '/api/v1/etf-rotation/preview/status'],
+  ['/research/trend-following', '/api/v1/trend-following/status'],
+  ['/research/confluence', '/api/v1/confluence/ranking'],
+  ['/research/intraday-confirmation', '/api/v1/intraday-confirmation'],
+  ['/research/quant', '/api/v1/quant/status'],
+  ['/strategies', '/api/v1/stock-strategies'],
+  ['/research/signal-center', '/api/v1/signal-center/daily'],
+] as const;
+
+for (const [path, endpoint] of selectablePages) {
+  test(`${path} requests the shared market`, async ({ page }) => {
+    const { reads } = await mockMarkets(page);
+    await page.addInitScript(() => localStorage.setItem('selected_market', 'US'));
+    await page.goto(path);
     await expect(page.getByTestId('global-market-switch')).toBeEnabled();
     await expect.poll(() => reads.find(url => url.pathname === endpoint)?.searchParams.get('market')).toBe('US');
     await expect(page.locator('main [role="radiogroup"][aria-label="市场"], main [aria-label="自选股市场"], main [aria-label="投资组合市场"], main [aria-label="热力图市场"]')).toHaveCount(0);
-  }
+  });
+}
+
+test('signal pagination is scoped by the shared market on the server', async ({ page }) => {
+  const { reads } = await mockMarkets(page);
+  await page.addInitScript(() => localStorage.setItem('selected_market', 'US'));
+  await page.goto('/research/signal-center');
   await expect.poll(() => reads.find(url => url.pathname.endsWith('/signal-center/history'))?.searchParams.get('market')).toBe('US');
   await page.getByTestId('global-market-switch').click();
   await expect.poll(() => reads.findLast(url => url.pathname.endsWith('/signal-center/daily'))?.searchParams.get('market')).toBe('CN');
