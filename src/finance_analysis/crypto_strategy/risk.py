@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc, utc_isoformat, utc_now
 from finance_analysis.crypto_strategy import commands, venue_model
+from finance_analysis.crypto_strategy.catalog import require_selectable
 from finance_analysis.database.models.crypto_strategy import (
     ContractExecution,
     ContractRiskState,
@@ -136,6 +137,9 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
                     "updated_at": utc_isoformat(control.updated_at) if control.updated_at else None,
                     "liquidating": False,
                 }
+            period = commands.selection(session, env)
+            if period is not None:
+                require_selectable(period.strategy)
             _, equity = require_fresh_flat_snapshot(session, env, now, action_label="开启自动交易")
             pending_cmd = session.scalar(
                 select(ContractExecution.id)
@@ -163,7 +167,6 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
             # so `owned_quantities` starts cleanly at `{}` on the verified flat account.
             # If the active period has zero fills (e.g. just rolled over by `complete_liquidation`),
             # refresh its start baseline in place so disabled-downtime deposits/withdrawals are never booked as PnL.
-            period = commands.selection(session, env)
             if period is not None:
                 period_fills = commands.fills(session, env, period.id)
                 book = commands.period_book(session, period, period_fills)

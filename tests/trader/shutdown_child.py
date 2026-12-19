@@ -57,6 +57,7 @@ def fixtures():
         fake("sqlalchemy", select=None)
         sys.modules["finance_analysis.database"].DatabaseManager = None
         fake("finance_analysis.database.models.notification", TradeAlertPreference=None, Notification=None)
+        fake("finance_analysis.database.models.crypto_strategy", CryptoStrategyPeriod=None)
         fake("finance_analysis.database.models.contracts", FuturesContract=None)
         fake("finance_analysis.database.models.crypto_simulation", SimulationAccount=None, SimulationTrade=None)
         fake("finance_analysis.crypto_strategy.tradfi_trend_recovery")
@@ -223,7 +224,7 @@ async def trader():
         from finance_analysis.crypto_strategy import simulation
         simulation._shared_symbols = AsyncMock(return_value=((), set()))
         simulation.load_market_snapshots = AsyncMock(return_value={})
-        simulation.SIMULATION_CATALOG = {"fake": {}}
+        simulation.CATALOG = {"fake": {}}
         simulation._HOURLY_CACHE = SimpleNamespace(run=idle, set_symbols=lambda symbols: None)
         simulation.settle_portfolio = lambda *_: simulation.alerts.push((1, "fake", "fake"))
 

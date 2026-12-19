@@ -452,7 +452,7 @@ Streamer 页面行情只读 Redis；CN/US 共用日内方向状态，US 1min 使
 
 ## Stock Strategies
 
-`stock_strategies/` 是共享股票/ETF研究模拟，独立于真实portfolio。十个策略族按原生CN/US市场注册，
+`stock_strategies/` 是共享股票/ETF研究模拟，独立于真实portfolio。常规模拟只推进 ACTIVE_STRATEGIES 中的美股 regression_dd20 v2 和 A 股 cn_allmarket_p60_n5 v1。
 `scheduled.stock_strategies` 单任务在盘后读取DB日线与同日正式Trend/ETF状态，逐策略事务隔离失败。
 统一启动日空仓、每账户100万本币、收盘信号/次开盘成交、零费用；每日指标和计划持久化，GET不回算。
 首次运行冻结Universe，US广度为标普500成分；细节及适配差异见`docs/stock-strategies.md`。
@@ -530,7 +530,7 @@ GET只读，全天六个滚动形态按确认质量排序，排除缺线、延�
 由独立 Trader leader 驱动，API GET 只读 DB/Redis。迁移 `0113_contract_risk_state` 已彻底退役旧单合约策略/意图执行框架（删除 `paper_strategy`、`paper_intent` 与历史持仓保护逻辑）；若旧表存在记录，迁移自动关闭 Paper 开关并触发强制全仓清仓，由 Trader 撤销全部挂单/保护单并市价平仓。
 Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目标仓位与止损。仅允许空仓且无挂单或待核对委托时开启自动交易。既有清仓流程完成后由管理员重新开启。
 管理员不在 FA 上进行任何手动开仓、平仓或撤单操作（已删除所有手动平仓/撤单接口与 UI 入口），保留自动交易总开关、杠杆模式切换与固定模式的统一杠杆调整。
-合约策略共四套，模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
+合约公开模拟和新选择以 ACTIVE_CATALOG 为准，保留宏观双引擎、TradFi。已开启的 M02 和海龟沿原规则执行，关闭后必须换策略。模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
 
 ## Binance Live Trade
 

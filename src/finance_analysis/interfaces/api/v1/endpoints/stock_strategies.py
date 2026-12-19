@@ -13,7 +13,7 @@ from finance_analysis.interfaces.api.v1.schemas.stock_strategies import (
     RunRequest,
     RunResponse,
 )
-from finance_analysis.stock_strategies.registry import STRATEGIES
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES
 from finance_analysis.stock_strategies.service import StockStrategyService
 
 router = APIRouter()
@@ -32,7 +32,7 @@ def overview(market: Market = "CN", user=Depends(require_current_user), service=
 @router.post("/run", status_code=202, response_model=RunResponse)
 def run(body: RunRequest, user=Depends(require_admin)):
     if body.strategy_key and not any(
-        s.key == body.strategy_key and (not body.market or body.market in s.markets) for s in STRATEGIES
+        s.key == body.strategy_key and (not body.market or body.market in s.markets) for s in ACTIVE_STRATEGIES
     ):
         raise HTTPException(422, "未知策略或策略不支持所选市场")
     from finance_analysis.tasks.celery.jobs.stock_strategies.tasks import DEFINITION, run_stock_strategies

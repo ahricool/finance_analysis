@@ -14,7 +14,7 @@ from finance_analysis.market_review.trading_calendar import (
 )
 from finance_analysis.stock_strategies.engine import advance
 from finance_analysis.stock_strategies.features import DataNotReady
-from finance_analysis.stock_strategies.registry import STRATEGIES, definition, parameters
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, definition, parameters
 
 logger = logging.getLogger(__name__)
 MAX_CATCHUP_DAYS = 5
@@ -22,7 +22,7 @@ RUN_BUDGET_SECONDS = 180
 
 
 class StockStrategyService:
-    def __init__(self, repository=None, loader=None, definitions=STRATEGIES, lock_factory=None):
+    def __init__(self, repository=None, loader=None, definitions=ACTIVE_STRATEGIES, lock_factory=None):
         if repository is None:
             from finance_analysis.database.repositories.stock_strategies import StockStrategyRepository
 
@@ -55,7 +55,7 @@ class StockStrategyService:
         return dict(market=market, expected_date=expected, items=result)
 
     def detail(self, key, market, before=None, limit=100):
-        spec = definition(key, market)
+        spec = definition(key, market, self.definitions)
         if spec is None:
             return None
         latest, attempt, state, universe = self.repo.latest(spec, market, include_universe=True)

@@ -19,15 +19,15 @@ class TradeAlertState(TradeAlerts):
 
 
 def stock_scope(strategy_key: str, market: str):
-    from finance_analysis.stock_strategies.registry import definition
-    if not definition(strategy_key, market):
+    from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, definition
+    if not definition(strategy_key, market, ACTIVE_STRATEGIES):
         raise HTTPException(404, "未知市场或策略")
     return f"stock:{market}:{strategy_key}"
 
 
 def contract_scope(strategy_key: str):
-    from finance_analysis.crypto_strategy.catalog import SIMULATION_CATALOG
-    if strategy_key not in SIMULATION_CATALOG:
+    from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG
+    if strategy_key not in ACTIVE_CATALOG:
         raise HTTPException(404, "未知合约策略")
     return f"contract:{strategy_key}"
 

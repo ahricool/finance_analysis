@@ -41,6 +41,7 @@ export interface StrategyRule {
   text: string;
 }
 export interface Strategy {
+  selectable: boolean;
   declared_symbols?: string[];
   parameters?: {
     scope_symbol?: string; stop_pct?: string; max_loss?: string;

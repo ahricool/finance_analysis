@@ -43,7 +43,13 @@ CATALOG = {
         ("XAUUSDT", "XAGUSDT", "CLUSDT", "QQQUSDT", "SPYUSDT", "EWYUSDT",
          "NVDAUSDT", "MUUSDT", "SNDKUSDT", "SKHYNIXUSDT"), 240),
 }
-SIMULATION_CATALOG = CATALOG
+# Full definitions also serve historical ledgers and already running Paper/Live periods.
+ACTIVE_CATALOG = {key: CATALOG[key] for key in (DUAL_ALPHA_BETA, TRADFI)}
+
+
+def require_selectable(strategy: str) -> None:
+    if strategy not in ACTIVE_CATALOG:
+        raise ValueError("该策略待验证或不可用，请先切换至可选策略")
 
 
 _PRESET_OVERRIDES = {
@@ -107,7 +113,7 @@ def config(key):
     return {
         "strategy_type": key,
         "declared_symbols": CATALOG[key]["declared_symbols"],
-        "name": SIMULATION_CATALOG[key]["name"],
+        "name": CATALOG[key]["name"],
         "direction": "BOTH",
         "adjust_mode": "B" if key in (DUAL_ALPHA_BETA, CORR_SWING) else "A",
         "leverage_parameters": leverage_parameters(key),

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { SlidersHorizontal } from 'lucide-vue-next';
 import { Switch } from '@/components/ui/switch';
 import type { Environment } from '@/api/cryptoStrategy';
@@ -6,6 +7,8 @@ import StrategySelect from './StrategySelect.vue';
 
 defineProps<{ environment: Environment; heading: string; enabled: boolean; disabled: boolean; status: string }>();
 defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
+const selector = ref<InstanceType<typeof StrategySelect>>();
+defineExpose({ refresh: () => selector.value?.refresh() });
 </script>
 
 <template>
@@ -22,7 +25,7 @@ defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
         :aria-label="heading"
         :data-testid="environment + '-trading-switch'"
         :model-value="enabled"
-        :disabled="disabled"
+        :disabled="disabled || (!enabled && !selector?.canEnable)"
         @update:model-value="$emit('change', $event)"
       />
     </div>
@@ -35,6 +38,7 @@ defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
       {{ status }}
     </p>
     <StrategySelect
+      ref="selector"
       :environment="environment"
       @changed="$emit('strategyChanged')"
     />

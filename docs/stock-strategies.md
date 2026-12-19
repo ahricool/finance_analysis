@@ -3,6 +3,17 @@
 入口 `/strategies?market=CN|US`；详情 `/strategies/:strategyKey?market=CN|US`。
 顶栏位于研究之后。模拟是全局共享研究结果，与用户真实持仓和现金完全独立。
 
+## 2026-12-19 研究后的观察名单
+
+[三市场复核](https://data.ahri.cool/research/2026-12-19-fa-three-markets/) 未发现足以替换原版的候选。美股回归策略收益集中，A 股五仓策略存在竞价资金复用和成分回填偏差，两者均继续观察。
+
+| 市场 | 继续模拟 | 待验证 | 淘汰 |
+| --- | --- | --- | --- |
+| US | `regression_dd20` v2 | `momentum60` | `ma_dd30`、`ma_atr3`、`ma_dd25`、`breadth`、`ma_market_dd30` |
+| CN | `cn_allmarket_p60_n5` v1 | `cn_dual20_r2_etf`、`hybrid_score60` | `hybrid_breakout`、`breadth`、`trend_quality35` |
+
+`registry.ACTIVE_STRATEGIES` 控制定时及手动运行、页面、提醒和绩效入口。非入选账户停在最后一次结算，保留历史数据、规则和版本供研究复现，不产生模拟平仓或拼接净值。下文含历史版本。保留策略沿用原始账本与模拟成本口径，研究报告中的扣费重放独立核算。
+
 ## 收益与成交口径
 
 - 全模块首次运行时保存统一启动日期；各市场从该日及以后的首个交易日空仓开始。只以历史日线预热指标，不导入 discovery 历史利润。

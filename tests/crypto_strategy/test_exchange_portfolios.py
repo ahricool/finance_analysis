@@ -541,7 +541,7 @@ def test_static_backtests_expose_only_code_owned_historical_fields():
     from finance_analysis.interfaces.api.v1.endpoints.crypto_strategy import backtests
 
     result = backtests()["items"]
-    assert [row["key"] for row in result] == list(CATALOG)
+    assert [row["key"] for row in result] == [simulation.DUAL_ALPHA_BETA, TRADFI]
     for row in result:
         key = row["key"]
         assert row == {

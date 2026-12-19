@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from finance_analysis.crypto_strategy import simulation
-from finance_analysis.crypto_strategy.catalog import CATALOG, config, strategy_metadata, strategy_rules
+from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG, config, strategy_metadata, strategy_rules
 from finance_analysis.crypto_strategy.service import overview, switch
 from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes, contract_scope
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
@@ -36,7 +36,7 @@ def backtests():
                 "metadata": strategy_metadata(key),
                 "rules": strategy_rules(key),
             }
-            for key, preset in CATALOG.items()
+            for key, preset in ACTIVE_CATALOG.items()
         ]
     }
 

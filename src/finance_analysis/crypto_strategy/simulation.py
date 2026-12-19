@@ -14,11 +14,12 @@ from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.cache import key, read_strategy_minutes
 from finance_analysis.crypto_strategy import dual_alpha_beta, tradfi_trend_recovery, turtle, venue_model
 from finance_analysis.crypto_strategy.catalog import (
+    ACTIVE_CATALOG,
+    CATALOG,
     CORR_SWING,
     DUAL_ALPHA_BETA,
     FLEX_GROSS_CAP,
     INTERVAL_SECONDS,
-    SIMULATION_CATALOG,
     RESEARCH_ROUND,
     SYMBOL,
     TRADFI,
@@ -30,6 +31,7 @@ from finance_analysis.crypto_strategy.catalog import (
 )
 from finance_analysis.crypto_strategy.flexible_leverage import holding_ceiling, rebalance_quantity, resized_basis
 from finance_analysis.database import DatabaseManager
+from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod
 from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.notification import simulation as alerts
 from finance_analysis.database.models.contracts import FuturesContract
@@ -208,7 +210,7 @@ def _liquidate_for_max_loss(
 def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: int, *, ledger=None):
     """Mark and protect one simulated portfolio, then act on its own closed-bar schedule."""
     ledger = ledger or strategy
-    declared = SIMULATION_CATALOG[strategy]["declared_symbols"]
+    declared = CATALOG[strategy]["declared_symbols"]
     account = session.get(SimulationAccount, ledger, with_for_update=True)
     is_new_account = account is None
     if account is None:
@@ -862,7 +864,7 @@ def publish_allocation(session, strategy, now, *, ledger=None):
     rows = list(session.scalars(select(SimulationTrade).where(
         SimulationTrade.strategy == ledger, SimulationTrade.closed.is_(None),
     )))
-    rows = [r for r in rows if r.symbol in SIMULATION_CATALOG[strategy]["declared_symbols"]]
+    rows = [r for r in rows if r.symbol in CATALOG[strategy]["declared_symbols"]]
     old = account.allocation or {}
     directory = session.info.get("eligible_symbols")
     sleeves = (account.signal_state or {}).get("sleeves") if strategy == DUAL_ALPHA_BETA else None
@@ -1003,7 +1005,7 @@ def _fill_alert(session, strategy, now, before):
         return None
     realized = session.get(SimulationAccount, strategy).realized
     total = realized + floating
-    title = f"合约策略模拟 · {SIMULATION_CATALOG[strategy]['name']} · 成交"
+    title = f"合约策略模拟 · {CATALOG[strategy]['name']} · 成交"
     return alerts.record(session, title, [
         datetime.fromtimestamp(now / 1000, timezone.utc).isoformat(), *fills,
         f"账户权益 {INITIAL_EQUITY + total:.2f} USDT · 累计总收益 {total:+.2f} USDT（{total / INITIAL_EQUITY:+.2%}）",
@@ -1017,7 +1019,16 @@ def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligib
     with DatabaseManager.get_instance().session_scope() as session:
         if eligible is not None:
             session.info["eligible_symbols"] = eligible
-        enabled = session.get(TradeAlertPreference, f"contract:{strategy}")
+        public = strategy in ACTIVE_CATALOG
+        # A disabled Paper period still needs fresh marks, reductions and protective stops.
+        # Only switching away ends its dependency on this shared model and detached ledgers.
+        if not public:
+            selected = select(CryptoStrategyPeriod.id).where(
+                CryptoStrategyPeriod.strategy == strategy, CryptoStrategyPeriod.ended_at.is_(None),
+            )
+            if session.scalar(selected.limit(1)) is None:
+                return
+        enabled = session.get(TradeAlertPreference, f"contract:{strategy}") if public else None
         before = None
         if enabled and coerce_aware_utc(enabled.enabled_at).timestamp() * 1000 <= now:
             account = session.get(SimulationAccount, strategy, with_for_update=True)
@@ -1030,7 +1041,7 @@ def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligib
         publish_allocation(session, strategy, now)
         venue_model.advance_detached(session, strategy, snapshots, now)
         message = _fill_alert(session, strategy, now, before) if before is not None else None
-    if stop is None or not stop.is_set():
+    if message and (stop is None or not stop.is_set()):
         return alerts.push(message)
 
 
@@ -1067,7 +1078,7 @@ async def _shared_symbols() -> tuple[list[str], set[str]]:
         asyncio.to_thread(contracts.contracts),
         asyncio.to_thread(_open_simulation_symbols),
     )
-    declared = {s for p in SIMULATION_CATALOG.values() for s in p["declared_symbols"]}
+    declared = {s for p in CATALOG.values() for s in p["declared_symbols"]}
     shared_set = declared.intersection(r["symbol"] for r in rows)
     async with httpx.AsyncClient(timeout=12) as http:
         async def directory(base):
@@ -1198,7 +1209,7 @@ async def run(redis, stop):
                     break
                 tasks = [
                     asyncio.to_thread(settle_portfolio, strategy, snapshots, now, eligible, stop)
-                    for strategy in SIMULATION_CATALOG
+                    for strategy in CATALOG
                 ]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
                 # The notification executor is shared. Join only futures
@@ -1208,7 +1219,7 @@ async def run(redis, stop):
                         delivery = asyncio.wrap_future(result)
                         deliveries.add(delivery)
                         delivery.add_done_callback(deliveries.discard)
-                for strategy, result in zip(SIMULATION_CATALOG, results):
+                for strategy, result in zip(CATALOG, results):
                     if isinstance(result, Exception):
                         if stop.is_set():
                             raise result
@@ -1231,7 +1242,7 @@ def overview():
     items = []
     now = time.time_ns() // 1_000_000
     with DatabaseManager.get_instance().get_session() as session:
-        for strategy, preset in SIMULATION_CATALOG.items():
+        for strategy, preset in ACTIVE_CATALOG.items():
             cfg = config(strategy)
             rows = session.execute(
                 select(SimulationAccount, SimulationTrade)

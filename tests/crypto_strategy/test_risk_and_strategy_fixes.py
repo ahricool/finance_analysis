@@ -418,14 +418,14 @@ async def test_live_hedge_liquidation_allowed_and_retry_chunking_no_deadlock(ris
     risk.set_trading_control("live", True, actor_id=1)
     with risk_db() as s:
         s.add(CryptoStrategyPeriod(
-            environment="live", strategy=sim.CORR_SWING, actor_id=1, started_at=now, start_equity=D("1000"),
+            environment="live", strategy=sim.DUAL_ALPHA_BETA, actor_id=1, started_at=now, start_equity=D("1000"),
         ))
         s.flush()
         period = commands.selection(s, "live")
         s.add(ContractExecution(
             id="strat-fill-1", environment="live", period_id=period.id, revision=1, symbol="BTCUSDT",
             action="MARKET", status="FILLED",
-            payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
+            payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.DUAL_ALPHA_BETA},
             created_at=now, updated_at=now,
         ))
 
@@ -695,7 +695,7 @@ def test_round2_guards_working_stop_switch_block_and_hedge_cooldown_isolation(ri
     with risk_db() as s:
         s.add(ContractRiskState(environment="live", liquidating=True, updated_at=now))
     with pytest.raises(ValueError, match="清仓"):
-        service.switch("live", sim.CORR_SWING, 1)
+        service.switch("live", sim.DUAL_ALPHA_BETA, 1)
 
     # R2-M4: failed LONG liquidation cooldown does NOT block SHORT liquidation on the same symbol
     trigger_tag = int(now.timestamp() * 1000)
@@ -963,17 +963,17 @@ async def test_round1_fixes_leverage_no_deadlock_stop_pending_guard_switch_flat_
             },
         ))
     with pytest.raises(ValueError, match="非空仓"):
-        service.switch("paper", "turtle_border_pyramid_1x", 1)
+        service.switch("paper", sim.TRADFI, 1)
     with risk_db() as s:
         snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
         snap.payload = {**snap.payload, "positions": [], "open_orders": [{"symbol": "ETHUSDT", "orderId": 1}]}
     with pytest.raises(ValueError, match="未成交挂单"):
-        service.switch("paper", "turtle_border_pyramid_1x", 1)
+        service.switch("paper", sim.TRADFI, 1)
     with risk_db() as s:
         snap = s.scalar(select(PaperAccountSnapshot).order_by(PaperAccountSnapshot.id.desc()).limit(1))
         snap.payload = {**snap.payload, "open_orders": []}
     # Succeeds even though observed_at is 120s old because synced_at is fresh!
-    service.switch("paper", "turtle_border_pyramid_1x", 1)
+    service.switch("paper", sim.TRADFI, 1)
 
     # M3: 0113 triggers Paper liquidation if latest paper_account_snapshot has exposure even when legacy tables are empty
     path_0097 = Path(__file__).parents[2] / "alembic" / "versions" / "0097_paper_trade.py"
@@ -1014,13 +1014,14 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
     risk.set_trading_control("live", True, actor_id=1)
     with risk_db() as s:
         s.add(CryptoStrategyPeriod(
-            environment="live", strategy=sim.CORR_SWING, actor_id=1, started_at=now, start_equity=D("1000"),
+            environment="live", strategy=sim.DUAL_ALPHA_BETA, actor_id=1, started_at=now, start_equity=D("1000"),
         ))
         s.flush()
         p1 = commands.selection(s, "live")
         s.add(ContractExecution(
             id="m1-fill", environment="live", period_id=p1.id, revision=1, symbol="BTCUSDT",
-            action="MARKET", status="FILLED", payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.CORR_SWING},
+            action="MARKET", status="FILLED",
+            payload={"filled": "1", "order": {"side": "BUY"}, "strategy": sim.DUAL_ALPHA_BETA},
             created_at=now, updated_at=now,
         ))
     # Complete the previously recorded liquidation at 800 (rolls over Period #1 -> empty Period #2)
@@ -1039,14 +1040,14 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
         assert periods[0].end_equity - periods[0].start_equity == D("-200")
         assert periods[1].ended_at is None and periods[1].start_equity == D("1000")
     ov = service.overview()
-    swing = next(i for i in ov["items"] if i["key"] == sim.CORR_SWING)
-    assert swing["live"] is None  # No exchange fills to attribute the historical account loss.
+    dual = next(i for i in ov["items"] if i["key"] == sim.DUAL_ALPHA_BETA)
+    assert dual["live"] is None  # No exchange fills to attribute the historical account loss.
 
     # L1: Protective STOP retries stop once STOP_MAX_RETRIES failed attempts exist for the same revision
     rev = int(now.timestamp() * 1000)
     with risk_db() as s:
         s.add(SimulationAccount(
-            strategy=sim.CORR_SWING, started=rev, evaluated=rev, decision=rev,
+            strategy=sim.DUAL_ALPHA_BETA, started=rev, evaluated=rev, decision=rev,
             status="RUNNING", realized=D(0),
             allocation={"revision": rev, "decision": rev, "quantities": {}, "targets": {}},
         ))
@@ -1065,3 +1066,49 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
     assert commands.claim_order(
         "live", model, "BTCUSDT", "stop:1:95", {"reduce_only": True, "order": {"side": "SELL"}}, protection=True,
     ) is None
+
+
+@pytest.mark.parametrize("env,control", [("paper", PaperTradeControl), ("live", LiveTradeControl)])
+@pytest.mark.parametrize("key", [sim.CORR_SWING, sim.TURTLE])
+def test_pending_period_continues_without_public_alerts_until_switched(risk_db, monkeypatch, env, control, key):
+    from finance_analysis.crypto_strategy import service
+
+    with pytest.raises(ValueError, match="待验证"):
+        service.switch(env, key, 1)
+    with risk_db() as session:
+        session.add(control(id=1, enabled=True))
+        session.add(CryptoStrategyPeriod(
+            environment=env, strategy=key, actor_id=1, started_at=utc_now(), start_equity=D("1000"),
+        ))
+    view = service.overview()
+    assert view["selected"][env] == key
+    assert {item["key"]: item["selectable"] for item in view["items"]} == {
+        sim.DUAL_ALPHA_BETA: True, sim.TRADFI: True, key: False,
+    }
+    monkeypatch.setattr(sim.DatabaseManager, "get_instance", lambda: SimpleNamespace(session_scope=risk_db))
+    advance, publish, detached, notify = Mock(), Mock(), Mock(), Mock()
+    monkeypatch.setattr(sim, "advance_portfolio", advance)
+    monkeypatch.setattr(sim, "publish_allocation", publish)
+    monkeypatch.setattr(sim.venue_model, "advance_detached", detached)
+    monkeypatch.setattr(sim.alerts, "push", notify)
+    sim.settle_portfolio(key, {}, 100)
+    assert advance.call_count == publish.call_count == detached.call_count == 1
+    assert advance.call_args.args[1] == key
+    assert risk.set_trading_control(env, False, 1)["enabled"] is False
+    with pytest.raises(ValueError, match="待验证"):
+        risk.set_trading_control(env, True, 1)
+    # Paper must still be able to maintain stops and reduce positions after disabling entries.
+    sim.settle_portfolio(key, {}, 200)
+    assert advance.call_count == publish.call_count == detached.call_count == 2
+    with risk_db() as session:
+        assert not session.get(control, 1).enabled
+        assert commands.selection(session, env).strategy == key
+
+    (paper_repo if env == "paper" else live_repo).save_snapshot(_flat_snapshot())
+    service.switch(env, sim.DUAL_ALPHA_BETA, 1)
+    assert risk.set_trading_control(env, True, 1)["enabled"] is True
+    sim.settle_portfolio(key, {}, 300)
+    assert advance.call_count == publish.call_count == detached.call_count == 2
+    notify.assert_not_called()
+    assert key not in {item["key"] for item in service.overview()["items"]}
+    assert service.switch_history(env)[0]["from_name"] == sim.CATALOG[key]["name"]

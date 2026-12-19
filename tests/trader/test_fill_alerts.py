@@ -81,7 +81,7 @@ def test_contract_simulation_alert_covers_adds_and_closed_slices():
     engine = create_engine("sqlite://")
     for model in (SimulationAccount, SimulationTrade, Notification):
         model.__table__.create(engine)
-    key = next(iter(simulation.SIMULATION_CATALOG))
+    key = next(iter(simulation.ACTIVE_CATALOG))
     with Session(engine) as s:
         s.add(SimulationAccount(strategy=key, started=1, evaluated=20, realized=3, status="RUNNING"))
         pos = SimulationTrade(strategy=key, symbol="ABC", quantity=3, entry=9, opened=1, stage=0,
@@ -104,8 +104,7 @@ def test_strategy_detail_switches_are_independent_and_admin_only():
     from sqlalchemy.pool import StaticPool
     from finance_analysis.interfaces.api.deps import get_db, require_current_user
     from finance_analysis.interfaces.api.v1.endpoints import crypto_strategy, stock_strategies
-    from finance_analysis.crypto_strategy.catalog import TURTLE
-    from finance_analysis.stock_strategies.registry import STRATEGIES
+    from finance_analysis.crypto_strategy.catalog import DUAL_ALPHA_BETA, TURTLE
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     TradeAlertPreference.__table__.create(engine)
@@ -120,13 +119,14 @@ def test_strategy_detail_switches_are_independent_and_admin_only():
             yield db
 
     app.dependency_overrides[get_db] = session
-    spec = next(spec for spec in STRATEGIES if set(spec.markets) == {"CN", "US"})
-    paths = [f"/stocks/{market}/{spec.key}/trade-alerts" for market in ("CN", "US")]
-    paths.append(f"/contracts/{TURTLE}/trade-alerts")
+    paths = ["/stocks/CN/cn_allmarket_p60_n5/trade-alerts", "/stocks/US/regression_dd20/trade-alerts",
+             f"/contracts/{DUAL_ALPHA_BETA}/trade-alerts"]
     from finance_analysis.interfaces.api.deps import require_admin
     with TestClient(app) as client:
         assert client.put(paths[0], json={"enabled": True}).status_code in (401, 403)
         app.dependency_overrides[require_admin] = lambda: admin
+        for inactive in ("/stocks/CN/breadth", "/stocks/US/momentum60", f"/contracts/{TURTLE}"):
+            assert client.put(inactive + "/trade-alerts", json={"enabled": True}).status_code == 404
         for path in paths:
             assert client.get(path).json() == {"enabled": False, "editable": True}
             assert client.put(path, json={"enabled": True}).json() == {"enabled": True}

@@ -7,9 +7,9 @@ from datetime import datetime, UTC, timedelta, time
 from zoneinfo import ZoneInfo
 
 from finance_analysis.core.time import coerce_aware_utc, utc_now
-from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA
+from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG, DUAL_ALPHA_BETA
 from finance_analysis.database.repositories import performance as repo
-from finance_analysis.stock_strategies.registry import STRATEGIES, INITIAL_CAPITAL
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, INITIAL_CAPITAL, definition
 from finance_analysis.stocks.display import stock_label
 from . import backtest, exchange
 from .metrics import Trade, UNKNOWN, calculate
@@ -21,9 +21,9 @@ def catalog():
     return (
         [
             dict(key=k, market="contract", name=v["name"], symbols=list(v["declared_symbols"]))
-            for k, v in CATALOG.items()
+            for k, v in ACTIVE_CATALOG.items()
         ]
-        + [dict(key=s.key, market=m, name=s.name, symbols=[]) for s in STRATEGIES for m in s.markets]
+        + [dict(key=s.key, market=m, name=s.name, symbols=[]) for s in ACTIVE_STRATEGIES for m in s.markets]
         + [dict(key="intraday", market="options", name="日内期权 · 标的模拟", symbols=[])]
     )
 
@@ -139,9 +139,13 @@ def simulated(db, key, start, end, symbol, warnings):
 
 
 def stocks(db, key, market, start, end, symbol, warnings):
-    for version, days in repo.stock(db, key, market, start, end):
+    spec = definition(key, market, ACTIVE_STRATEGIES)
+    if spec is None:
+        raise ValueError("策略或市场不存在")
+    days = repo.stock(db, key, market, start, end, version=spec.version)
+    if days:
         last = datetime.combine(days[-1][0] + timedelta(days=1), time(), ZoneInfo(ZONES[market])).astimezone(UTC)
-        yield from stock_version(days, version, market, start, min(end, last), symbol, warnings)
+        yield from stock_version(days, spec.version, market, start, min(end, last), symbol, warnings)
 
 
 def stock_version(days, version, market, start, end, symbol, warnings):

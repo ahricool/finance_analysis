@@ -274,20 +274,20 @@ def test_overview_uses_latest_mark_and_keeps_idle_presets(monkeypatch):
 
     monkeypatch.setattr(sim.DatabaseManager, "get_instance", lambda: SimpleNamespace(get_session=get_session))
     with Session(engine) as session, session.begin():
-        session.add(SimulationAccount(strategy=sim.CORR_SWING, started=1, evaluated=2, realized=10,
+        session.add(SimulationAccount(strategy=sim.TRADFI, started=1, evaluated=2, realized=10,
                                       price=200, quote_time=2, status="RUNNING"))
         session.add(SimulationTrade(
-            strategy=sim.CORR_SWING, symbol="BTCUSDT", opened=1, quantity=D("2"),
+            strategy=sim.TRADFI, symbol="BTCUSDT", opened=1, quantity=D("2"),
             entry=D("100"), stage=1, profile={"mark_price": "105", "mark_time": 2},
         ))
         session.add(SimulationTrade(
-            strategy=sim.CORR_SWING, symbol="XAUUSDT", opened=1, quantity=D("-1"),
+            strategy=sim.TRADFI, symbol="XAUUSDT", opened=1, quantity=D("-1"),
             entry=D("50"), stage=0, profile={"mark_price": "47", "mark_time": 2},
         ))
         # Add 22 closed trades to prove open positions older than limit(20) still count in equity
         for idx in range(22):
             session.add(SimulationTrade(
-                strategy=sim.CORR_SWING, symbol="SOLUSDT", opened=10 + idx, closed=20 + idx,
+                strategy=sim.TRADFI, symbol="SOLUSDT", opened=10 + idx, closed=20 + idx,
                 quantity=D("1"), entry=D("10"), exit=D("10"), profit=D("0"), reason="TREND_EXIT", stage=0,
             ))
 
@@ -296,11 +296,11 @@ def test_overview_uses_latest_mark_and_keeps_idle_presets(monkeypatch):
     response = TestClient(app).get("/crypto/simulation")
     assert response.status_code == 200
     by_key = {item["strategy"]: item for item in response.json()["items"]}
-    assert set(by_key) == set(sim.SIMULATION_CATALOG)
+    assert set(by_key) == {sim.DUAL_ALPHA_BETA, sim.TRADFI}
 
     idle = by_key[sim.DUAL_ALPHA_BETA]
     assert idle["status"] == "WAITING" and idle["equity"] is None and idle["trades"] == []
-    active = by_key[sim.CORR_SWING]
+    active = by_key[sim.TRADFI]
     assert active["status"] == "STALE"
     # BTC unrealized = +10, XAU short unrealized = +3 -> total unrealized = +13, realized = +10 -> equity = 1023
     assert (active["unrealized"], active["equity"]) == (13, 1023)

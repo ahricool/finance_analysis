@@ -147,10 +147,10 @@ async def test_paper_switch_and_live_observe(monkeypatch):
     with repo.session_scope() as s:
         s.add(LiveAccountSnapshot(payload=view, observed_at=datetime.now(timezone.utc)))
 
-    switch("paper", "fa_corr_swing_12h_1x", 1)
-    switch("live", "turtle_border_pyramid_1x", 1)
+    switch("paper", "fa_dual_alpha_beta_1x", 1)
+    switch("live", "soxl_us_open_micro_flag_1x", 1)
     cat = overview()
-    assert cat["selected"] == {"paper": "fa_corr_swing_12h_1x", "live": "turtle_border_pyramid_1x"}
+    assert cat["selected"] == {"paper": "fa_dual_alpha_beta_1x", "live": "soxl_us_open_micro_flag_1x"}
 
     end = (int(datetime.now(timezone.utc).timestamp() * 1000) // (240 * 60_000) + 2) * (240 * 60_000)
     stamp = end + 30_000
