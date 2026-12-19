@@ -44,6 +44,50 @@ def test_no_actual_premium_from_mid_or_latest_trade(observation, now, config):
     assert result["scores"]["liquidity_risk"]["method"] == "observed_quote_liquidity_rules"
 
 
+@pytest.mark.parametrize("offset", [-86400, 60])
+def test_premium_estimate_excludes_another_session_or_future_quote(observation, now, config, offset):
+    row = observation.model_copy(
+        update={
+            "volume": 5000,
+            "open_interest": None,
+            "quote_timestamp": now + timedelta(seconds=offset),
+            "traded_price": 2.0,
+            "traded_price_method": "reported_daily_vwap",
+        }
+    )
+    history = [
+        {
+            "trade_date": now.date() - timedelta(days=i),
+            "mode": "daily",
+            "rows": [],
+            "metrics": {"volume_source": "alpaca", "volume_feed": "opra", "put_premium_estimate": 100_000},
+        }
+        for i in range(1, config.min_history_days + 1)
+    ]
+    result = analyze(
+        OptionChain(symbol="AAPL.US", observed_at=now, observations=[row]), now.date(), now, history, "daily", config
+    )
+    contract = result["contracts"][0]
+    assert contract["mid"] == 2.1
+    assert contract["premium_volume"] == 1_000_000
+    assert contract["premium_estimate"] is None
+    assert "premium_excluded_quote_outside_session_or_future" in contract["notes"]
+    assert result["put_premium_estimate"] is None
+    assert result["scores"]["bearish_demand"]["value"] is None
+    assert result["scores"]["unusual_activity"]["value"] is None
+    assert not any(event["event_type"] == "LARGE_PREMIUM_ACTIVITY" for event in result["events"])
+
+
+def test_premium_estimate_accepts_same_session_close_across_utc_midnight(observation, now, config):
+    computed = now + timedelta(hours=3)
+    row = observation.model_copy(update={"quote_timestamp": now - timedelta(hours=2), "volume": 5000})
+    result = analyze(
+        OptionChain(symbol="AAPL.US", observed_at=now, observations=[row]), now.date(), computed, [], "daily", config
+    )
+    assert result["put_premium_estimate"] == 1_050_000
+    assert any(event["event_type"] == "LARGE_PREMIUM_ACTIVITY" for event in result["events"])
+
+
 def test_history_uses_only_prior_same_phase_source_cohorts(observation, now, config):
     row = yahoo(observation)
     history = []

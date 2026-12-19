@@ -162,10 +162,13 @@ def test_box_is_inert_for_cross_section_scores_candidate_entry_and_state():
 def test_service_preview_uses_official_history_and_replaces_today_without_lookahead(monkeypatch):
     from dataclasses import asdict
     from types import SimpleNamespace
+    from finance_analysis.market_review.trading_calendar import get_trading_days_between
     from finance_analysis.trend_following.models import UniverseMember
     from finance_analysis.trend_following.service import TrendFollowingService
 
     bars = box_bars()
+    sessions = get_trading_days_between("us", date(2026, 1, 1), date(2026, 5, 1))
+    bars = [replace(bar, trade_date=day) for bar, day in zip(bars, sessions[:len(bars)], strict=True)]
     today = bars[-1].trade_date
     future = replace(bars[-1], trade_date=today + timedelta(days=1), high=999, close=999)
     histories = bars + [future]

@@ -132,6 +132,7 @@ def liquidity(row, now, session_date, config):
         "spread_allowance": allowance,
         "quote_status": status,
         "risk": score,
+        "observed_quote_usable": observed_usable,
         "observed_risk": observed_score,
         "notes": notes,
         "volume_oi": volume_oi(row.volume, row.open_interest, config) if row.volume_date == session_date else None,

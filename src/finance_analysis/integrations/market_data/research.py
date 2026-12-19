@@ -8,6 +8,14 @@ def exchange_calendar(market):
     return calendar.get_exchange_calendar(market)
 
 
+def aligned_return_window(bars, sessions, window: int) -> bool:
+    """Match all N+1 dates to the exchange so gaps shared with the benchmark cannot shift returns."""
+    count = window + 1
+    if len(bars) < count or len(sessions) < count:
+        return False
+    return [bar.trade_date for bar in bars[-count:]] == sessions[-count:]
+
+
 def following_sessions(market, day, count):
     """Return up to count known sessions after the exact anchor, never extrapolating."""
     cal = exchange_calendar(market)

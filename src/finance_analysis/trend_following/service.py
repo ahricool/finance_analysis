@@ -15,6 +15,7 @@ from ..integrations.market_data.preview import (
     US_PREVIEW_PROVIDER,
     collect_preview_daily_bars,
 )
+from ..integrations.market_data.research import aligned_return_window
 from ..integrations.market_data.service import MarketDataService
 from ..market_review.trading_calendar import (
     get_completed_trading_days,
@@ -103,14 +104,31 @@ class TrendFollowingService:
     def run(self, trade_date: date | None = None) -> dict[str, Any]:
         if not self._shared_inputs:
             self.input_cache.clear()
+        if trade_date is not None and not get_trading_days_between(self.market.lower(), trade_date, trade_date):
+            return {
+                "status": "failed",
+                "market": self.market,
+                "trend_period": self.config.trend_period,
+                "trade_date": trade_date.isoformat(),
+                "rebuilt_from": trade_date.isoformat(),
+                "rebuilt_dates": [],
+                "rebuild_count": 0,
+                "rebuild_status": "stopped",
+                "rebuild_stopped_at": trade_date.isoformat(),
+                "warnings": [f"{trade_date} is not a {self.market} trading session"],
+            }
         initial_latest = self.repository.latest_snapshot_date()
         dates = self._rebuild_dates(trade_date)
         results: list[dict[str, Any]] = []
         for current in dates:
+            # A failed first replacement leaves the original recursive chain intact.
+            invalidate_tail = (
+                bool(results) and trade_date is not None and initial_latest is not None and current <= initial_latest
+            )
             try:
                 result = self._run_single_date(current)
             except Exception as exc:
-                if trade_date is not None and initial_latest is not None and current <= initial_latest:
+                if invalidate_tail:
                     self.repository.invalidate_from(current)
                 logger.exception(
                     "market=%s job=trend_following rebuild_failed_at=%s",
@@ -129,9 +147,8 @@ class TrendFollowingService:
                     "rebuild_stopped_at": current.isoformat(),
                     "warnings": [f"Trend Following rebuild failed: {exc}"],
                 }
-            results.append(result)
             if result["status"] != "completed":
-                if trade_date is not None and initial_latest is not None and current <= initial_latest:
+                if invalidate_tail:
                     self.repository.invalidate_from(current)
                 return {
                     **result,
@@ -141,6 +158,7 @@ class TrendFollowingService:
                     "rebuild_status": "stopped",
                     "rebuild_stopped_at": current.isoformat(),
                 }
+            results.append(result)
         last = results[-1]
         if len(results) == 1:
             return last
@@ -430,8 +448,11 @@ class TrendFollowingService:
             self._apply_overlay_bars(histories, overlay_bars, effective_date)
             benchmark_bars = histories.get(benchmark_code, [])
         benchmark_bars = benchmark_bars[-self.config.history_bars :]
-        if len(benchmark_bars) < self.config.minimum_history_bars:
-            warning = f"benchmark {benchmark_code} has insufficient history: {len(benchmark_bars)} bars"
+        opportunity_sessions = get_trading_days_between(
+            self.market.lower(), effective_date - timedelta(days=duration_lookback), effective_date
+        )
+        if not aligned_return_window(benchmark_bars, opportunity_sessions, self.config.trend_period):
+            warning = f"benchmark {benchmark_code} has insufficient or misaligned return history on {effective_date}"
             logger.warning("market=%s job=trend_following status=incomplete warning=%s", self.market, warning)
             return {
                 "status": "incomplete",
@@ -458,6 +479,8 @@ class TrendFollowingService:
             # or any pre-existing Alpha/structure research window.
             feature_history_bars = self.config.trend_period + self.config.trend_period // 4 + 2
             bars = histories.get(code, [])[-max(feature_history_bars, max(self.config.box_windows) + 1) :]
+            if not aligned_return_window(bars, opportunity_sessions, self.config.trend_period):
+                continue
             result = calculate_features(
                 bars, self.config.minimum_history_bars, self.config, preview=overlay_bars is not None,
                 previous_features=previous.get(code, {}).get("features"),
@@ -473,6 +496,8 @@ class TrendFollowingService:
             features.append(result)
             sufficient_histories[code] = bars
         history_coverage = len(features) / len(universe_codes) if universe_codes else 0.0
+        if len(features) < len(ready_codes):
+            warnings.append(f"insufficient or misaligned return history: {len(ready_codes) - len(features)} symbols")
         if history_coverage < self.config.minimum_data_coverage:
             warning = f"sufficient history coverage is partial: {len(features)}/{len(universe_codes)}"
             logger.warning(
@@ -555,12 +580,7 @@ class TrendFollowingService:
         from .health_config import DEFAULT_CONFIG as HEALTH_CONFIG
 
         health_history = self.repository.health_history(effective_date, universe_codes)
-        entry_sessions = get_trading_days_between(
-            self.market.lower(), effective_date - timedelta(days=self.config.history_bars * 3 + 30), effective_date
-        )[-self.config.history_bars:]
-        opportunity_sessions = get_trading_days_between(
-            self.market.lower(), effective_date - timedelta(days=duration_lookback), effective_date
-        )
+        entry_sessions = opportunity_sessions[-self.config.history_bars:]
         for snapshot in snapshots:
             snapshot["trend_duration_days"] = count_trend_duration_days(
                 histories.get(str(snapshot["code"]), []),

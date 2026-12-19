@@ -71,8 +71,7 @@ Box几何与Quality定义见[Box V1](trend-box-structure.md)。
 ## Mean Reversion V1
 
 实现：[mean_reversion.py](../src/finance_analysis/trend_following/mean_reversion.py)。
-RSI共用[技术指标helper](../src/finance_analysis/analysis/technical/indicators.py)：
-原技术分析器继续使用原来的简单滚动RSI，结果不变；MR使用标准Wilder RSI14。
+MR 使用[趋势指标模块](../src/finance_analysis/trend_following/indicators.py)的 Wilder RSI14。
 前14个价格差的涨/跌均值初始化，之后 `avg=(previous_avg*13+current_change)/14`；
 RSI=`100−100/(1+avg_gain/avg_loss)`。无涨跌为50，只有涨无跌为100，只有跌无涨为0，warmup为空。
 

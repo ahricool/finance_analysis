@@ -306,6 +306,37 @@ def _price_scale(record, bars):
     return anchor.close / record["anchor_close"] if anchor and record.get("anchor_close") else None
 
 
+def _track_breakout(record, previous, bars, atr, config):
+    # An unconfirmed rolling high is not a frozen trigger, even when a rerun has the same structure ID.
+    confirmed = previous.get("first_confirmed_at")
+    today = bars[-1]
+    if not confirmed or confirmed > today.trade_date.isoformat() or previous["status"] == "INVALIDATED":
+        return
+    if sum(b.trade_date.isoformat() > confirmed for b in bars) > config.tracking_sessions:
+        return
+    scale = _price_scale(previous, bars)
+    if scale is None or not isfinite(scale) or scale <= 0:
+        return
+    for field in ("structure_id", "start_date", "end_date", "discovered_at", "first_confirmed_at"):
+        record[field] = previous[field]
+    for field in ("trigger", "support", "invalidation"):
+        record[field] = previous[field] * scale
+    distance = (today.close - record["trigger"]) / atr
+    record["distance_atr"] = distance
+    record["distance_pct"] = today.close / record["trigger"] - 1
+    record["evidence"] = {**record["evidence"], "support": record["support"], "distance_atr": distance}
+    if record["status"] == "INVALIDATED":
+        return
+    if today.close < record["invalidation"]:
+        record.update(status="INVALIDATED", reason="收盘跌破原突破失效位", unmet=["breakout"])
+    elif distance > config.max_atr or record["distance_pct"] > config.max_extension:
+        record.update(status="EXTENDED", reason="距原触发位过远，已超出合理执行区间", unmet=["extension"])
+    elif distance >= 0:
+        record.update(status="CONFIRMED", reason="已正式确认且仍在原突破有效区间", unmet=[])
+    else:
+        record.update(status="PULLING_BACK", reason="等待收回原触发位", unmet=["breakout"])
+
+
 def build_opportunities(
     code, bars, entry, previous=None, *, preview=False, sessions=None, config=CONFIG, trend_period=10
 ):
@@ -512,9 +543,6 @@ def build_opportunities(
         start = evidence.get("touch_date") or evidence.get("breakout_date") or day
         structure_id = f"{VERSION}:{code}:{kind}:{start}"
         previous_branch = old.get(kind)
-        # A continuous recovery remains one episode until invalidation or a new touch.
-        if previous_branch and previous_branch["status"] != "INVALIDATED" and kind == "breakout":
-            structure_id = previous_branch["structure_id"]
         record = dict(
             kind=kind,
             structure_id=structure_id,
@@ -534,21 +562,9 @@ def build_opportunities(
             unmet=[k for k, v in branch.get("checks", {}).items() if not v],
             reason=branch.get("reason"),
         )
-        if kind == "breakout" and previous_branch and previous_branch["structure_id"] == structure_id:
-            scale = _price_scale(previous_branch, ordered)
-            if scale:
-                for field in ("trigger", "support", "invalidation"):
-                    record[field] = previous_branch[field] * scale
-                record["start_date"], record["end_date"] = previous_branch["start_date"], previous_branch["end_date"]
-                record["distance_atr"] = (today.close - record["trigger"]) / execution_atr
-                record["distance_pct"] = today.close / record["trigger"] - 1
-                if today.close < record["invalidation"]:
-                    record["status"] = "INVALIDATED"
-                elif record["distance_atr"] > config.max_atr or record["distance_pct"] > config.max_extension:
-                    record["status"] = "EXTENDED"
-                elif previous_branch.get("first_confirmed_at") and today.close >= record["trigger"]:
-                    record["status"] = "CONFIRMED"
-        if previous_branch and previous_branch["structure_id"] == structure_id:
+        if kind == "breakout" and previous_branch:
+            _track_breakout(record, previous_branch, ordered, execution_atr, config)
+        elif previous_branch and previous_branch["structure_id"] == structure_id:
             record["discovered_at"] = previous_branch["discovered_at"]
             record["first_confirmed_at"] = previous_branch.get("first_confirmed_at")
         records.append(record)

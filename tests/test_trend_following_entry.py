@@ -115,6 +115,35 @@ def test_breakout_gates_priority_and_missing_fragility():
     assert actual["setup"] == "BREAKOUT_LONG"
 
 
+@pytest.mark.parametrize(
+    "depth,fragility,available,expected",
+    [
+        (0.25, 50, 0.85, 82.3529),  # (30 + 20 + 7.5 + 7.5 + 5) / .85
+        (None, None, 0.55, 81.8182),  # (30 + 7.5 + 7.5) / .55
+    ],
+)
+def test_pullback_scores_distance_once_and_renormalizes_missing_components(depth, fragility, available, expected):
+    context = {
+        "pullbacks": {
+            kind: dict(support=100, reclaim_atr=0.5, distance_atr=0.5, depth_atr=depth)
+            for kind in ("ma5", "ma10", "retest")
+        }
+    }
+    row = entry_row(entry_context=context, rs_10d=0, close_location_value=0.75, fragility_score=fragility)
+    result = calculate_entry(row)
+    for kind, branch in result["entry_breakdown"]["pullbacks"].items():
+        assert result[f"entry_{kind}_score"] == expected
+        assert branch["evidence"]["distance_atr"] == 0.5
+        assert branch["checks"]["extension"]
+        assert "distance" not in branch["components"] and "distance" not in branch["weights"]
+        assert branch["normalized_weights"]["reclaim"] == pytest.approx(0.30 / available)
+        assert sum(branch["normalized_weights"].values()) == pytest.approx(1)
+        if depth is None:
+            assert not {"pullback_depth", "fragility"} & branch["normalized_weights"].keys()
+    assert result["entry_version"] == 2
+    assert result["entry_breakdown"]["pullback_score_version"] == 2
+
+
 def test_preview_volume_is_provisional_not_a_low_volume_veto():
     series = resume_bars()
     series[-1] = replace(series[-1], volume=1)

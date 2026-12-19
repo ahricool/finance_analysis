@@ -37,7 +37,7 @@ def index_features(bars, benchmark_bars, sessions):
 
 
 def constituent_observations(members, histories, sessions):
-    """Daily, MA5 and MA20 use independent windows ending at the same session."""
+    """Price, daily return, MA5 and MA20 use independent windows ending at the same session."""
     rows = []
     for member in members:
         code = member["thscode"]
@@ -52,16 +52,20 @@ def constituent_observations(members, histories, sessions):
             "above_ma20": None,
         }
         bars = histories.get(code, [])
-        for window, field in ((2, "change_pct"), (5, "above_ma5"), (20, "above_ma20")):
+        for window, field in ((1, "price"), (2, "change_pct"), (5, "above_ma5"), (20, "above_ma20")):
             try:
                 if len(sessions) < window:
                     continue
                 prices = aligned_closes(bars, sessions[-window:])
-                row[field] = prices[-1] / prices[-2] - 1 if window == 2 else prices[-1] > fmean(prices)
-                bar = next(b for b in bars if b.trade_date == sessions[-1])
-                row.update(
-                    price=prices[-1], volume=finite_nonnegative(bar.volume), amount=finite_nonnegative(bar.amount)
-                )
+                if window == 1:
+                    bar = next(b for b in bars if b.trade_date == sessions[-1])
+                    row.update(
+                        price=prices[-1], volume=finite_nonnegative(bar.volume), amount=finite_nonnegative(bar.amount)
+                    )
+                elif window == 2:
+                    row[field] = prices[-1] / prices[-2] - 1
+                else:
+                    row[field] = prices[-1] > fmean(prices)
             except ValueError:
                 pass
         rows.append(row)

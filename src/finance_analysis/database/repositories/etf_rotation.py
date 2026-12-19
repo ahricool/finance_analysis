@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
 
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.models.etf_rotation import ETFMarketRotationSnapshot, ETFMomentumSnapshot
 from finance_analysis.database.models.stock import Instrument, StockDaily
+from finance_analysis.database.repositories.stock import StockRepository
 from finance_analysis.etf_rotation.universe import normalize_etf_market
 
 SORT_FIELDS = {
@@ -56,21 +58,7 @@ class ETFRotationRepository:
         return {str(code): latest for code, latest in rows if latest is not None}
 
     def daily_codes_on_date(self, codes: Iterable[str], trade_date: date) -> set[str]:
-        selected = sorted(set(codes))
-        if not selected:
-            return set()
-        with self.db.get_session() as session:
-            return set(
-                session.execute(
-                    select(Instrument.code)
-                    .join(StockDaily, StockDaily.instrument_id == Instrument.id)
-                    .where(
-                        Instrument.market == self.market,
-                        Instrument.code.in_(selected),
-                        StockDaily.date == trade_date,
-                    )
-                ).scalars()
-            )
+        return StockRepository(self.db).daily_codes_on_date(self.market, codes, trade_date)
 
     def load_daily_history(
         self,
@@ -164,24 +152,31 @@ class ETFRotationRepository:
                 ).scalars()
             )
 
-    def upsert_market_snapshot(self, snapshot: Mapping[str, Any]) -> None:
-        record = {**snapshot, "generated_at": utc_now()}
-        record.setdefault("diagnostics", {})
-        with self.db.session_scope() as session:
-            stmt = pg_insert(ETFMarketRotationSnapshot).values(record)
-            excluded = stmt.excluded
+    def _write_market_snapshot(
+        self, session: Session, trade_date: date, snapshot: Mapping[str, Any] | None, generated_at: datetime
+    ) -> None:
+        if snapshot is None:
+            # A rerun with an explicitly optional benchmark must not expose the previous regime.
             session.execute(
-                stmt.on_conflict_do_update(
-                    constraint="uix_etf_market_rotation_date_market",
-                    set_={
-                        column.name: getattr(excluded, column.name)
-                        for column in ETFMarketRotationSnapshot.__table__.columns
-                        if column.name not in {"id", "trade_date", "market"}
-                    },
+                delete(ETFMarketRotationSnapshot).where(
+                    ETFMarketRotationSnapshot.market == self.market,
+                    ETFMarketRotationSnapshot.trade_date == trade_date,
                 )
             )
-
-        self._invalidate_ranking_cache()
+            return
+        record = {**snapshot, "market": self.market, "trade_date": trade_date, "generated_at": generated_at}
+        record.setdefault("diagnostics", {})
+        stmt = pg_insert(ETFMarketRotationSnapshot).values(record)
+        session.execute(
+            stmt.on_conflict_do_update(
+                constraint="uix_etf_market_rotation_date_market",
+                set_={
+                    column.name: getattr(stmt.excluded, column.name)
+                    for column in ETFMarketRotationSnapshot.__table__.columns
+                    if column.name not in {"id", "trade_date", "market"}
+                },
+            )
+        )
 
     def _invalidate_ranking_cache(self) -> None:
         from finance_analysis.etf_rotation.ranking_cache import invalidate_market
@@ -200,9 +195,19 @@ class ETFRotationRepository:
             return None
         return {column.name: getattr(snapshot, column.name) for column in ETFMarketRotationSnapshot.__table__.columns}
 
-    def upsert_snapshots(self, snapshots: list[dict[str, Any]]) -> int:
+    def upsert_snapshots(
+        self, snapshots: list[dict[str, Any]], *, market_snapshot: Mapping[str, Any] | None
+    ) -> int:
+        """Commit one market's ranking and regime for the same session together."""
         if not snapshots:
             return 0
+        trade_date = snapshots[0]["trade_date"]
+        if any(item["trade_date"] != trade_date for item in snapshots):
+            raise ValueError("ETF rotation snapshots must share a trade date")
+        if market_snapshot is not None and (
+            market_snapshot["trade_date"] != trade_date or market_snapshot["market"] != self.market
+        ):
+            raise ValueError("ETF rotation market snapshot does not match the ranking")
         codes = sorted({str(item["code"]) for item in snapshots})
         with self.db.session_scope() as session:
             symbol_ids = dict(
@@ -249,6 +254,7 @@ class ETFRotationRepository:
                     ETFMomentumSnapshot.instrument_id.not_in(set(symbol_ids[code] for code in codes)),
                 )
             )
+            self._write_market_snapshot(session, trade_date, market_snapshot, generated_at)
         self._invalidate_ranking_cache()
         return len(records)
 

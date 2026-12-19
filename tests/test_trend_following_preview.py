@@ -27,6 +27,7 @@ from finance_analysis.trend_following.config import DEFAULT_CONFIG  # pragma: al
 from finance_analysis.trend_following.models import DailyBar, UniverseMember  # pragma: allowlist secret
 from finance_analysis.trend_following.preview_cache import json_ready, load_preview, save_preview  # pragma: allowlist secret
 from finance_analysis.trend_following.service import TrendFollowingService  # pragma: allowlist secret
+from finance_analysis.market_review.trading_calendar import get_trading_days_between
 
 TRADE_DATE = date(2026, 8, 24)
 
@@ -54,14 +55,12 @@ class PreviewRepository:
         result = []
         specs = (("AAA.US", 1.2), ("BBB.US", 0.5), ("SPY.US", 0.7))
         selected = set(codes)
+        sessions = get_trading_days_between("us", trade_date - timedelta(days=calendar_lookback_days), trade_date)
         for code, step in specs:
             if code not in selected:
                 continue
-            for index in range(80):
+            for index, history_date in enumerate(sessions[-80:]):
                 close = 100 + index * step
-                history_date = trade_date - timedelta(days=79 - index)
-                if history_date > trade_date:
-                    continue
                 result.append(
                     {
                         "instrument_id": 1,
@@ -98,14 +97,15 @@ class PreviewRepository:
 
 def _history_rows(code, trade_date, step):
     rows = []
-    for index in range(80):
+    sessions = get_trading_days_between("cn", trade_date - timedelta(days=180), trade_date)
+    for index, day in enumerate(sessions[-80:]):
         close = 100 + index * step
         rows.append(
             {
                 "instrument_id": 1,
                 "code": code,
                 "name": code,
-                "trade_date": trade_date - timedelta(days=79 - index),
+                "trade_date": day,
                 "open": close - 0.5,
                 "high": close + 1,
                 "low": close - 1,
@@ -253,6 +253,34 @@ def test_cn_preview_fills_missing_etf_via_same_provider_real_batch():
     assert bars["510300.SH"].volume == 1_000_000
     assert "000001.SH" not in bars
     assert real_calls == [(["sh510300"], True)]
+    assert data_as_of == datetime(2026, 9, 10, 6, 30, tzinfo=timezone.utc)
+
+
+def test_cn_preview_retries_stale_snapshot_and_rejects_next_day_fill():
+    real_calls = []
+
+    class Client:
+        def market_snapshot(self, prefix=True):
+            old = _quote_row("A", 10, 10, 10, 11, 9, 1000, 10000, quoted_at=datetime(2026, 9, 9, 15))
+            return {"sz000001": old, "sh510300": old}
+
+        def real(self, stock_codes, prefix=True):
+            real_calls.append(list(stock_codes))
+            return {
+                "sz000001": _quote_row("A", 11, 10, 10, 11, 9, 1000, 10000),
+                "sh510300": _quote_row("B", 12, 10, 10, 12, 9, 1000, 10000, quoted_at=datetime(2026, 9, 11, 10)),
+            }
+
+    provider = EasyQuotationProvider(client_factory=lambda: Client())
+    market_data = SimpleNamespace(
+        get_market_snapshot=lambda market, providers=None: provider.fetch_market_snapshot(market),
+        registry=SimpleNamespace(get=lambda name: SimpleNamespace(provider=provider)),
+    )
+    bars, _, _, data_as_of = collect_preview_daily_bars(
+        market_data, "CN", ["000001.SZ", "510300.SH"], date(2026, 9, 10)
+    )
+    assert real_calls == [["sz000001", "sh510300"]]
+    assert set(bars) == {"000001.SZ"} and bars["000001.SZ"].close == 11
     assert data_as_of == datetime(2026, 9, 10, 6, 30, tzinfo=timezone.utc)
 
 
@@ -470,7 +498,7 @@ def test_official_run_after_preview_still_inherits_previous_official_state(monke
         def get_daily_bars(self, codes, start, end, **options):
             rows = repository.iter_daily_history({"AAA.US", "BBB.US", "SPY.US"}, end, calendar_lookback_days=500)
             spy = [SimpleNamespace(**row) for row in rows if row["code"] == "SPY.US"]
-            spy.append(SimpleNamespace(trade_date=end, open=160, high=161, low=159, close=160, volume=1000, amount=None))
+            spy[-1] = SimpleNamespace(trade_date=end, open=160, high=161, low=159, close=160, volume=1000, amount=None)
             return SimpleNamespace(data={"SPY.US": spy})
 
     service = TrendFollowingService("US", repository, market_data=MarketData())

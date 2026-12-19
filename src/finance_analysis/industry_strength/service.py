@@ -7,7 +7,7 @@ from time import monotonic
 from sqlalchemy.exc import SQLAlchemyError
 
 from finance_analysis.database.repositories.industry_strength import IndustryStrengthRepository
-from finance_analysis.integrations.market_data.service import MarketDataService
+from finance_analysis.integrations.market_data.service import MAX_QUOTE_CLOCK_SKEW, MarketDataService
 from finance_analysis.integrations.market_data.providers.fuyao import FuyaoError
 from finance_analysis.market_review.trading_calendar import (
     get_completed_trading_days,
@@ -21,6 +21,12 @@ from .scoring import rank_rows
 from .state import classify
 
 logger = logging.getLogger(__name__)
+
+
+def _preview_quotes(quotes, day):
+    # Each batch has its own observation time, including slower paginated stock snapshots.
+    latest = get_market_now("cn") + MAX_QUOTE_CLOCK_SKEW
+    return {code: q for code, q in quotes.items() if current_quote(q, day) and q.quote_time <= latest}
 
 
 class IndustryReadinessError(ValueError):
@@ -73,17 +79,15 @@ class IndustryStrengthService:
         timings["reference"] = monotonic() - started
         stage = monotonic()
         history_end = sessions[-2] if preview else day
-        index_quotes = (
-            self.market_data.get_index_quotes([self.config.benchmark] + [item["thscode"] for item in catalog])
-            if preview
-            else {}
-        )
+        if preview:
+            codes = [self.config.benchmark] + [item["thscode"] for item in catalog]
+            index_quotes = _preview_quotes(self.market_data.get_index_quotes(codes), day)
         stamps = []
         benchmark, _ = self.market_data.get_index_history(self.config.benchmark, sessions[0], history_end)
         if preview:
             quote = index_quotes.get(self.config.benchmark)
             benchmark = overlay(benchmark, quote, day, sessions[-2])
-            if current_quote(quote, day):
+            if quote is not None:
                 stamps.append(quote.quote_time)
         try:
             aligned_closes(benchmark, sessions)
@@ -97,7 +101,7 @@ class IndustryStrengthService:
                 if preview:
                     quote = index_quotes.get(code)
                     bars = overlay(bars, quote, day, sessions[-2])
-                    timestamp = quote.quote_time if current_quote(quote, day) else None
+                    timestamp = quote.quote_time if quote is not None else None
                 features = index_features(bars, benchmark, sessions)
                 if preview:
                     stamps.append(timestamp)
@@ -135,12 +139,12 @@ class IndustryStrengthService:
                 snapshot = self.market_data.get_market_snapshot("CN", providers=("fuyao",), include_names=False)
                 if "CN" in snapshot.failed_symbols:
                     raise FuyaoError(snapshot.failed_symbols["CN"])
-                quotes = {code: snapshot.data[code] for code in codes if code in snapshot.data}
+                quotes = _preview_quotes({code: snapshot.data[code] for code in codes if code in snapshot.data}, day)
                 stocks = {
                     code: overlay(stocks.get(code, []), quotes.get(code), day, sessions[-2], stock=True)
                     for code in codes
                 }
-                stamps.extend(quote.quote_time for quote in quotes.values() if current_quote(quote, day))
+                stamps.extend(quote.quote_time for quote in quotes.values())
             except Exception as exc:
                 stocks = {}
                 breadth_failures["quotes"] = str(exc)

@@ -129,6 +129,37 @@ def test_breadth_is_qualified_ma50_fraction_and_two_close_exit():
     assert "MA50广度连续两日低于25%" in decision["exits"]["A.US"]
 
 
+def test_account_exits_do_not_require_each_held_stock_to_have_a_fresh_close():
+    spec = parameters(definition("breadth", "US"), "US")
+    state = initial_state()
+    state.update(breadth_bad=1, macro_bad=1, positions={"A.US": {}})
+    data = inputs()
+    data.features.pop("A.US")
+    data.features["B.US"]["ma50"] = 101
+    data.regimes[40] = dict(regime="RISK_OFF", score=20)
+    data.etf_regime = "RISK_OFF"
+    decision = decide(spec, state, data)
+    assert decision["breadth_denominator"] == 1
+    assert decision["exits"]["A.US"] == ["ETF与Trend40连续两日风险关闭", "MA50广度连续两日低于25%"]
+
+
+def test_hybrid_market_exits_apply_to_the_correct_leg_when_a_close_is_missing():
+    data = hybrid_data()
+    state = initial_state()
+    state["positions"] = {"A.US": {}, "QQQ.US": {}}
+    for code in state["positions"]:
+        data.features.pop(code)
+    data.regimes[10]["score"] = 59
+    exits = decide(STRATEGIES[5], state, data)["exits"]
+    assert exits["A.US"] == ["市场分数低于60或ETF非风险开启"]
+    assert not exits["QQQ.US"]
+    data.regimes[10]["score"] = 80
+    data.features[data.benchmark]["mom126"] = -0.1
+    exits = decide(STRATEGIES[5], state, data)["exits"]
+    assert not exits["A.US"]
+    assert exits["QQQ.US"] == ["基准长期趋势过滤关闭"]
+
+
 def test_context_missing_is_waiting_and_does_not_mutate_input_state():
     state = initial_state()
     original = deepcopy(state)

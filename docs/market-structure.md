@@ -10,7 +10,7 @@
 - `stock_daily` 批量历史读取复用 `TrendFollowingRepository.load_daily_history`；股票成员仅接受数据库前复权日线。每个成员对齐同一组最近 20 个交易所交易日，缺少任一日的标的不纳入本次样本。至少 90% eligible Universe 覆盖才写快照（eligibility 规则见回填章节）。
 - Benchmark 通过 `MarketDataService.get_daily_bars(..., adjustment="forward", source_policy="db_fresh")` 读取，复用数据库历史并按需补远程 tail。它是 calculation-only dependency，不要求属于任何 Daily Sync / ETF Universe；远程数据仅参与本次计算，不写 `stock_daily`。目标日及前五个交易日必须全部存在有效收盘价，否则任务失败，不使用 stale benchmark。
 - Market Regime 已有 MA20 breadth，但 Quant 采用至少 61 根历史的样本门槛，Trend 使用另一个 Universe 且可有只读远程尾部；两者没有持久化本次同样本的 5D 中位收益与正收益贡献。因此不直接混用其 breadth 数值；从本次 leadership 必须加载的同一批收盘序列计算广度，不再读取第二批 Universe 历史。
-- Trend Health 复用现有 `calculate_features`、15D weighted regression、RS、ranking、`count_trend_duration_days`、历史 snapshot、正式/preview 共用 `_run_single_date`。新字段不参与 `rank_candidates` 和交易决策。
+- Trend Health 复用 `calculate_features` 的分周期加权回归、RS、排名、`count_trend_duration_days` 和历史快照。正式与 Preview 共用 `_run_single_date`。生命周期和脆弱性不参与 `rank_candidates`，脆弱性会用于后续 Entry 评分及突破确认。
 
 ## 正式任务与失败语义
 
@@ -43,7 +43,7 @@ Dashboard 显示最近正式快照的日期；落后于日历的最近已收盘�
 - Float 列：`rotation_velocity_1d/3d/5d`、`leadership_concentration_1d/5d`、`leadership_hhi_5d`。
 - `metrics_json`：算法版本、Universe/benchmark、覆盖率、样本数、正收益股票数、Top 样本数、ETF 比较日期和状态分类。`created_at` / `updated_at` 为 aware UTC；重跑同日保留 id 和 created_at。
 - 已有 `trend_following_snapshot` 加 nullable `trend_lifecycle`、`fragility_score`、`fragility_breakdown`。已有 `trend_duration_days` 继续复用。没有新增 Trend 表，不改历史结果，旧行新增字段为 null。
-- Trend 的新增解释特征、`health_version=1`、归一化排名保存在已有 `features` JSON。汇总阶段数量和高脆弱性趋势数量写入已有 summary `features`。
+- Trend 的解释特征、`health_version=2`、周期和归一化排名保存在已有 `features` JSON。汇总阶段数量和高脆弱性趋势数量写入已有 summary `features`。
 
 接口：
 
@@ -106,21 +106,29 @@ Top 10% 的分母人数是全部有效样本（含非正收益股票），不是
 
 ## Trend Lifecycle 与 Fragility
 
-原 Trend feature 没有 ETF 同名 quality/acceleration/efficiency。没有重跑 ETF feature，而是在 Trend 本次已加载的价格数组上补充：
+当前 `health_version=2` 按 Trend 周期 N（10、20、40）计算。令 S = N // 2、R = N // 4，均向下取整。沿用历史字段名，实际窗口随 N 变化。
 
 ```text
-quality = 100 × existing weighted_r2_15d
-acceleration = 252 × (weighted_log_slope_5d - existing weighted_log_slope_15d)
-signed_efficiency_10d = (close_t - close_(t-10)) / sum(abs(daily close change), last 10)
-distance_from_recent_high = close_t / max(last 20 closes) - 1
+quality = 100 × weighted_r2(N)
+acceleration = 252 × (weighted_log_slope(R) - weighted_log_slope(N))
+signed_efficiency_ratio_10d = (close_t - close_(t-S)) / sum(abs(daily close change), last S)
+distance_from_recent_high = close_t / max(last N closes) - 1
+distance_from_ma20 = close_t / mean(last N closes) - 1
+rs_5d = stock_return(R) - benchmark_return(R)
 rank_percentile = (rank - 1) / max(cross_section_size - 1, 1)
 ```
 
-Acceleration 是年化对数斜率差，不是百分位分数；Quality 衡量拟合稳定度。RS 直接复用 `rs_5d`，MA20 距离直接复用 `distance_from_ma20`。
+Acceleration 表示年化对数斜率差，Quality 衡量拟合稳定度。S 日价格路程为零时，带方向的效率取 0。旧版 `health_version=1` 使用固定 15 日拟合、5 日短斜率和相对收益、10 日效率、20 日高点与均线。多周期迁移 `0072_trend_periods` 已清空原趋势快照和汇总，详见[周期说明](trend-periods.md)。
 
 ### 六个 Fragility 分量
 
-每项以之前第 3、第 5 个市场正式 snapshot 日为基准；有两个基准时取两者分量的平均，有一个时使用该基准，不足时 null。只使用 `health_version=1` 的特征，缺行情携带过来的旧状态不成为新的观察值。
+前五项在同市场、同周期的正式快照日期中向前取第 `3 × N // 20` 和第 `N // 4` 个日期。两个日期都严格早于当前评估日。每个分量先分别计算、截断到 0–100，再取可用值的平均。只有一个基准时用该值，均不可用时为 null。版本必须非空且与当前 `health_version` 一致，个股缺失或仅携带旧状态时不向前补位。第六项只使用当前价格结构。
+
+| 周期 N | 短斜率及 RS 窗口 R | 效率窗口 S | 衰减基准偏移 | IGNITION 最长天数 | EMERGING 最长天数 | 按年龄进入 MATURE 的天数 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | 2 | 5 | 1、2 | 1 | 3 | 10 |
+| 20 | 5 | 10 | 3、5 | 3 | 7 | 20 |
+| 40 | 10 | 20 | 6、10 | 6 | 14 | 40 |
 
 | 分量 | 0–100 归一化（clip） | 权重 |
 | --- | --- | --- |
@@ -129,7 +137,7 @@ Acceleration 是年化对数斜率差，不是百分位分数；Quality 衡量�
 | efficiency_decay | `(历史 signed efficiency - 当前) / 0.50 × 100` | 15% |
 | relative_strength_decay | `(历史 rs_5d - 当前) / 0.05 × 100` | 15% |
 | rank_decay | `(当前 rank_percentile - 历史) / 0.25 × 100` | 15% |
-| price_structure_risk | `max(-高点距离/0.10, -MA20距离/0.05) × 100` | 10% |
+| price_structure_risk | `max(-高点距离/0.10, -N 日均线距离/0.05) × 100` | 10% |
 
 总分 = 可用分量加权和 / 可用权重之和。可用权重低于 50% 时总分 null，不把“只有价格结构”包装成完整 Fragility；所有缺失分量仍保留 null。高脆弱性汇总阈值为 65，且只统计非 BROKEN 的可用趋势。全部阈值集中在 `trend_following/health_config.py`。
 
@@ -140,11 +148,11 @@ Fragility 不使用 trend_score 或 alpha_score 的补数。稳定的 90 分趋�
 1. `trend_candidate=False` → BROKEN。复用现有四条件全部通过的绝对趋势定义；它与六态 state 的 BROKEN 判断独立。
 2. 当前没有可用 feature/duration（包括仅携带旧状态的标的）→ null。
 3. 至少两项 Fragility 分量 ≥ 50 → EXHAUSTION；candidate 此时仍成立。
-4. duration ≤ 3，acceleration > 0，quality ≥ 50 → IGNITION。
-5. 未满足 IGNITION 且 duration ≤ 7 → EMERGING（硬年龄上限）。
-6. duration ≥ 20 → MATURE，不再要求高质量/正效率/加速度阈值。仍有效且没有充分衰竭证据的老趋势不会退回 EMERGING。
-7. 7 < duration < 20，quality ≥ 80，efficiency ≥ 0.55，RS5 ≥ 0，价格高于 MA20，acceleration ≥ -0.05 → EXPANSION。
-8. 7 < duration < 20 的其余有效趋势 → MATURE。这里表示已过早期形成、处于存续阶段，不为了年龄强行标成强扩张，也不退回早期 EMERGING。
+4. duration ≤ 3 × N / 20，acceleration > 0，quality ≥ 50 → IGNITION。
+5. 未满足 IGNITION 且 duration ≤ 7 × N / 20 → EMERGING。
+6. duration ≥ N → MATURE，仍有效且没有充分衰竭证据的老趋势不会退回 EMERGING。
+7. 7 × N / 20 < duration < N，quality ≥ 80，efficiency ≥ 0.55，R 日相对收益 ≥ 0，价格高于 N 日均线，acceleration ≥ -0.05 → EXPANSION。
+8. 同一年龄区间中其余有效趋势 → MATURE。
 
 原实现把 MATURE 与严格 healthy 条件绑定，并对未匹配的所有年龄统一 fallback EMERGING，导致 30D / 35D 趋势仅因 acceleration=-0.08 就被标成早期趋势。本修复只增加当前 snapshot 的年龄约束，不依赖前日 lifecycle，不创建状态机，不调整 Fragility 定义或权重。MATURE 不代表强趋势、买入或卖出。
 
@@ -162,7 +170,7 @@ MATURE 仅描述成熟阶段。生命周期为解释字段，不改变 state/set
 
 Universe 使用已有 resolver（按 Universe 结构批量成员查询），不对每只股票查询。Market Structure 的股票历史日线、ETF 横截面、全历史 `MIN(stock_daily.date) GROUP BY instrument/code` 各一条 SQL；benchmark 另做一次 MarketDataService db_fresh 批请求；ETF 日期子查询限制最多六个日期。仓储测试在 1/500 个请求标的下都验证是三条股票行情/eligibility/snapshot 查询，benchmark 的补尾部走已有门面。写入一个原子 upsert。
 
-Trend 新增一次市场级历史查询，最多前五个正式日期；内存按 code/date-offset 建索引。日期偏移按市场日期集计算，不随个股缺失重新编号。现有策略需要的 previous-state 查询继续保留。
+Trend 一次市场级历史查询从之前最多 N // 4 个正式日期中选择两个基准，内存按 code/date-offset 建索引。日期偏移按同市场、同周期日期集计算，不随个股缺失重新编号。现有策略需要的 previous-state 查询继续保留。
 
 用于收益计算的日线条件 `date <= trade_date`，ETF 条件 `trade_date <= requested`，Trend 基准严格 `< requested`；计算函数再次排除未来数据。历史查询直接读取存量 JSON/列，不扫描旧 K 线。没有历史 Universe 改造，因此当前成员筛选及现有前复权存储的既有历史语义仍然适用。
 
@@ -193,7 +201,7 @@ Content-Type: application/json
 
 也可以传 `{"market":"US","trade_date":"2026-09-10"}`，或在 Task Center 手动运行最新日期。范围内按交易日依次处理，单日原子写入；遇到不完整日期停止并让任务失败，已完成日期保留，可补齐上游后重试。历史 ETF 不足仅使 rotation 对应 horizon 为 null；当日 ETF 缺失则整日不写。迁移和服务启动不会自动回填。
 
-Market Structure 可以在已有股票 DB 日线、当日 ETF snapshot 和 db_fresh benchmark 历史足够时回填。旧 Trend snapshot 未保存短窗斜率、signed efficiency、高点距离和新定义版本，不能可靠直接重建完整 health；本次不提供伪造的 Trend 历史回填，也不调用现有交易状态重放来覆盖历史策略结果。新版本上线后自然积累，至少出现一个可用 3D 基准后才有完整分数的可能。
+Market Structure 可以在已有股票 DB 日线、当日 ETF snapshot 和 db_fresh benchmark 历史足够时回填。Trend 不会自动重算旧快照。新版本须积累同版本的正式基准，10、20、40 日周期最早分别可使用之前第 1、3、6 个快照日，仍需满足可用权重门槛。
 
 ## 验证
 

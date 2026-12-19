@@ -76,7 +76,7 @@ OPRA缺失不阻塞Yahoo主链。未来获得权限时可设置 `OPTIONS_FEED=op
 - Quote Freshness：真实quote timestamp距计算时间≤300秒；未知、未来或过期不参与实时可成交风险/异常。GET保留采集时点的研究评分和报价状态，不用打开页面时的时钟重新覆盖快照。
 - 可见size只描述最优报价可见数量，不是完整订单簿。
 - Volume/OI：达到默认volume≥100、OI≥100才用于评分/异常，避免小分母。
-- Premium估算 = `mid × volume × multiplier`，明确标为估算，不是真实成交权利金，latest trade不能代替全日VWAP。
+- Premium估算 = `mid × volume × multiplier`，明确标为估算，不是真实成交权利金，latest trade不能代替全日VWAP。估算与研究流动性使用相同的报价可用性判定。允许有效的未知时间报价和纽约同交易日已知报价，包括当日收盘报价。已知属于其他交易日或晚于计算时点的报价只保留原始中间价，合约 notes 标记 `premium_excluded_quote_outside_session_or_future`，不计入估算权利金、相应异常和评分。
 - 若真实OPRA快照提供**同交易日**dailyBar VWAP和volume，可计算实际报告聚合权利金 `VWAP × volume × multiplier`，不据此推断主动方向。没有则N/A。
 - 异常Volume历史按相同标的、Put/Call、DTE分桶、Moneyness分桶、来源/feed和采样时段比较；不按固定strike。至少20个**不同历史交易日**才给历史分位数，midrank处理相同值。
 - Put/Call Volume与OI按1–7/8–21/22–45/46–90D分别展示。Volume仅使用同来源/feed、有效非负值且日期为当前交易日的合约，排除旧日期、未知日期及重复样本，个别无效合约不使整组比率失效。无有效Put、无有效Call或Call分母零时为N/A；coverage记录双边有效数量、比例与排除的重复数，部分覆盖的可用比率明确降低可信度及证据等级。OI仍要求双边字段完整。
@@ -160,7 +160,7 @@ uv run pytest tests/options_intelligence tests/test_celery_schedule.py tests/tes
 cd web
 pnpm exec vitest run src/components/options-intelligence/__tests__ src/api/__tests__/optionsIntelligence.test.ts src/config/__tests__/mainNav.test.ts
 pnpm run build
-FA_WEB_SMOKE_BACKEND_CMD='uv run uvicorn finance_analysis.interfaces.api.app:app --host 127.0.0.1 --port 8000' pnpm exec playwright test options-intelligence.spec.ts
+pnpm exec playwright test options-intelligence.spec.ts
 ```
 
 离线单测覆盖公式、无效/旧报价、极小OI、来源归一化与回退、历史预热、次日OI不污染原始信号、事件去重、迁移上下行、API权限/异步归属和事后交易日对齐。

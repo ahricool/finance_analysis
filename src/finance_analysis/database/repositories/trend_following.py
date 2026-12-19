@@ -13,6 +13,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from finance_analysis.trend_following.config import DEFAULT_TREND_PERIOD, TREND_PERIODS
 from finance_analysis.core.time import utc_now
 from finance_analysis.database.models.stock import Instrument, StockDaily
+from finance_analysis.database.repositories.stock import StockRepository
 from finance_analysis.database.models.trend_following import TrendFollowingSnapshot, TrendFollowingSummary
 from finance_analysis.trend_following.read_models import SCORE_COMPONENT_PATHS, score_component_expression  # pragma: allowlist secret
 
@@ -64,21 +65,7 @@ class TrendFollowingRepository:
             ).scalar_one()
 
     def daily_codes_on_date(self, codes: Iterable[str], trade_date: date) -> set[str]:
-        selected = sorted(set(codes))
-        if not selected:
-            return set()
-        with self.db.get_session() as session:
-            return set(
-                session.execute(
-                    select(Instrument.code)
-                    .join(StockDaily, StockDaily.instrument_id == Instrument.id)
-                    .where(
-                        Instrument.market == self.market,
-                        Instrument.code.in_(selected),
-                        StockDaily.date == trade_date,
-                    )
-                ).scalars()
-            )
+        return StockRepository(self.db).daily_codes_on_date(self.market, codes, trade_date)
 
     def load_daily_history(
         self,

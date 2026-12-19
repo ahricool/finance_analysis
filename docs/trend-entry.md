@@ -53,15 +53,20 @@ Fragility 有值时必须<50，缺失时不单独否决。
 ```text
 Breakout = .30 BreakoutQuality + .20 ATRDistanceQuality + .15 CLVQuality
          + .10 VolumeQuality + .10 RSQuality + .10 PathScore + .05 FragilityQuality
-Pullback = .30 ReclaimQuality + .20 PullbackDepthQuality + .15 RSQuality
-         + .15 ATRDistanceQuality + .10 CLVQuality + .10 FragilityQuality
+Pullback = (.30 ReclaimQuality + .20 PullbackDepthQuality + .15 RSQuality
+          + .10 CLVQuality + .10 FragilityQuality) / .85
 ```
 
-各回踩分支使用自身支撑、恢复距离及触及后的最大下探深度，单位均为 ATR。
-Gaussian 复用既有函数；恢复距离中心/宽度0.5/0.75，深度中心/宽度0.25/0.75；
-支撑距离中心/宽度0.5/1.0；突破距离中心/宽度0.75/1.0。
-没有触及证据时深度分量不可用，而非伪造为0分。
+上式为分量齐全时的公式。MA5、MA10、突破位回测分别按自身支撑计算恢复距离和触及后的最大下探深度，
+单位均为 ATR。恢复距离只计入 ReclaimQuality，完整时占 0.30 / 0.85 ≈ 35.29%。
+缺少触及证据时，分子去掉深度项，分母减去 0.20。其他分量缺失时同样按可用权重之和归一化。
+Gaussian 的中心/宽度分别为恢复距离 0.5/0.75、下探深度 0.25/0.75、突破距离 0.75/1.0。
 没有已知支撑参照（例如尚无历史确认突破位）时，整个分支质量留空，不能仅凭RS/CLV制造高分形态。
+
+新快照保持 `entry_version=2`，在 `entry_breakdown` 中标记 `pullback_score_version=2`。
+早期 V2 快照用同一个 `(收盘价 − 支撑位) / ATR` 分别计算恢复质量（0.30）和支撑距离质量（0.15，中心/宽度 0.5/1.0）。
+旧快照保留原始分数和两项拆解。新计算保留原始 `distance_atr`、`reclaim_atr` 和全部确认、延伸、失效条件，
+只移除重复的支撑距离质量。突破分支的评分保持不变。
 
 | 状态 | 含义 |
 | --- | --- |

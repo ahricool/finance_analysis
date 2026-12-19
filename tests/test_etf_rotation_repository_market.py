@@ -145,8 +145,24 @@ def test_market_and_snapshot_overwrite_invalidate_after_commit(monkeypatch):
 
     monkeypatch.setattr(ranking_cache, "invalidate_market", invalidate)
     repo = ETFRotationRepository("CN", SimpleNamespace(session_scope=transaction))
-    repo.upsert_market_snapshot({"market": "CN", "trade_date": date(2026, 9, 10)})
-    repo.upsert_snapshots([{"code": "588000.SH", "market": "CN", "trade_date": date(2026, 9, 10)}])
+    market = {"market": "CN", "trade_date": date(2026, 9, 10)}
+    rows = [{"code": "588000.SH", **market}]
+    repo.upsert_snapshots(rows, market_snapshot=market)
+    assert committed == ["commit", "CN"]
+    assert session.execute.call_count == 4
+    statements = [call.args[0] for call in session.execute.call_args_list]
+    assert statements[-1].is_insert
+    assert statements[-1].table.name == "etf_market_rotation_snapshot"
+    repo.upsert_snapshots(rows, market_snapshot=None)
+    cleared = session.execute.call_args.args[0]
+    assert cleared.is_delete and cleared.table.name == "etf_market_rotation_snapshot"
+    assert set(cleared.compile().params.values()) == {"CN", market["trade_date"]}
+    assert committed == ["commit", "CN", "commit", "CN"]
+    with pytest.raises(ValueError, match="does not match"):
+        repo.upsert_snapshots(rows, market_snapshot={**market, "market": "US"})
+    session.execute.side_effect = [session.execute.return_value, None, None, RuntimeError("regime failed")]
+    with pytest.raises(RuntimeError, match="regime failed"):
+        repo.upsert_snapshots(rows, market_snapshot=market)
     assert committed == ["commit", "CN", "commit", "CN"]
 
 
