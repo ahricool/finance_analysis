@@ -13,13 +13,16 @@ import pytest
 from finance_analysis.llm import cli_runner, remote_cli
 from finance_analysis.llm.failures import ProviderFailure
 
+# These fixtures only need the standard library. Loading site packages can consume the child timeout.
+TEST_PYTHON = (sys.executable, "-I", "-S")
+
 
 def run(tmp_path, code, *, engine="codex", timeout=4):
     child = tmp_path / "fake_cli.py"
     child.write_text(code)
-    argv = [[sys.executable, str(child)], engine, timeout, str(tmp_path)]
+    argv = [[*TEST_PYTHON, str(child)], engine, timeout, str(tmp_path)]
     result = subprocess.run(
-        [sys.executable, "-c", Path(cli_runner.__file__).read_text(), json.dumps(argv)],
+        [*TEST_PYTHON, "-c", Path(cli_runner.__file__).read_text(), json.dumps(argv)],
         input="中文 prompt",
         capture_output=True,
         text=True,
@@ -45,7 +48,7 @@ print("secret credentials never forwarded",file=sys.stderr)
 
 
 def test_timeout_kills_child_and_does_not_touch_unrelated_process(tmp_path):
-    unrelated = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(60)"])
+    unrelated = subprocess.Popen([*TEST_PYTHON, "-c", "import time;time.sleep(60)"])
     try:
         result, receipt = run(
             tmp_path,
@@ -72,7 +75,7 @@ def test_cleanup_covers_spawned_process_group(tmp_path):
         tmp_path,
         """import subprocess,sys,time,signal
 from pathlib import Path
-child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'])
+child=subprocess.Popen([sys.executable,'-I','-S','-c','import time;time.sleep(60)'])
 Path('descendant.pid').write_text(str(child.pid))
 def stop(*_):
     child.wait(timeout=1)
@@ -90,7 +93,7 @@ time.sleep(60)
 def test_missing_executable_returns_safe_receipt(tmp_path):
     args = [[str(tmp_path / "missing-cli")], "codex", 3, str(tmp_path)]
     result = subprocess.run(
-        [sys.executable, "-c", Path(cli_runner.__file__).read_text(), json.dumps(args)],
+        [*TEST_PYTHON, "-c", Path(cli_runner.__file__).read_text(), json.dumps(args)],
         input="prompt",
         capture_output=True,
         text=True,
@@ -119,9 +122,9 @@ def test_ssh_disconnect_signal_reaps_child(tmp_path):
     child.write_text(
         "import os,time\nfrom pathlib import Path\nPath('pid').write_text(str(os.getpid()))\ntime.sleep(60)"
     )
-    args = [[sys.executable, str(child)], "codex", 8, str(tmp_path)]
+    args = [[*TEST_PYTHON, str(child)], "codex", 8, str(tmp_path)]
     proc = subprocess.Popen(
-        [sys.executable, "-c", Path(cli_runner.__file__).read_text(), json.dumps(args)],
+        [*TEST_PYTHON, "-c", Path(cli_runner.__file__).read_text(), json.dumps(args)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
