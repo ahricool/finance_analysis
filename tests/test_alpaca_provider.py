@@ -220,14 +220,22 @@ def test_successful_fallback_chain_counts_recovery_not_remaining_failures(caplog
     assert "fallback_count=1 fallback_symbols=['B.US']" in caplog.text
 
 
-def test_full_sync_can_persist_complete_fallback_and_records_metrics(caplog):
+def test_full_sync_can_persist_complete_fallback_and_records_metrics(caplog, monkeypatch):
     # Exercise the normal sync constructor, configuration and full-history write path without a DB.
     stored = {}
+    monkeypatch.setattr(
+        "finance_analysis.tasks.celery.jobs.market_data_sync.service.sleep",
+        lambda _: pytest.fail("a complete fallback must not require a delayed retry"),
+    )
+
+    def replace_history(identity, rows, source, *, window_start):
+        assert window_start == DAY
+        stored[identity] = rows
+        return SimpleNamespace(inserted_rows=len(rows), updated_rows=0, deleted_rows=0)
+
     repo = SimpleNamespace(
         has_daily_data=lambda _: True,
-        replace_daily_history=lambda identity, rows, source: (
-            stored.update({identity: rows}) or SimpleNamespace(inserted_rows=len(rows), updated_rows=0, deleted_rows=0)
-        ),
+        replace_daily_history=replace_history,
         daily_ids_on_date=lambda ids, day: {i for i in ids if any(r["date"] == day for r in stored.get(i, []))},
     )
     data, calls = service(alpaca.AlpacaProvider())

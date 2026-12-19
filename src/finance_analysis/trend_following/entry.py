@@ -127,12 +127,6 @@ def calculate_entry(row: dict, config: TrendFollowingConfig = DEFAULT_CONFIG, *,
                 if depth is None
                 else 100 * gaussian(depth, config.entry_pullback_center_atr, config.entry_pullback_width_atr)
             ),
-            "distance": (
-                None
-                if reclaim is None
-                else 100
-                * gaussian(reclaim, config.entry_support_distance_center_atr, config.entry_support_distance_width_atr)
-            ),
         }
         if evidence.get("support") is None:
             # Shared RS/CLV alone cannot score a setup without any known support.
@@ -177,6 +171,7 @@ def calculate_entry(row: dict, config: TrendFollowingConfig = DEFAULT_CONFIG, *,
             for field in ("score", "status", "reason")
         },
         "entry_breakdown": {
+            "pullback_score_version": 2,
             "breakout": breakout_result,
             "resume": resume_result,
             "pullbacks": pullbacks,

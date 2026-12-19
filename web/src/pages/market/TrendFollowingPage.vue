@@ -89,14 +89,18 @@ const running = ref(false);
 const error = ref<ParsedApiError | null>(null);
 const dataMode = ref<ResearchDataMode>('official');
 const modeChosenByUser = ref(false);
+// Shared controls use the canonical batch, never the selected period's payload.
+const sharedPreviewInfo = shallowRef<TrendPreviewStatusResponse | null>(null);
 const { previewStatus, previewPayload, previewLoading, previewError, refreshPreviewStatus, loadPreview, resetPreview } =
   useLazyResearchPreview<TrendMarket, TrendPreviewStatusResponse, TrendPreviewRankingResponse>(() => market.value, {
     previewStatus: market => trendFollowingApi.previewStatus(market, 10),
-    preview: market => trendFollowingApi.previewRanking(market, trendPeriod.value),
+    preview: async market => {
+      const payload = await trendFollowingApi.previewRanking(market, trendPeriod.value);
+      // Each period is published independently and a prior session can still be cached.
+      return payload?.tradeDate === sharedPreviewInfo.value?.tradeDate ? payload : null;
+    },
   });
 const previewInfo = computed(() => previewPayload.value ?? previewStatus.value);
-// Shared controls use the canonical batch, never the selected period's payload.
-const sharedPreviewInfo = shallowRef<TrendPreviewStatusResponse | null>(null);
 const officialLatest = shallowRef<{ tradeDate: string; generatedAt: string | null } | null>(null);
 const officialSelected = shallowRef<TrendRankingResponse | null>(null);
 const detailOpen = ref(false);
@@ -122,6 +126,11 @@ function sortValue(item: TrendRankingSnapshot, key: SortKey): string | number | 
   if (entryBranchForColumn(key)) return entryStatusPriority(entryTextFeature(item.features, key));
   if (key === 'mrState') return mrPriority(item);
   if (key === 'boxState') return boxPriority(item);
+  if (key === 'distanceToBoxHighPct') {
+    // The API measures distance below the ceiling. The table and export show height above it.
+    const distance = item.features.distanceToBoxHighPct;
+    return distance == null || !Number.isFinite(distance) ? null : distance === 0 ? 0 : -distance;
+  }
   if (key.startsWith('forwardReturn')) return forwardReturn(item.code, key);
   if (key === 'trendLifecycle') return item.trendDurationDays;
   if (key === 'rankChange5D') return item.rankChange5D ?? item.rankChange3D ?? item.rankChange1D;
@@ -148,7 +157,6 @@ function rankingCell(item: TrendRankingSnapshot, column: RankingColumn) {
   if (column.key === 'mrState') return mrText(item.features.mrState);
   if (column.key === 'boxState') return boxStateText(item.features.boxState);
   if (column.key === 'boxWindowDays') return `${value}d`;
-  if (column.key === 'distanceToBoxHighPct') return pct(-Number(value));
   if (column.key === 'boxBreakoutDistanceAtr') return `${Number(value) > 0 ? '+' : ''}${Number(value).toFixed(2)} ATR`;
   if (column.key === 'boxUpperTouches') return String(value);
   if (typeof value === 'boolean') return value ? '是' : '否';
@@ -182,7 +190,6 @@ async function exportRanking(table: typeof tables[number]) {
       if (column.key === 'state') return [stateText(item.state)];
       if (column.key === 'mrState') return [mrText(item.features.mrState)];
       if (column.key === 'boxState') return [boxStateText(item.features.boxState)];
-      if (column.key === 'distanceToBoxHighPct') return [item.features.distanceToBoxHighPct == null ? null : -item.features.distanceToBoxHighPct];
       if (column.key === 'trendLifecycle') return [item.trendLifecycle, item.trendDurationDays];
       if (column.key === 'rankChange5D') return [item.rankChange1D, item.rankChange3D, item.rankChange5D];
       if (column.key === 'alphaScore') return [item.alphaScore, alphaVersionLabel(item.features.alphaVersion as number | null | undefined)];
@@ -241,10 +248,14 @@ function badgeVariant(value: string | null): 'default' | 'success' | 'warning' |
   if (value === 'CANDIDATE') return 'info';
   return 'outline';
 }
+function clearRanking() {
+  summary.value = { ...emptySummary(), market: market.value };
+  items.value = [];
+  changes.value = null;
+}
 function applyPreviewPayload(payload: TrendPreviewRankingResponse | null) {
   if (!payload) {
-    items.value = [];
-    changes.value = null;
+    clearRanking();
     return;
   }
   summary.value = {
@@ -279,15 +290,9 @@ function applyOfficialRanking(ranking: TrendRankingResponse) {
   changes.value = ranking.changes ?? null;
   selectedDate.value = ranking.tradeDate;
 }
-async function showPreview() {
-  const current = generation;
-  const requestedMarket = market.value;
-  await loadPreview();
-  if (current === generation && requestedMarket === market.value && dataMode.value === 'preview') {
-    applyPreviewPayload(previewPayload.value);
-  }
-}
-async function load(refreshDates = false, options: { autoSelectMode?: boolean; refreshPreview?: boolean } = {}) {
+async function load(refreshDates = false, options: {
+  autoSelectMode?: boolean; refreshPreview?: boolean; switchMode?: boolean;
+} = {}) {
   const current = ++generation;
   // Mount history only after the anchor date and automatic data mode have settled.
   marketOverviewReady.value = false;
@@ -295,6 +300,10 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean; r
   const requestedMarket = market.value;
   const requestedDate = selectedDate.value || undefined;
   const autoSelectMode = options.autoSelectMode === true;
+  if (options.switchMode || (dataMode.value === 'official' && requestedDate && requestedDate !== summary.value.tradeDate)) {
+    clearRanking();
+    loading.value = true;
+  }
   refreshing.value = !loading.value;
   error.value = null;
   const auxiliary = refreshDates || !availableDates.value.length;
@@ -305,7 +314,9 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean; r
   }).catch(() => undefined);
   const previewTask = auxiliary || options.refreshPreview
     ? refreshPreviewStatus(refreshVisiblePreview || options.refreshPreview === true).then(() => {
-      if (current === generation && !options.refreshPreview) sharedPreviewInfo.value = previewStatus.value;
+      if (current === generation && (!options.refreshPreview || !sharedPreviewInfo.value)) {
+        sharedPreviewInfo.value = previewStatus.value;
+      }
     })
     : Promise.resolve();
   try {
@@ -325,9 +336,13 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean; r
     if (dataMode.value === 'preview') {
       await previewTask;
       if (current !== generation) return;
-      await showPreview();
+      await loadPreview();
+      if (current !== generation) return;
+      applyPreviewPayload(previewPayload.value);
     } else {
-      const ranking = await trendFollowingApi.ranking(requestedMarket, requestedDate, trendPeriod.value);
+      const cached = options.switchMode ? officialSelected.value : null;
+      const ranking = cached && cached.tradeDate === requestedDate
+        ? cached : await trendFollowingApi.ranking(requestedMarket, requestedDate, trendPeriod.value);
       if (current !== generation) return;
       officialSelected.value = ranking;
       if (!requestedDate || requestedDate === availableDates.value[0]) officialLatest.value = ranking;
@@ -337,8 +352,7 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean; r
     if (current === generation) {
       const parsed = getParsedApiError(reason);
       error.value = parsed.status === 404 ? null : parsed;
-      items.value = [];
-      changes.value = null;
+      clearRanking();
       officialSelected.value = null;
     }
   } finally {
@@ -355,12 +369,8 @@ function selectDataMode(mode: ResearchDataMode) {
   if (mode === 'preview' && !previewAvailable.value) return;
   modeChosenByUser.value = true;
   dataMode.value = mode;
-  if (mode === 'preview') {
-    void showPreview();
-    return;
-  }
-  if (officialSelected.value) applyOfficialRanking(officialSelected.value);
-  else void load(false, { autoSelectMode: false });
+  // Even cached switches must invalidate older requests, including their error and loading state.
+  void load(false, { switchMode: true });
 }
 async function runLatest() {
   running.value = true;
@@ -396,11 +406,11 @@ watch(market, () => {
   officialSelected.value = null;
   officialLatest.value = null;
   resetPreview();
-  items.value = [];
-  changes.value = null;
+  clearRanking();
+  dataMode.value = 'official';
+  loading.value = true;
   availableDates.value = [];
   detailOpen.value = false;
-  summary.value = { ...emptySummary(), market: market.value };
   modeChosenByUser.value = false;
   void load(true, { autoSelectMode: true });
 });
@@ -409,8 +419,7 @@ watch(market, () => {
 // mounted opportunity view (including its filters, expansion and request state).
 watch(trendPeriod, () => {
   officialSelected.value = null;
-  items.value = [];
-  changes.value = null;
+  clearRanking();
   detailOpen.value = false;
   void load(false, { autoSelectMode: false, refreshPreview: true });
 });
@@ -423,8 +432,11 @@ onMounted(async () => {
   try { if (typeof route?.query?.tradeDate === 'string') date = parseDate(route.query.tradeDate).toString(); } catch { /* Ignore invalid links. */ }
   const entryMarket = market.value;
   if (date) { selectedDate.value = date; dataMode.value = 'official'; modeChosenByUser.value = true; }
-  await load(true, { autoSelectMode: !date });
-  if (!entryDisposed && symbol && date && market.value === entryMarket && selectedDate.value === date) {
+  const initialLoad = load(true, { autoSelectMode: !date });
+  const entryGeneration = generation;
+  await initialLoad;
+  if (entryDisposed || generation !== entryGeneration || dataMode.value !== 'official') return;
+  if (symbol && date && market.value === entryMarket && selectedDate.value === date) {
     await openDetail({ code: symbol, tradeDate: date, preview: false });
   }
 });
@@ -517,6 +529,7 @@ onMounted(async () => {
               :key="period"
               :variant="trendPeriod === period ? 'default' : 'outline'"
               size="sm"
+              :disabled="!pageContextReady"
               :aria-pressed="trendPeriod === period"
               @click="trendPeriod = period"
             >
@@ -584,7 +597,7 @@ onMounted(async () => {
         :class="refreshing ? 'opacity-70' : ''"
       >
         <div
-          v-if="showingStrategyBody"
+          v-if="showingStrategyBody && summary.tradeDate"
           class="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6"
           data-testid="trend-summary"
         >
@@ -620,7 +633,7 @@ onMounted(async () => {
           :trend-period="trendPeriod"
           :market="market"
           :as-of="dataMode === 'official' ? selectedDate || undefined : undefined"
-          :include-preview="dataMode === 'preview'"
+          :include-preview="showingPreview"
           :refresh-key="marketOverviewRefreshKey"
         />
 

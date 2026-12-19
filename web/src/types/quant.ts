@@ -50,8 +50,10 @@ export interface QuantDatasetSnapshot {
   rowCount: number;
   symbolCount: number;
   universeMemberCount: number;
-  universeCoverageRatio: number;
+  trainingEligibleCount: number | null;
+  universeCoverageRatio: number | null;
   minimumUniverseCoverage: number;
+  trainingUnavailableReason: string | null;
   trainable: boolean;
   status: 'pending' | 'building' | 'ready' | 'failed';
   validationResult: Record<string, unknown>;

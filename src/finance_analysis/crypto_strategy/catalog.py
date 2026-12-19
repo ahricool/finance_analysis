@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from finance_analysis.crypto_strategy.dual_specs import ALPHA_SPEC, BETA_SPEC
+
 INTERVAL_SECONDS = 5
 SYMBOL = "ETHUSDT"
 
@@ -151,7 +153,7 @@ def strategy_rules(key):
         profit = (f"浮盈 {float(cfg['t1_trig_r']):g}R 锁定 {float(cfg['t1_lock_r']):g}R，"
                   f"{float(cfg['t2_trig_r']):g}R 后按 {float(cfg['trail_r']):g}R 追踪。")
         if key == DUAL_ALPHA_BETA:
-            from finance_analysis.crypto_strategy.dual_alpha_beta import ALPHA_SPEC as alpha, BETA_SPEC as beta
+            alpha, beta = ALPHA_SPEC, BETA_SPEC
             entry = (f"Alpha 每 {alpha.eval_hours}h 综合 Carry、TSMOM、EWMAC、OFI，选前 {alpha.top_k}；"
                      f"Beta 每 {beta.eval_hours}h 综合 DualST、EWMAC、TSMOM、OFI，选前 {beta.top_k}。"
                      f"阈值 {alpha.entry_th:.2f} / {beta.entry_th:.2f}，同簇最多 {alpha.cluster_cap} 席。")

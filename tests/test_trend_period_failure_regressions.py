@@ -142,16 +142,18 @@ def test_preview_round_failure_isolation_cache_replacement_and_retry(monkeypatch
 
 @pytest.mark.parametrize("period", [10, 20, 40])
 def test_service_preview_and_official_share_rsi_without_mutating_official_state(monkeypatch, period):
+    from finance_analysis.market_review.trading_calendar import get_trading_days_between
     from tests.test_trend_following_preview import PreviewRepository
 
     config = replace(DEFAULT_CONFIG, trend_period=period)
     size = config.history_bars
     prices = [200, 210, *[210 - i for i in range(1, size - 1)]]
     prices += [prices[-1] + 0.5, 999]  # Future bar must never enter either calculation.
+    sessions = get_trading_days_between("us", DAY - timedelta(days=180), DAY)[-size - 1:] + [DAY + timedelta(days=1)]
     history = [
         dict(
             code="AAA.US",
-            trade_date=DAY + timedelta(days=i - size),
+            trade_date=sessions[i],
             open=c - 0.1,
             high=c + 0.1,
             low=c - 0.4,
@@ -174,7 +176,7 @@ def test_service_preview_and_official_share_rsi_without_mutating_official_state(
     )
     # The repository's data-ready query is point in time, as in production.
     service = TrendFollowingService("US", repository, config=config, market_data=market_data)
-    service._run_single_date(DAY - timedelta(days=1))
+    service._run_single_date(sessions[-3])
     previous = deepcopy(repository.states)
     assert previous["AAA.US"]["features"]["mr_state"] == "MR_OVERSOLD"
     today = SimpleNamespace(**history[-2])
@@ -188,7 +190,7 @@ def test_service_preview_and_official_share_rsi_without_mutating_official_state(
     )
     preview = service.run_preview(DAY)
     assert repository.states == previous
-    assert repository.replace_calls == [DAY - timedelta(days=1)]
+    assert repository.replace_calls == [sessions[-3]]
     assert preview["status"] == "completed"
     service._run_single_date(DAY)
     formal = repository.states["AAA.US"]["features"]

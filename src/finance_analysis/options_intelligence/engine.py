@@ -244,15 +244,12 @@ def analyze(chain, session_date, now, history, mode, config, closes=(), oi_chang
             else None
         )
         ratio = volume_oi(row.volume, row.open_interest, config) if row.volume_date == session_date else None
-        # A latest trade is not a daily VWAP. Even Last x Volume is an explicitly labelled estimate.
+        # Use the same observed quote as the liquidity proxy. Preserve raw mid and independent VWAP.
+        if risk["mid"] is not None and not risk["observed_quote_usable"]:
+            risk["notes"].append("premium_excluded_quote_outside_session_or_future")
         premium = (
             row.volume * risk["mid"] * row.multiplier
-            if (
-                row.volume is not None
-                and row.volume_date == session_date
-                and risk["mid"] is not None
-                and row.multiplier is not None
-            )
+            if valid_volume(row) and risk["observed_quote_usable"] and row.multiplier is not None
             else None
         )
         actual_premium = (

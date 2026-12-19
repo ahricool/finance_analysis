@@ -3,6 +3,27 @@
 from finance_analysis.stock_strategies.features import DataNotReady, finite
 
 
+def _market_exits(family, regime, etf_regime, market_off, benchmark_ok, force_all):
+    """Market rules still apply when a held instrument has no valid closing bar."""
+    stocks, funds = [], []
+    if family in {"ma_market", "trend_quality"}:
+        threshold = 40 if family == "ma_market" else 35
+        if regime["score"] < threshold:
+            stocks.append(f"10日市场分数低于{threshold}")
+            funds.extend(stocks)
+    elif family == "regression" and market_off:
+        stocks.append("ETF与Trend40连续两日风险关闭")
+    elif family == "hybrid":
+        if regime["score"] < 60 or etf_regime != "RISK_ON":
+            stocks.append("市场分数低于60或ETF非风险开启")
+        if not benchmark_ok:
+            funds.append("基准长期趋势过滤关闭")
+    if force_all:
+        for reasons in (stocks, funds):
+            reasons.append("MA50广度连续两日低于25%")
+    return stocks, funds
+
+
 def decide(spec, state, data):
     if spec.raw_db:
         from .cn_raw import decide_raw
@@ -46,22 +67,21 @@ def decide(spec, state, data):
         for period in (20, 40):
             if period not in data.trends:
                 raise DataNotReady(f"等待{data.day}Trend{period}排名")
+    stock_exits, etf_exits = _market_exits(
+        spec.family, regime, data.etf_regime, market_off, benchmark_ok, force_all
+    )
     stock_candidates, etf_candidates = [], []
     rank_pool = []
     for code in (*data.stocks, *data.etfs, *state.get("positions", {})):
         if code in exits:  # positions may already be in the frozen universe
             continue
         f = data.features.get(code, {})
+        is_etf = data.instruments.get(code, {}).get("type") == "ETF"
+        market_exits = etf_exits if is_etf else stock_exits
         if not f.get("valid"):
-            exits[code] = (
-                ["10日市场分数触发清仓"]
-                if spec.family in {"trend_quality", "ma_market"}
-                and regime["score"] < (35 if spec.family == "trend_quality" else 40)
-                else []
-            )
+            exits[code] = market_exits.copy()
             continue
         c = f["close"]
-        is_etf = data.instruments.get(code, {}).get("type") == "ETF"
         eligible = finite(f.get("ma200")) and (is_etf or data.stock_eligible(code))
         if spec.risk_engine in {"20261021", "20261023"} and code == "CTVA.US":
             eligible = False
@@ -72,8 +92,6 @@ def decide(spec, state, data):
             score = f["ma20"] / f["ma50"] - 1 if finite(f.get("ma50")) else 0
             if c < f.get("ma20", 0):
                 reasons.append("收盘跌破MA20")
-            if spec.family == "ma_market" and regime["score"] < 40:
-                reasons.append("10日市场分数低于40")
         elif spec.family == "trend_quality":
             trend = data.trends[40].get(code, {})
             entry = (
@@ -88,8 +106,6 @@ def decide(spec, state, data):
             score = trend.get("trend_score", 0)
             if c < f.get("ma20", 0):
                 reasons.append("收盘跌破MA20")
-            if regime["score"] < 35:
-                reasons.append("10日市场分数低于35")
         elif spec.family == "momentum":
             entry = eligible and data.stock_eligible(code) and bull and f.get("mom60", 0) > 0
             score = f.get("mom60", 0)
@@ -106,8 +122,6 @@ def decide(spec, state, data):
             score = f.get("regression", 0)
             if c < f.get("ma100", 0):
                 reasons.append("收盘跌破MA100")
-            if market_off:
-                reasons.append("ETF与Trend40连续两日风险关闭")
         elif is_etf:
             trend = data.trends[20].get(code)
             if code in data.etfs and not trend:
@@ -126,18 +140,13 @@ def decide(spec, state, data):
             score = f["mom126"] / max(f["vol20"], 0.10) if finite(f.get("vol20")) else 0
             if f["force"] > 0 or c < f["ema50"]:
                 reasons.append("ETF Force转正或跌破EMA50")
-            if not benchmark_ok:
-                reasons.append("基准长期趋势过滤关闭")
         else:
             trend = data.trends[40].get(code)
             entry = eligible and bool(trend) and trend["trend_score"] >= 60 and trend["rs_score"] >= 50
             score = trend["trend_score"] if trend else 0
             if c < f.get("low20", 0):
                 reasons.append("收盘跌破此前20日低点")
-            if regime["score"] < 60 or data.etf_regime != "RISK_ON":
-                reasons.append("市场分数低于60或ETF非风险开启")
-        if force_all:
-            reasons.append("MA50广度连续两日低于25%")
+        reasons.extend(market_exits)
         exits[code] = reasons
         if entry and not reasons and finite(score) and finite(f.get("atr")):
             item = dict(

@@ -63,6 +63,7 @@ const rankingPayload = {
       candidate_rank: 1,
       is_candidate: true,
       score_components: { base_momentum: 70 },
+      diagnostics: { correlation: { window: 20, status: 'ready', max_with_universe: 0 } },
       generated_at: '2026-08-25T10:40:00+00:00',
     },
   ],
@@ -99,6 +100,7 @@ describe('etfRotation API key conversion', () => {
       realizedVol20D: 0.3175,
       stopLossPct: 0.05,
       suggestedStopPrice: 95,
+      diagnostics: { correlation: { window: 20, status: 'ready', maxWithUniverse: 0 } },
     });
     expect(item).not.toHaveProperty('ret5d');
     expect(item).not.toHaveProperty('rank5d');
@@ -131,7 +133,8 @@ describe('etfRotation API key conversion', () => {
         data_as_of: '2026-09-10T06:34:57Z',
         provider: 'easyquotation_tencent',
         market_snapshot: { regime: 'RISK_ON' },
-        items: [{ code: '588000.SH', is_candidate: true, composite_score: 81.3 }],
+        items: [{ code: '588000.SH', is_candidate: true, composite_score: 81.3,
+          diagnostics: { correlation: { status: 'ready', max_with_universe: -0.17 } } }],
       },
     });
     const preview = await etfRotationApi.preview('CN');
@@ -142,7 +145,8 @@ describe('etfRotation API key conversion', () => {
       dataAsOf: '2026-09-10T06:34:57Z',
       provider: 'easyquotation_tencent',
       marketSnapshot: { regime: 'RISK_ON' },
-      items: [{ isCandidate: true, compositeScore: 81.3 }],
+      items: [{ isCandidate: true, compositeScore: 81.3,
+        diagnostics: { correlation: { status: 'ready', maxWithUniverse: -0.17 } } }],
     });
 
     vi.mocked(apiClient.get).mockRejectedValue({ parsedError: { status: 404, title: 'x', message: 'missing', rawMessage: 'missing', category: 'http_error' } });

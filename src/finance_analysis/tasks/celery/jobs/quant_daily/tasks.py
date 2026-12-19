@@ -7,61 +7,17 @@ import logging
 
 from finance_analysis.quant.pipeline.service import QuantDailyPipeline
 from finance_analysis.quant.datasets.transient import PredictionInputs
-from finance_analysis.quant.datasets.cleanup import cleanup_inputs
+from finance_analysis.tasks.quant_lifecycle import cleanup_inputs, mark_final_status
 from finance_analysis.database.repositories.quant import QuantRepository
 from finance_analysis.core.time import utc_now
 from finance_analysis.tasks.celery.app import celery_app
 from finance_analysis.tasks.celery.schedule import QUEUE_ANALYSIS, QUEUE_QLIB
-from finance_analysis.tasks.celery.schedule.constants import (
-    JOB_QUANT_DAILY_PIPELINE_CN,
-    JOB_QUANT_DAILY_PIPELINE_US,
-)
 from finance_analysis.tasks.lifecycle import (
-    TaskLifecycleMetadata,
     TaskSkipped,
     defer_task_completion,
     get_current_task_id,
-    get_task_lifecycle_service,
     track_task,
 )
-
-
-def _lifecycle_metadata(context: dict[str, Any]) -> TaskLifecycleMetadata:
-    market = str(context.get("market") or "").upper()
-    is_cn = market == "CN"
-    return TaskLifecycleMetadata(
-        task_type="scheduled_quant_daily_cn" if is_cn else "scheduled_quant_daily_us",
-        task_name="A股量化日频流水线" if is_cn else "美股量化日频流水线",
-        source="celery_schedule",
-        scheduler_job_id=JOB_QUANT_DAILY_PIPELINE_CN if is_cn else JOB_QUANT_DAILY_PIPELINE_US,
-    )
-
-
-def _mark_final_status(
-    context: dict[str, Any],
-    result: dict[str, Any] | None = None,
-    error: Exception | None = None,
-) -> None:
-    task_id = context.get("lifecycle_task_id")
-    if not task_id:
-        return
-    service = get_task_lifecycle_service()
-    metadata = _lifecycle_metadata(context)
-    if error is not None:
-        service.mark_failed(
-            task_id=str(task_id),
-            metadata=metadata,
-            error=error,
-            message=str(error)[:200],
-        )
-        return
-    skipped_members = int(((result or {}).get("coverage") or {}).get("skipped_members") or 0)
-    service.mark_completed(
-        task_id=str(task_id),
-        metadata=metadata,
-        result=result,
-        message="任务完成，已跳过部分缺失行情标的" if skipped_members else "任务执行完成",
-    )
 
 
 def _discard_input(context: dict[str, Any]) -> bool:
@@ -146,9 +102,9 @@ def finalize_quant_daily(
             context["execution_id"], status="failed", error=str(exc)[:4000], finished_at=utc_now(),
             input_uri=None if removed else context.get("input_uri"),
         )
-        _mark_final_status(context, error=exc)
+        mark_final_status(context, error=exc)
         raise
-    _mark_final_status(context, result=finalized)
+    mark_final_status(context, result=finalized)
     _discard_input(context)
     return finalized
 
@@ -175,7 +131,7 @@ def fail_quant_daily(
         context["execution_id"], status="failed", error=result["error"], finished_at=utc_now(),
         input_uri=None if removed else context.get("input_uri"),
     )
-    _mark_final_status(context, error=RuntimeError(result["error"]))
+    mark_final_status(context, error=RuntimeError(result["error"]))
     return result
 
 

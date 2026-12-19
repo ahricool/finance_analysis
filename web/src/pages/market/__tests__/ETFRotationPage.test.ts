@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { useMarketStore } from '@/stores/marketStore';
+import StockDetailDialog from '@/components/stocks/StockDetailDialog.vue';
 import { metricLabel } from '@/i18n/labels';
 import { exportExcel } from '@/utils/excelExport';
 import { marketDataApi } from '@/api/marketData';
@@ -327,6 +328,17 @@ describe('ETFRotationPage', () => {
     controls.forEach(control => expect(control.classes()).toContain('h-10'));
   });
 
+  it.each([
+    [0, '最高相关性 0%'], [0.811, '最高相关性 81%'], [null, '相关性数据不足'],
+  ] as const)('shows official candidate correlation %s without treating zero as missing', async (maxWithUniverse, text) => {
+    const item = snapshot({ diagnostics: { correlation: { status: 'ready', maxWithUniverse } } });
+    apiMocks.ranking.mockResolvedValueOnce(rankingPayload('CN', item.tradeDate, item));
+    const wrapper = mount(ETFRotationPage);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain(text);
+    wrapper.unmount();
+  });
+
   it('separates current candidates from unlimited exits and renders today changes', async () => {
     const current = snapshot({ state: 'EMERGING' });
     const change = {
@@ -379,6 +391,42 @@ describe('ETFRotationPage', () => {
     await flushPromises();
     await vi.waitFor(() => expect(apiMocks.detail).toHaveBeenLastCalledWith('159915.SZ', 'CN', 60, '2026-08-21'));
     expect(marketDataApi.dailyBars).not.toHaveBeenCalled();
+  });
+
+  it('isolates a failed historical official ranking after switching to preview', async () => {
+    mockPreview({ ...rankingPayload('CN', '2026-08-25', snapshot({ name: '测试预演ETF' })), status: 'completed', previewTime: '2026-08-25T06:00:00Z' });
+    const wrapper = mount(ETFRotationPage);
+    await flushPromises();
+    let fail!: (err: Error) => void;
+    apiMocks.ranking.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await wrapper.get('[data-testid="etf-rotation-date"]').setValue('2026-08-21');
+    await flushPromises();
+    await wrapper.get('[data-testid="research-mode-preview"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('测试预演ETF');
+    fail(new Error('历史正式失败'));
+    await flushPromises();
+    expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('测试预演ETF');
+    expect(wrapper.text()).not.toContain('历史正式失败');
+    await wrapper.get('[data-testid="research-mode-official"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('创业板ETF');
+    expect(apiMocks.ranking).toHaveBeenLastCalledWith('CN', '2026-08-21');
+    wrapper.unmount();
+  });
+
+  it('isolates previous market regime after 404 when switching markets', async () => {
+    const wrapper = mount(ETFRotationPage);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="research-trade-date"]').text()).toContain('2026-08-25');
+    expect(wrapper.text()).toContain('510300.SH');
+    apiMocks.ranking.mockRejectedValueOnce({ response: { status: 404 } });
+    useMarketStore().market = 'US';
+    await flushPromises();
+    expect(wrapper.get('[data-testid="research-trade-date"]').text()).not.toContain('2026-08-25');
+    expect(wrapper.text()).not.toContain('510300.SH');
+    expect(wrapper.find('[data-testid="rotation-candidate"]').exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it('resets the selected date and reloads US snapshots when switching markets', async () => {
@@ -460,6 +508,7 @@ describe('ETFRotationPage', () => {
     const previewItem = snapshot({
       tradeDate: '2026-09-10', name: '半导体ETF', code: '512480.SH',
       compositeScore: 81.3, rank: 2, candidateRank: 2, action: 'BUY', isCandidate: true, state: 'EMERGING',
+      diagnostics: { correlation: { status: 'ready', maxWithUniverse: -0.17 } },
     });
     apiMocks.ranking.mockResolvedValue(rankingPayload('CN', '2026-08-25', official));
     mockPreview({
@@ -485,6 +534,7 @@ describe('ETFRotationPage', () => {
     expect(wrapper.get('[data-testid="research-preview-time"]').text()).toContain(':');
     expect(wrapper.get('[data-testid="research-provider"]').text()).toBe('Tencent');
     expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('半导体ETF');
+    expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('最高相关性 -17%');
     expect(wrapper.get('[data-testid="rotation-candidate-vs-official"]').text()).toContain('vs 正式');
     expect(wrapper.get('[data-testid="etf-preview-change-newBuy"]').text()).toContain('半导体ETF');
     expect(wrapper.find('[data-testid="etf-rotation-date"]').exists()).toBe(false);
@@ -549,6 +599,55 @@ describe('ETFRotationPage', () => {
     expect(wrapper.get('[data-testid="research-mode-preview"]').attributes('disabled')).toBeDefined();
     expect(wrapper.get('[data-testid="research-data-mode-badge"]').text()).toContain('正式收盘');
     expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('科创50ETF');
+  });
+
+  it('refreshes the preview baseline after another close without moving the selected historical session', async () => {
+    const preview = snapshot({ tradeDate: '2026-08-27' });
+    mockPreview({ ...rankingPayload('CN', preview.tradeDate, preview), status: 'completed', previewTime: '2026-08-27T06:00:00Z' });
+    apiMocks.ranking.mockResolvedValueOnce(rankingPayload('CN', '2026-08-25', snapshot({ action: 'HOLD' })));
+    const wrapper = mount(ETFRotationPage);
+    try {
+      await flushPromises();
+      expect(wrapper.find('[data-testid="etf-preview-change-newBuy"]').exists()).toBe(true);
+      let finishDates!: () => void;
+      apiMocks.dates.mockReturnValueOnce(new Promise(resolve => {
+        finishDates = () => resolve({ market: 'CN', latest: '2026-08-26', items: ['2026-08-26', '2026-08-25'] });
+      }));
+      await wrapper.get('[data-testid="etf-rotation-refresh"]').trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂不可比较');
+      expect(wrapper.find('[data-testid="etf-preview-change-newBuy"]').exists()).toBe(false);
+      finishDates();
+      await flushPromises();
+      expect(apiMocks.ranking.mock.calls).toEqual([['CN', undefined], ['CN', '2026-08-26']]);
+      expect(wrapper.get('[data-testid="research-official-trade-date"]').text()).toContain('2026-08-26');
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂无相对上次正式收盘的新变化');
+      await wrapper.get('[data-testid="research-mode-official"]').trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[data-testid="etf-rotation-date"]').element).toHaveProperty('value', '2026-08-25');
+      expect(apiMocks.ranking).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it('never compares against the old close when the latest preview baseline fails', async () => {
+    const preview = snapshot({ tradeDate: '2026-08-27' });
+    mockPreview({ ...rankingPayload('CN', preview.tradeDate, preview), status: 'completed', previewTime: '2026-08-27T06:00:00Z' });
+    const wrapper = mount(ETFRotationPage);
+    try {
+      await flushPromises();
+      apiMocks.dates.mockResolvedValueOnce({ market: 'CN', latest: '2026-08-26', items: ['2026-08-26', '2026-08-25'] });
+      apiMocks.ranking.mockRejectedValueOnce(new Error('正式收盘基线暂不可用'));
+      await wrapper.get('[data-testid="etf-rotation-refresh"]').trigger('click');
+      await flushPromises();
+      expect(apiMocks.ranking).toHaveBeenLastCalledWith('CN', '2026-08-26');
+      expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('科创50ETF');
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂不可比较');
+      expect(wrapper.find('[data-testid="rotation-candidate-vs-official"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it('does not treat incomplete preview items as trading signals', async () => {
@@ -720,6 +819,44 @@ describe('ETFRotationPage', () => {
     expect(wrapper.get('[data-testid="research-preview-reason"]').text()).toContain('预演数据不完整');
     expect(apiMocks.preview).not.toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it('does not invent new buys or open a superseded deep link when preview arrives before the official baseline', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router');
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/source', component: ETFRotationPage }] });
+    await router.push('/source?market=CN&symbol=588000.SH&tradeDate=2026-08-25');
+    await router.isReady();
+    const sameBuy = rankingPayload('CN', '2026-08-25', snapshot());
+    mockPreview({ ...sameBuy, status: 'completed', previewTime: '2026-08-25T06:00:00Z' });
+    let finishRanking!: () => void, finishDates!: () => void;
+    apiMocks.ranking.mockReturnValueOnce(new Promise(resolve => { finishRanking = () => resolve(sameBuy); }));
+    apiMocks.dates.mockReturnValueOnce(new Promise(resolve => {
+      finishDates = () => resolve({ market: 'CN', latest: '2026-08-25', items: ['2026-08-25', '2026-08-21'] });
+    }));
+    const wrapper = mount(ETFRotationPage, { global: { plugins: [router, createPinia()], stubs: { StockDetailDialog: true } } });
+    try {
+      await flushPromises();
+      const switchMode = async (mode: string) => {
+        await wrapper.get(`[data-testid="research-mode-${mode}"]`).trigger('click');
+        await flushPromises();
+      };
+      await switchMode('preview');
+      expect(wrapper.get('[data-testid="rotation-candidate"]').text()).toContain('科创50ETF');
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂不可比较');
+      expect(wrapper.find('[data-testid="etf-preview-change-newBuy"]').exists()).toBe(false);
+      finishDates();
+      finishRanking();
+      await flushPromises();
+      expect(wrapper.getComponent(StockDetailDialog).props('stock')).toBeNull();
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂无相对上次正式收盘的新变化');
+      await switchMode('official');
+      expect(apiMocks.dates).toHaveBeenCalledOnce();
+      await switchMode('preview');
+      expect(wrapper.get('[data-testid="etf-preview-changes"]').text()).toContain('暂无相对上次正式收盘的新变化');
+      expect(wrapper.find('[data-testid="etf-preview-change-newBuy"]').exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it('opens a dated official source link without switching to Preview', async () => {

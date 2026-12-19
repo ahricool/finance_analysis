@@ -3,16 +3,21 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import desc, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from finance_analysis.database.session import DatabaseManager
 from finance_analysis.database.models.task import TaskRecord
 from finance_analysis.core.time import utc_now
+
+
+def _unconfirmed_retry_result(attempt: int) -> str:
+    return json.dumps({"unconfirmed_retry": attempt})
 
 
 class TaskRecordRepository:
@@ -113,6 +118,51 @@ class TaskRecordRepository:
                 )
             return self._detach(session, record)
 
+    def cancel_expired_pending(self, *, task_id: str, retry_count: int = 0) -> None:
+        """Expire exactly the queued delivery, never a newer attempt or an active worker."""
+        now = utc_now()
+        waiting = (
+            TaskRecord.status == "retrying"
+            if retry_count
+            else (TaskRecord.status == "pending") & TaskRecord.started_at.is_(None)
+        )
+        with self.db.session_scope() as session:
+            session.execute(
+                update(TaskRecord)
+                .where(
+                    TaskRecord.task_id == task_id,
+                    TaskRecord.retry_count == retry_count,
+                    waiting,
+                )
+                .values(
+                    status="cancelled",
+                    progress=100,
+                    message="任务在队列中已过期",
+                    finished_at=now,
+                    updated_at=now,
+                )
+            )
+
+    def fail_rejected_retry(self, task_id: str, retry_count: int, message: str) -> bool:
+        """The broker can reject a retry before or after before_task_publish runs."""
+        now = utc_now()
+        with self.db.session_scope() as session:
+            result = session.execute(
+                update(TaskRecord)
+                .where(
+                    TaskRecord.task_id == task_id,
+                    or_(
+                        (TaskRecord.status == "processing") & (TaskRecord.retry_count == retry_count),
+                        (TaskRecord.status == "retrying") & (TaskRecord.retry_count == retry_count + 1),
+                    ),
+                )
+                .values(
+                    status="failed", progress=100, message=message, error=message,
+                    result=_unconfirmed_retry_result(retry_count + 1), finished_at=now, updated_at=now,
+                )
+            )
+            return result.rowcount == 1
+
     def update_status(
         self,
         *,
@@ -194,6 +244,14 @@ class TaskRecordRepository:
                         triggered_by_uid=triggered_by_uid,
                     )
 
+            # A broker can accept the retry but lose the acknowledgement. Its actual
+            # delivery supersedes only the matching unconfirmed publication.
+            if (
+                status == "processing" and record.status == "failed" and retry_count
+                and record.result == _unconfirmed_retry_result(retry_count)
+            ):
+                record.status = status
+                record.result = record.error = record.finished_at = None
             self._apply_metadata(
                 record,
                 task_type=task_type,
@@ -233,18 +291,22 @@ class TaskRecordRepository:
         job_ids = [str(job_id) for job_id in scheduler_job_ids if str(job_id)]
         if not job_ids:
             return {}
+        # Rank only IDs so historical payloads and results never leave the database.
+        ranked = (
+            select(
+                TaskRecord.id,
+                func.row_number().over(
+                    partition_by=TaskRecord.scheduler_job_id,
+                    order_by=(TaskRecord.created_at.desc(), TaskRecord.id.desc()),
+                ).label("position"),
+            )
+            .where(TaskRecord.scheduler_job_id.in_(job_ids))
+            .subquery()
+        )
+        latest_ids = select(ranked.c.id).where(ranked.c.position == 1)
         with self.db.get_session() as session:
-            rows = session.execute(
-                select(TaskRecord)
-                .where(TaskRecord.scheduler_job_id.in_(job_ids))
-                .order_by(TaskRecord.scheduler_job_id.asc(), desc(TaskRecord.created_at))
-            ).scalars().all()
-            latest: Dict[str, TaskRecord] = {}
-            for row in rows:
-                if row.scheduler_job_id in latest:
-                    continue
-                latest[row.scheduler_job_id] = self._detach(session, row)
-            return latest
+            rows = session.scalars(select(TaskRecord).where(TaskRecord.id.in_(latest_ids))).all()
+            return {row.scheduler_job_id: self._detach(session, row) for row in rows}
 
     def list_recent(
         self,

@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
-from finance_analysis.contracts.service import key, read_strategy_minutes
+from finance_analysis.contracts.cache import key, read_strategy_minutes
 from finance_analysis.crypto_strategy import dual_alpha_beta, tradfi_trend_recovery, turtle, venue_model
 from finance_analysis.crypto_strategy.catalog import (
     CORR_SWING,
@@ -836,6 +836,22 @@ def _stops_tightened(old_targets: dict, rows: list[SimulationTrade]) -> bool:
     return any(_row_stop_tightened(old_targets, row) for row in rows)
 
 
+def _with_directory_status(allocation, eligible):
+    """Restrict fresh risk without losing a held leg or minting a fresh trade revision."""
+    if eligible is None:
+        return allocation
+    held = set(allocation.get("targets", {})) | set(allocation.get("flexible_targets", {}))
+    blocked = sorted(held.difference(eligible))
+    if allocation.get("entry_blocked", []) == blocked:
+        return allocation
+    updated = dict(allocation)
+    if blocked:
+        updated["entry_blocked"] = blocked
+    else:
+        updated.pop("entry_blocked", None)
+    return updated
+
+
 def publish_allocation(session, strategy, now, *, ledger=None):
     """Freeze signed NAV weights when the model trades, completes a rebalance window, or tightens a stop."""
     ledger = ledger or strategy
@@ -848,6 +864,7 @@ def publish_allocation(session, strategy, now, *, ledger=None):
     )))
     rows = [r for r in rows if r.symbol in SIMULATION_CATALOG[strategy]["declared_symbols"]]
     old = account.allocation or {}
+    directory = session.info.get("eligible_symbols")
     sleeves = (account.signal_state or {}).get("sleeves") if strategy == DUAL_ALPHA_BETA else None
     flex_positions = dual_alpha_beta.flexible_sleeve_positions(sleeves) if sleeves else {}
     if strategy == CORR_SWING:
@@ -875,8 +892,12 @@ def publish_allocation(session, strategy, now, *, ledger=None):
             stops_changed = False
         elif flex_stops_changed:
             stops_changed = True
-    if not qty_changed and not window_changed and not stops_changed:
-        return
+    if not qty_changed and not window_changed:
+        current = _with_directory_status(old, directory)
+        if current is not old:
+            account.allocation = old = current
+        if not stops_changed:
+            return
     if stops_changed:
         # Preserve revision and weights so exchange execution only tightens protective stops without re-sending market orders.
         old_targets = old.get("targets") or {}
@@ -923,8 +944,11 @@ def publish_allocation(session, strategy, now, *, ledger=None):
         prior_targets = old.get("flexible_targets", old_targets if strategy == CORR_SWING else {})
         prior_quantities = old.get("flexible_quantities", old_quantities if strategy == CORR_SWING else {})
         flex_targets = {}
+        # An unavailable directory must not turn surviving legs into liquidation instructions.
+        # Retain only previously published symbols that are still held by the model.
+        flex_eligible = session.info.get("eligible_symbols", flex_positions) or prior_targets
         for symbol, (qty, px, stop, level) in flex_positions.items():
-            if equity <= 0 or symbol not in session.info.get("eligible_symbols", flex_positions):
+            if equity <= 0 or symbol not in flex_eligible:
                 continue
             previous = prior_targets.get(symbol, {})
             previous_qty = prior_quantities.get(symbol)
@@ -949,7 +973,7 @@ def publish_allocation(session, strategy, now, *, ledger=None):
         allocation.update(flexible_targets=flex_targets, flexible_quantities=flex_quantities)
     if "manual_exits" in old:
         allocation["manual_exits"] = old["manual_exits"]
-    account.allocation = allocation
+    account.allocation = _with_directory_status(allocation, directory)
 
 
 def _fill_alert(session, strategy, now, before):

@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from finance_analysis.integrations.market_data.providers.longbridge.normalizer import normalize_candlestick
+from finance_analysis.integrations.market_data.providers.longbridge.normalizer import (
+    event_to_candle,
+    normalize_candlestick,
+)
 from finance_analysis.integrations.market_data.providers.longbridge.streaming import (
     LongbridgeStreamingClient,
 )
@@ -164,3 +170,36 @@ async def test_snapshot_failure_does_not_block_realtime_subscription(caplog) -> 
         "subscribe_candlesticks",
     ]
     assert "长桥行情快照失败" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stream_discards_bad_candle_timestamps_without_blocking_real_pushes(monkeypatch):
+    import longbridge.openapi
+    from finance_analysis.integrations.market_data.providers.longbridge import streaming
+
+    context = Mock()
+    monkeypatch.setattr(longbridge.openapi, "AsyncQuoteContext", SimpleNamespace(create=lambda *_: context))
+    monkeypatch.setattr(streaming, "build_longbridge_config", lambda: object())
+    events = []
+    client = LongbridgeStreamingClient()
+    await client.connect(3, events.append)
+    callback = context.set_on_candlestick.call_args.args[0]
+    stamp = datetime(2026, 7, 1, 13, 30, tzinfo=timezone.utc)
+    for value in (None, "", "bad", float("inf"), stamp):
+        callback("AAPL.US", SimpleNamespace(timestamp=value, open=1, high=2, low=1, close=2, is_confirmed=True))
+    await asyncio.sleep(0)
+    assert len(events) == 1
+    assert events[0].event_time == events[0].payload["bar_time"] == stamp
+    assert events[0].payload["confirmed"] is True
+
+
+@pytest.mark.parametrize("field", ["open", "high", "low", "close"])
+@pytest.mark.parametrize("value", ["Infinity", "NaN"])
+def test_invalid_ohlc_is_rejected_without_raising(field, value):
+    candle = SimpleNamespace(
+        timestamp=datetime(2026, 7, 1, 13, 30, tzinfo=timezone.utc),
+        open=1, high=2, low=1, close=2, is_confirmed=True,
+    )
+    setattr(candle, field, Decimal(value))
+    event = normalize_candlestick("AAPL.US", candle, generation=3)
+    assert not event_to_candle(event).is_valid()

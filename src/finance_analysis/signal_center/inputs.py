@@ -145,7 +145,8 @@ def collect(repo, market, day):
                 symbol=code,
                 market=market,
                 name=stocks[code]["name"],
-                instrument_type=stocks[code].get("instrument_type", "STOCK"),
+                # A formal rotation member is an ETF even when the instrument directory reports STOCK.
+                instrument_type="ETF" if code in etfs else stocks[code].get("instrument_type", "STOCK"),
                 nominated_by=[key for key, codes in selections.items() if code in codes],
                 trends=periods,
                 opportunities=opportunity_by_code.get(code, {}).get("branches", []),

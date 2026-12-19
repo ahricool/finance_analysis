@@ -182,9 +182,16 @@ function isLifecycle(value: unknown): value is typeof LIFECYCLES[number] {
   return typeof value === 'string' && LIFECYCLES.some(item => item === value);
 }
 
+// camelcase-keys maps rs_5d to rs5D but rs_5d_quality to rs5dQuality.
+const dayQualityKeys = RANKING_FEATURE_KEYS.filter(key => key.endsWith('DQuality'))
+  .map(key => [key.replace('DQuality', 'dQuality'), key] as const);
+
 export function rankingSnapshotFromDto(row: Record<string, unknown>): TrendRankingSnapshot {
   const mapped = recordValues(camelcaseKeys(row));
   const featureSource = isRecord(row.features) ? recordValues(camelcaseKeys(row.features)) : {};
+  for (const [source, key] of dayQualityKeys) {
+    if (source in featureSource) featureSource[key] = featureSource[source];
+  }
   return {
     code: textValue(mapped.code),
     name: textValue(mapped.name),

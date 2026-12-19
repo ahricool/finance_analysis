@@ -72,12 +72,14 @@ async def test_service_request_stop_is_graceful_and_heartbeat_has_ttl(monkeypatc
     task = asyncio.create_task(service.run())
     await wait_until(lambda: bool(FakeStreamingClient.instances))
     await wait_until(lambda: keys.STREAMER_HEARTBEAT_KEY in redis.hashes)
+    assert redis.hashes[keys.STREAMER_HEARTBEAT_KEY]["lease_token"] == await redis.get(keys.LEADER_LOCK_KEY)
     service.request_stop()
     assert await asyncio.wait_for(task, timeout=1)
     assert FakeStreamingClient.instances[0].closed
     assert redis.closed
     assert await redis.ttl(keys.STREAMER_HEARTBEAT_KEY) == 30
     assert redis.hashes[keys.STREAMER_HEARTBEAT_KEY]["trading_owner"] == "trader"
+    assert await redis.get(keys.LEADER_LOCK_KEY) is None
     forbidden.assert_not_called()
 
 
@@ -160,27 +162,34 @@ async def test_inactive_subscription_is_not_renewed_and_expires() -> None:
 
 
 @pytest.mark.asyncio
-async def test_redis_flush_failure_is_retried_without_stopping_service() -> None:
+async def test_redis_flush_failure_is_retried_without_stopping_service(monkeypatch) -> None:
     redis = FakeRedis()
     service = MarketStreamService(
         config=MarketStreamConfig(redis_url="redis://fake", redis_flush_interval_ms=100),
         repository=RealtimeStateRepository(redis),
         client_factory=FakeStreamingClient,
     )
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 6, 26, 14, tzinfo=timezone.utc)
     service.pending_quotes["AAPL.US"] = QuoteState(
-        symbol="AAPL.US", last_price=Decimal("1"), event_time=now, received_at=now
+        symbol="AAPL.US", trading_date=now.date(), last_price=Decimal("1"), event_time=now, received_at=now
     )
     redis.fail_execute = True
-    task = asyncio.create_task(service._flush_redis())
-    await asyncio.sleep(0.12)
-    assert service.redis_degraded
-    assert "AAPL.US" in service.pending_quotes
-    assert not service.stop_event.is_set()
-    await asyncio.sleep(0.12)
-    assert "AAPL.US" not in service.pending_quotes
-    service.request_stop()
-    await asyncio.wait_for(task, timeout=0.5)
+    states = []
+
+    async def observe_tick(stop_event, interval):
+        assert interval == 0.1
+        assert not stop_event.is_set()
+        states.append((service.redis_degraded, "AAPL.US" in service.pending_quotes))
+        if len(states) == 3:
+            service.request_stop()
+        return stop_event.is_set()
+
+    monkeypatch.setattr("finance_analysis.market_stream.service.pause", observe_tick)
+    await asyncio.wait_for(service._flush_redis(), timeout=5)
+    assert states == [(False, True), (True, True), (False, False)]
+    restored = await service.repository.get_quote("AAPL.US")
+    assert restored is not None and restored.last_price == Decimal("1")
+    assert restored.trading_date == now.date()
 
 
 @pytest.mark.asyncio

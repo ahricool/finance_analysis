@@ -123,8 +123,6 @@ class TrendFollowingConfig:
     entry_breakout_max_atr: float = 3.0
     entry_breakout_distance_center_atr: float = 0.75
     entry_breakout_distance_width_atr: float = 1.0
-    entry_support_distance_center_atr: float = 0.5
-    entry_support_distance_width_atr: float = 1.0
     entry_reclaim_center_atr: float = 0.5
     entry_reclaim_width_atr: float = 0.75
     entry_pullback_center_atr: float = 0.25
@@ -134,9 +132,10 @@ class TrendFollowingConfig:
         "breakout": .30, "extension": .20, "clv": .15, "volume": .10,
         "rs": .10, "path": .10, "fragility": .05,
     })
+    # Relative weights are normalized over available components. Only reclaim scores the distance to support.
     resume_entry_weights: dict[str, float] = field(default_factory=lambda: {
         "reclaim": .30, "pullback_depth": .20, "rs": .15,
-        "distance": .15, "clv": .10, "fragility": .10,
+        "clv": .10, "fragility": .10,
     })
     drawdown_scale: float = 0.15
     breakout_gate_scale: float = 0.15

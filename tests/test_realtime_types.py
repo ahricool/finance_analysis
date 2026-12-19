@@ -2,21 +2,27 @@
 """Concurrency regression tests for realtime circuit-breaker state."""
 
 import threading
-import time
 import unittest
+from unittest.mock import patch
 
 from finance_analysis.integrations.market_data.realtime_types import CircuitBreaker
 
 
 class CircuitBreakerConcurrencyTestCase(unittest.TestCase):
+    def setUp(self):
+        # Advancing the cooldown must be independent of scheduling the two probe threads.
+        self.now = 100.0
+        self.enterContext(patch("finance_analysis.integrations.market_data.realtime_types.monotonic", lambda: self.now))
+
     def test_half_open_allows_only_one_concurrent_probe(self):
         breaker = CircuitBreaker(
             failure_threshold=1,
-            cooldown_seconds=0.01,
+            cooldown_seconds=10,
             half_open_max_calls=1,
         )
         breaker.record_failure("fuyao", "boom")
-        time.sleep(0.02)
+        self.assertFalse(breaker.is_available("fuyao"))
+        self.now += breaker.cooldown_seconds
 
         barrier = threading.Barrier(2)
         allowed = []
@@ -86,23 +92,25 @@ class CircuitBreakerConcurrencyTestCase(unittest.TestCase):
         must not permanently block the source in HALF_OPEN."""
         breaker = CircuitBreaker(
             failure_threshold=1,
-            cooldown_seconds=0.01,
+            cooldown_seconds=10,
             half_open_max_calls=1,
         )
         # Trip the breaker
         breaker.record_failure("src", "boom")
-        time.sleep(0.02)
+        self.now += breaker.cooldown_seconds
 
         # Probe goes through (OPEN -> HALF_OPEN -> slot consumed)
         self.assertTrue(breaker.is_available("src"))
         self.assertEqual(breaker.get_status()["src"], CircuitBreaker.HALF_OPEN)
 
-        # Simulate ambiguous None result via record_inconclusive
+        # The probe takes three seconds. A new cooldown starts at the inconclusive result.
+        self.now += 3
         breaker.record_inconclusive("src")
         self.assertEqual(breaker.get_status()["src"], CircuitBreaker.OPEN)
 
-        # After cooldown, source becomes available again
-        time.sleep(0.02)
+        self.now += breaker.cooldown_seconds - 3
+        self.assertFalse(breaker.is_available("src"))
+        self.now += 3
         self.assertTrue(breaker.is_available("src"))
 
     def test_half_open_self_heals_without_callback(self):
@@ -110,11 +118,11 @@ class CircuitBreakerConcurrencyTestCase(unittest.TestCase):
         the HALF_OPEN state self-heals after another cooldown period."""
         breaker = CircuitBreaker(
             failure_threshold=1,
-            cooldown_seconds=0.01,
+            cooldown_seconds=10,
             half_open_max_calls=1,
         )
         breaker.record_failure("src", "boom")
-        time.sleep(0.02)
+        self.now += breaker.cooldown_seconds
 
         # First probe consumes the slot
         self.assertTrue(breaker.is_available("src"))
@@ -122,7 +130,7 @@ class CircuitBreakerConcurrencyTestCase(unittest.TestCase):
         self.assertFalse(breaker.is_available("src"))
 
         # After cooldown, self-healing allows another probe
-        time.sleep(0.02)
+        self.now += breaker.cooldown_seconds
         self.assertTrue(breaker.is_available("src"))
 
     def test_record_inconclusive_noop_in_closed(self):

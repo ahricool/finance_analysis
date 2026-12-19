@@ -24,7 +24,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: process.env.FA_WEB_SMOKE_API_TARGET || 'http://127.0.0.1:8000',
         changeOrigin: true,
         ws: true,
       },

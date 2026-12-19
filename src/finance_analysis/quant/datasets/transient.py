@@ -10,7 +10,7 @@ from pathlib import Path
 
 from finance_analysis.quant.datasets.artifact_store import ArtifactStore
 from finance_analysis.quant.datasets.exporter import QlibDatasetExporter
-from finance_analysis.quant.datasets.validator import validate_daily_bars
+from finance_analysis.quant.datasets.validator import validate_daily_bars, validate_market_history
 from finance_analysis.quant.markets import get_quant_market_config
 
 
@@ -38,6 +38,7 @@ class PredictionInputs:
         report = validate_daily_bars(frame, set(symbols), set(config.benchmark_dependencies))
         if not report['valid']:
             raise ValueError('; '.join(report['errors']))
+        validate_market_history(frame, config, date_from, date_to)
         relative = f'temporary/{execution_id}'
         root = self.store.directory(relative)
         try:

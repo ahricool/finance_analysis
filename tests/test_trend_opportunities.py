@@ -154,6 +154,104 @@ def test_entry_events_use_branch_confirmation_not_legacy_resume():
     assert first["version"] == VERSION
 
 
+def breakout_document(history, level, status, previous=None, atr=1):
+    entry = {
+        "entry_context": {"atr": atr, "history_ready": True},
+        "entry_breakdown": {
+            "breakout": dict(
+                status=status,
+                quality_score=80,
+                evidence={"support": level},
+                checks={"breakout": status == "CONFIRMED"},
+                reason="等待突破形态" if status == "WAITING_PULLBACK" else status,
+            )
+        },
+    }
+    return build_opportunities("A.US", history, entry, previous)
+
+
+def breakout_branch(document):
+    return next(b for b in document["branches"] if b["kind"] == "breakout")
+
+
+def test_first_breakout_uses_new_known_resistance_after_waiting():
+    from tests.test_trend_entry_v2 import advance, evaluate
+
+    history = advance()
+    history[-1] = replace(history[-1], high=142)
+
+    def opportunities(previous=None):
+        entry, _ = evaluate(history, period=10, trend_score=90, alpha_score=90, rs_score=90, path_score=90)
+        return build_opportunities("A.US", history, entry, previous)
+
+    waiting = opportunities()
+    assert breakout_branch(waiting)["status"] == "WAITING_PULLBACK"
+    assert breakout_branch(waiting)["trigger"] == pytest.approx(139.8)
+    history.append(DailyBar(history[-1].trade_date + timedelta(days=1), 142, 142.9, 141.7, 142.7, 1200))
+    first = opportunities(waiting)
+    assert breakout_branch(first) == breakout_branch(opportunities())
+    assert breakout_branch(first)["trigger"] == 142
+    assert breakout_branch(first)["first_confirmed_at"] == history[-1].trade_date.isoformat()
+    assert "breakout" in first["events"]
+
+
+@pytest.mark.parametrize("prior_status", ["WAITING_PULLBACK", "PULLING_BACK", "EXTENDED", "INVALIDATED"])
+def test_same_day_id_does_not_freeze_unconfirmed_breakout(prior_status):
+    history = bars([100] * 25 + [101])
+    old = breakout_document(history, 98, prior_status)
+    first = breakout_document(history, 100, "CONFIRMED", old)
+    assert breakout_branch(first)["structure_id"] == breakout_branch(old)["structure_id"]
+    assert breakout_branch(first)["trigger"] == 100
+    assert first["events"] == ["breakout"]
+
+
+def test_confirmed_breakout_tracks_adjusted_original_level_until_invalidation():
+    history = bars([100] * 25 + [101, 101.5, 98, 100])
+    first = breakout_document(history[:-3], 100, "CONFIRMED")
+    frozen = deepcopy(first)
+    adjusted = [replace(b, open=b.open / 2, high=b.high / 2, low=b.low / 2, close=b.close / 2) for b in history]
+    later = breakout_document(adjusted[:-2], 51, "WAITING_PULLBACK", first, atr=0.5)
+    tracked = breakout_branch(later)
+    assert tracked["status"] == "CONFIRMED"
+    assert tracked["trigger"] == tracked["support"] == tracked["evidence"]["support"] == 50
+    assert tracked["invalidation"] == (100 - 0.75) / 2
+    assert tracked["distance_atr"] == tracked["evidence"]["distance_atr"] == 1.5
+    assert tracked["first_confirmed_at"] == breakout_branch(first)["first_confirmed_at"]
+    assert tracked["structure_id"] == breakout_branch(first)["structure_id"]
+    assert not later["events"] and not tracked["unmet"]
+    assert tracked["reason"] != "等待突破形态"
+    assert first == frozen
+    failed = breakout_document(adjusted[:-1], 51, "WAITING_PULLBACK", later, atr=0.5)
+    assert breakout_branch(failed)["status"] == "INVALIDATED"
+    new = breakout_document(adjusted, 49.5, "CONFIRMED", failed, atr=0.5)
+    assert breakout_branch(new)["trigger"] == 49.5
+    assert breakout_branch(new)["structure_id"] != tracked["structure_id"]
+    assert new["events"] == ["breakout"]
+
+
+def test_breakout_tracking_respects_entry_invalidation_and_requires_a_price_anchor():
+    history = bars([100] * 25 + [101, 101.5])
+    first = breakout_document(history[:-1], 100, "CONFIRMED")
+    failed = breakout_document(history, 102, "INVALIDATED", first)
+    assert breakout_branch(failed)["status"] == "INVALIDATED"
+    breakout_branch(first).pop("anchor_date")
+    missing = breakout_document(history, 102, "WAITING_PULLBACK", first)
+    assert breakout_branch(missing) == breakout_branch(breakout_document(history, 102, "WAITING_PULLBACK"))
+
+
+def test_breakout_tracking_ends_after_thirty_subsequent_sessions():
+    history = bars([100] * 25 + [101] * 32)
+    first = breakout_document(history[:-31], 100, "CONFIRMED")
+    last = breakout_document(history[:-1], 102, "WAITING_PULLBACK", first)
+    assert breakout_branch(last)["status"] == "CONFIRMED"
+    assert breakout_branch(last)["trigger"] == 100
+    expired = breakout_document(history, 102, "WAITING_PULLBACK", last)
+    assert breakout_branch(expired)["status"] == "WAITING_PULLBACK"
+    assert breakout_branch(expired)["trigger"] == 102
+    assert breakout_branch(expired)["first_confirmed_at"] is None
+    assert not expired["events"]
+
+
 def test_cross_period_union_keeps_one_structure_and_valid_branch_quality():
     from finance_analysis.trend_following.opportunities import opportunity_items
 

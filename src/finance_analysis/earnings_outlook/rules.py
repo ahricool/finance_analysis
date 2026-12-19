@@ -5,6 +5,7 @@ import json
 import math
 import re
 from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from finance_analysis.core.time import coerce_aware_utc
@@ -152,46 +153,57 @@ def compare(value, estimate, metric, currency="USD", config=None):
 
 def clean_research(bundle, cutoff, retrieved_at):
     """Reject future evidence, keep conflicts separate, never promote a source list to search proof."""
-    sources, rejected = [], []
+    def valid_id(value):
+        return (isinstance(value, str) and bool(value.strip())) or (type(value) is int and value != 0)
+
+    # A citation cannot disambiguate two different sources with the same ID.
+    # Resolve collisions before applying the time filter, regardless of order.
+    by_id, conflicting = {}, set()
     for source in bundle.get("sources", []):
-        if not isinstance(source, dict) or not source.get("source_id"):
+        if not isinstance(source, dict) or not valid_id(source.get("source_id")):
+            continue
+        source_id = source["source_id"]
+        if by_id.setdefault(source_id, source) != source:
+            conflicting.add(source_id)
+
+    sources, rejected = [], []
+    for source_id, source in by_id.items():
+        if source_id in conflicting:
+            rejected.append(source_id)
             continue
         url = str(source.get("url") or "")
         published = timestamp(source.get("published_at"))
         if not url.startswith(("https://", "http://")) or (published and published > cutoff):
-            rejected.append(source.get("source_id"))
+            rejected.append(source_id)
             continue
         if published and published < cutoff - timedelta(days=30) and source.get("source_type") != "official_guidance":
-            rejected.append(source["source_id"])
+            rejected.append(source_id)
             continue
         sources.append({**source, "retrieved_at": retrieved_at.isoformat(), "publication_known": published is not None})
     ids = {s["source_id"] for s in sources}
-    facts = [
-        f
-        for f in bundle.get("facts", [])
-        if isinstance(f, dict) and f.get("source_ids") and set(f["source_ids"]).issubset(ids)
-    ]
+
+    def supported(entry):
+        if not isinstance(entry, dict):
+            return False
+        refs = entry.get("source_ids")
+        if not isinstance(refs, list) or not refs or not all(valid_id(ref) and ref in ids for ref in refs):
+            return False
+        adopted = entry.get("adopted_source_id")
+        return adopted in (None, "") or (valid_id(adopted) and adopted in ids)
+
     period = bundle.get("reporting_period")
-    if not isinstance(period, dict) or not period.get("source_ids") or not set(period["source_ids"]).issubset(ids):
-        period = None
     return {
         "sources": sources,
-        "facts": facts,
-        "conflicts": [
-            c
-            for c in bundle.get("conflicts", [])
-            if isinstance(c, dict) and c.get("source_ids") and set(c["source_ids"]).issubset(ids)
-        ],
+        "facts": [fact for fact in bundle.get("facts", []) if supported(fact)],
+        "conflicts": [conflict for conflict in bundle.get("conflicts", []) if supported(conflict)],
         "consensus": {
             metric: value
             for metric, value in (bundle.get("consensus") or {}).items()
             if metric in {"eps", "revenue"}
-            and isinstance(value, dict)
-            and value.get("source_ids")
-            and set(value["source_ids"]).issubset(ids)
+            and supported(value)
             and (timestamp(value.get("as_of")) is None or timestamp(value["as_of"]) <= cutoff)
         },
-        "reporting_period": period,
+        "reporting_period": period if supported(period) else None,
         "excluded_source_ids": rejected,
         # Free text has no source IDs: do not let rejected evidence re-enter via this field.
         "uncertainties": [] if rejected else bundle.get("uncertainties", []),
@@ -240,8 +252,11 @@ def comparable(estimate, quarter, metric):
 
 
 def price_direction(close, reference):
-    # Compare prices, not a divided percentage that can round 1% into 1.0000000000000009%.
-    return "up" if close > reference * 1.01 else "down" if close < reference * 0.99 else "flat"
+    # Keep both exact 1% boundaries neutral even when binary multiplication would round.
+    close, reference = Decimal(str(close)), Decimal(str(reference))
+    if close > reference * Decimal("1.01"):
+        return "up"
+    return "down" if close < reference * Decimal("0.99") else "flat"
 
 
 def normalize_prediction(raw, context, config=None):

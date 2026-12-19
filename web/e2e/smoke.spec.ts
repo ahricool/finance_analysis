@@ -384,7 +384,9 @@ test.describe('web smoke', () => {
 
     const password = page.getByLabel('登录密码');
     await expect(password).toHaveAttribute('type', 'password');
-    await page.getByRole('button', { name: '显示内容' }).click();
+    const showPassword = page.getByRole('button', { name: '显示内容' });
+    await expect(showPassword).toHaveAttribute('type', 'button');
+    await showPassword.click();
     await expect(password).toHaveAttribute('type', 'text');
     await page.getByRole('button', { name: '隐藏内容' }).click();
     await expect(password).toHaveAttribute('type', 'password');

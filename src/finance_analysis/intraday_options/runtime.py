@@ -8,7 +8,7 @@ import logging
 from datetime import datetime, timedelta
 
 from finance_analysis.intraday_options.opportunities import table_opportunities
-from finance_analysis.intraday_options.config import CONFIG, SYMBOLS, VERSION
+from finance_analysis.intraday_options.config import CONFIG, SYMBOLS, VERSION, result_key
 from finance_analysis.intraday_options.simulation import plan as execution_plan, quote_value
 from finance_analysis.intraday_options.scoring import ROLLING_MINUTES, calculate, rolling_bars
 from finance_analysis.intraday_options.rules import SIMULATION_VERSION, plan_order
@@ -16,10 +16,6 @@ from finance_analysis.market_stream.config import market_trading_date
 from finance_analysis.market_stream.session import cache_ttl, display_day, in_session, session_bounds
 
 logger = logging.getLogger(__name__)
-
-
-def result_key(symbol: str) -> str:
-    return f"rt:intraday-options:{VERSION}:{symbol}"
 
 
 class Publisher:

@@ -1,8 +1,27 @@
 import { mount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import FieldInput from '../../forms/FieldInput.vue';
 
 describe('FieldInput password visibility', () => {
+  it('never submits its parent form when showing or hiding a password', async () => {
+    const form = document.createElement('form');
+    const submit = vi.fn((event: Event) => event.preventDefault());
+    form.addEventListener('submit', submit);
+    document.body.append(form);
+    const wrapper = mount(FieldInput, {
+      attachTo: form,
+      props: { type: 'password', allowTogglePassword: true },
+    });
+    try {
+      await wrapper.get('button[aria-label="显示内容"]').trigger('click');
+      await wrapper.get('button[aria-label="隐藏内容"]').trigger('click');
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+      form.remove();
+    }
+  });
+
   it('toggles an uncontrolled password input and restores it after a second click', async () => {
     const wrapper = mount(FieldInput, {
       props: { type: 'password', allowTogglePassword: true, label: '登录密码' },

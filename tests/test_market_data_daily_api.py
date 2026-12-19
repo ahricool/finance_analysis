@@ -1,6 +1,6 @@
 """Daily chart API contract using the real service/router and offline repositories."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -144,6 +144,25 @@ def test_empty_or_failed_database_falls_back(setup_api, raw, code, market, db_er
         assert "falling back" in caplog.text
 
 
+@pytest.mark.parametrize("query", ["", "?end_date=2026-09-18"])
+def test_unsupported_market_is_rejected_before_loading_daily_data(setup_api, query):
+    client, stocks, provider = setup_api
+    response = client.get(f"/api/v1/market-data/daily-bars/D05.SG{query}")
+    assert response.status_code == 422
+    stocks.get_daily_ranges.assert_not_called()
+    provider.fetch_daily_bars.assert_not_called()
+
+
+def test_hong_kong_default_end_uses_local_date_after_midnight(setup_api, monkeypatch):
+    client, _, provider = setup_api
+    monkeypatch.setattr(market_data, "utc_now", lambda: datetime(2026, 9, 20, 16, 1, tzinfo=timezone.utc))
+    provider.fetch_daily_bars.return_value = BatchBarResult()
+    response = client.get("/api/v1/market-data/daily-bars/700.HK?start_date=2026-09-21")
+    assert response.status_code == 200
+    request = provider.fetch_daily_bars.call_args.args[0]
+    assert request.start_date == request.end_date == date(2026, 9, 21)
+
+
 def test_provider_failure_is_503(setup_api):
     client, stocks, provider = setup_api
     stocks.get_range.side_effect = RuntimeError("database offline")
@@ -221,7 +240,7 @@ def realtime_quote(code, provider="fuyao", **changes):
 
 
 @pytest.mark.parametrize("code,primary", [("600519.SH", "fuyao"), ("AAPL.US", "yfinance")])
-@pytest.mark.parametrize("failure", [None, "exception", "missing", "stale", "invalid", "preopen"])
+@pytest.mark.parametrize("failure", [None, "exception", "missing", "stale", "invalid", "preopen", "future"])
 def test_intraday_overlay_fetches_remote_quote_and_falls_back(realtime_api, code, primary, failure):
     from finance_analysis.integrations.market_data.models import BatchQuoteResult
 
@@ -235,6 +254,10 @@ def test_intraday_overlay_fetches_remote_quote_and_falls_back(realtime_api, code
     elif failure == "stale":
         providers[primary].fetch_quotes.return_value = realtime_quote(
             code, primary, quote_time=datetime(2026, 9, 18, 15, tzinfo=timezone.utc)
+        )
+    elif failure == "future":
+        providers[primary].fetch_quotes.return_value = realtime_quote(
+            code, primary, quote_time=datetime(2026, 9, 21, 15, 0, 6, tzinfo=timezone.utc)
         )
     elif failure == "invalid":
         providers[primary].fetch_quotes.return_value = realtime_quote(code, primary, high=101)
@@ -257,10 +280,44 @@ def test_intraday_overlay_fetches_remote_quote_and_falls_back(realtime_api, code
     stocks.upsert_daily.assert_not_called()
 
 
+@pytest.mark.parametrize("clock_skew,accepted", [(0, True), (5, True), (6, False)])
+def test_slow_fallback_checks_quote_against_receipt_time(realtime_api, monkeypatch, clock_skew, accepted):
+    client, _, daily, providers = realtime_api
+    code = "AAPL.US"
+    daily.fetch_daily_bars.return_value = BatchBarResult(data={code: [bar(code)]})
+    clock = Mock(return_value=market_data.utc_now())
+    monkeypatch.setattr(market_data, "utc_now", clock)
+
+    def fallback(request):
+        clock.return_value += timedelta(seconds=8)
+        return realtime_quote(code, "longbridge", quote_time=clock.return_value + timedelta(seconds=clock_skew))
+
+    providers["longbridge"].fetch_quotes.side_effect = fallback
+    response = client.get(f"/api/v1/market-data/daily-bars/{code}")
+    assert response.status_code == 200
+    providers["yfinance"].fetch_quotes.assert_called_once()
+    providers["longbridge"].fetch_quotes.assert_called_once()
+    expected = ["2026-09-18", "2026-09-21"] if accepted else ["2026-09-18"]
+    assert [row["trade_date"] for row in response.json()["items"]] == expected
+
+
+def test_historical_overlay_with_explicit_now_keeps_quote_cutoff(realtime_api):
+    _, _, _, providers = realtime_api
+    code = "AAPL.US"
+    as_of = datetime(2026, 9, 21, 14, tzinfo=timezone.utc)
+    providers["yfinance"].fetch_quotes.return_value = realtime_quote(
+        code, "yfinance", quote_time=as_of + timedelta(seconds=6)
+    )
+    service = market_data.MarketDataService()
+    assert service.get_intraday_daily_bar(code, as_of.date(), as_of.date(), now=as_of) is None
+    providers["longbridge"].fetch_quotes.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "changes",
     [
         {"quote_time": datetime(2026, 9, 18, 15, tzinfo=timezone.utc)},
+        {"quote_time": datetime(2026, 9, 21, 15, 0, 6, tzinfo=timezone.utc)},
         {"quote_time": None},
         {"quote_time": datetime(2026, 9, 21, 15)},
         {"open_price": None},

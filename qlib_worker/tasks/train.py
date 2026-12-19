@@ -45,6 +45,15 @@ def train_model(self: Any, **raw_payload: Any) -> dict[str, Any]:
         if target_config.prediction_horizon != split_config.prediction_horizon:
             raise ValueError("target_config prediction_horizon must equal split_config prediction_horizon")
         request_payload = asdict(payload)
+        if payload.training_symbols is None:
+            # Preserve the digest of schema-v1 tasks already in the queue.
+            request_payload.pop("training_symbols")
+        else:
+            selected = set(payload.training_symbols)
+            if not selected.issubset(manifest["symbols"]) or selected.intersection(manifest["benchmark_codes"]):
+                raise ValueError("training_symbols must belong to the stock universe of the frozen dataset")
+            # Filter Alpha158 before the label join. Predictions still use their own daily universe.
+            manifest = {**manifest, "symbols": payload.training_symbols}
         request_payload["feature_config"] = {"base": "Alpha158"}
         request_payload["target_config"] = asdict(target_config)
         request_digest = store.request_digest(request_payload)

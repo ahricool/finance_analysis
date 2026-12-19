@@ -9,6 +9,7 @@ from finance_analysis.earnings_outlook.rules import (
     event_window,
     clean_research,
     normalize_prediction,
+    price_direction,
     review_prediction,
     released,
 )
@@ -253,3 +254,43 @@ def test_legacy_daily_credit_uses_generation_new_york_date():
 
     assert completed_stages("daily", datetime(2026, 7, 2, 0, 30, tzinfo=timezone.utc), date(2026, 7, 5)) == {"initial"}
     assert completed_stages("daily", datetime(2026, 7, 2, 4, 30, tzinfo=timezone.utc), date(2026, 7, 5)) == {"initial", "near"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_source_ids_do_not_authorize_reported_facts_or_uncited_claims(reverse):
+    valid = dict(source_id="ok", url="https://example.com/ok", published_at=NOW.isoformat())
+    past = dict(source_id="x", url="https://example.com/past", published_at=NOW.isoformat())
+    future = dict(source_id="x", url="https://example.com/future", published_at="2026-07-01T16:00:00Z")
+    sources = [past, future, valid, dict(valid)]
+    rejected = dict(source_ids=["x"], text="post-cutoff claim")
+    bundle = {
+        "sources": sources[::-1] if reverse else sources,
+        "facts": [
+            dict(**rejected, kind="reported"),
+            {"text": "supported", "source_ids": ["ok"]},
+            {"text": "ambiguous citation", "source_ids": "x"},
+        ],
+        "consensus": {"eps": dict(**rejected, value=999)},
+        "conflicts": [rejected, {"source_ids": ["ok"], "adopted_source_id": "x"}],
+        "reporting_period": dict(**rejected, value="2026-Q2"),
+        "uncertainties": ["post-cutoff claim"],
+    }
+    cleaned = clean_research(bundle, NOW, NOW)
+    assert cleaned["excluded_source_ids"] == ["x"]
+    assert [source["source_id"] for source in cleaned["sources"]] == ["ok"]
+    assert cleaned["facts"] == [{"text": "supported", "source_ids": ["ok"]}]
+    assert cleaned["consensus"] == {} and cleaned["reporting_period"] is None
+    assert cleaned["conflicts"] == [] and cleaned["uncertainties"] == []
+
+
+def test_string_is_not_a_list_of_source_ids():
+    source = dict(source_id="x", url="https://example.com/past", published_at=NOW.isoformat())
+    bundle = {"sources": [source], "facts": [{"source_ids": "x", "text": "malformed"}]}
+    assert clean_research(bundle, NOW, NOW)["facts"] == []
+
+
+@pytest.mark.parametrize("reference,close", [(11.22, 11.1078), (0.21, 0.2121)])
+def test_exact_one_percent_price_changes_are_flat(reference, close):
+    assert price_direction(close, reference) == "flat"
+    assert price_direction(close + 0.0001, reference) == ("up" if close > reference else "flat")
+    assert price_direction(close - 0.0001, reference) == ("down" if close < reference else "flat")

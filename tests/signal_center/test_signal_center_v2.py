@@ -171,6 +171,21 @@ def test_union_has_fixed_period_limits_etf_and_all_published_confluence_without_
     assert max(map(len, buckets)) - min(map(len, buckets)) <= 1
 
 
+def test_formal_rotation_identifies_etf_despite_coarse_instrument_type_in_snapshot_and_prompt():
+    from finance_analysis.signal_center.llm_context import conclusions, serialize
+
+    repo = Repo()
+    member = next(row for row in repo.rows if row["code"] == "510300.SH")
+    member["instrument_type"] = "STOCK"
+    snapshot = inputs.collect(repo, "CN", DAY)
+    view = conclusions(snapshot, ["510300.SH", "000001.SH"])
+    for data in (snapshot, read_prompt(serialize(view))):
+        types = {candidate["symbol"]: candidate["instrument_type"] for candidate in data["candidates"]}
+        assert types["510300.SH"] == "ETF"
+        assert types["000001.SH"] == "STOCK"
+    assert member["instrument_type"] == "STOCK"
+
+
 def test_confluence_empty_generation_is_ready_but_missing_or_running_never_freezes_early():
     repo = Repo()
     repo.batch["items"] = []

@@ -104,7 +104,9 @@ class TraderService:
                 pipe = self.redis.pipeline(transaction=True)
                 pipe.hset(keys.TRADER_HEARTBEAT_KEY, mapping={
                     "instance_id": self.instance_id,
-                    "status": "READY",
+                    "status": "STARTING" if not self.statuses else (
+                        "DEGRADED" if "RETRYING" in self.statuses.values() else "READY"
+                    ),
                     "lease_token": self.leader.token,
                     "updated_at": utc_isoformat(utc_now()),
                     **self.statuses,
@@ -130,9 +132,9 @@ class TraderService:
                 await self._pause(5)
                 continue
             # Paper/Live with missing credentials intentionally return.
-            if name == "intraday_options" and not self.stop_event.is_set():
+            if name not in ("paper_trade", "live_monitor") and not self.stop_event.is_set():
                 self.statuses[name] = "RETRYING"
-                logger.warning("Trader options scheduler returned unexpectedly")
+                logger.warning("Trader module %s returned unexpectedly", name)
                 await self._pause(5)
                 continue
             self.statuses[name] = "INACTIVE"

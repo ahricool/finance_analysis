@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 
 import pytest
 
@@ -770,7 +771,9 @@ async def test_quote_updates_only_matching_preview_and_is_throttled() -> None:
 
 
 @pytest.mark.asyncio
-async def test_quote_throttle_trailing_refresh_uses_latest_tick() -> None:
+async def test_quote_throttle_trailing_refresh_uses_latest_tick(monkeypatch) -> None:
+    # Hold both ticks inside the same throttle period without freezing asyncio's own clock.
+    monkeypatch.setattr("finance_analysis.market_stream.service.time", SimpleNamespace(monotonic=lambda: 10.0))
     app = service(pattern_preview_interval_seconds=0.01)
     activate(app)
     for index in range(15):
@@ -783,7 +786,7 @@ async def test_quote_throttle_trailing_refresh_uses_latest_tick() -> None:
     await app._handle_event(quote_event("14", 2, 2, received_at=first_time + timedelta(seconds=1)))
     assert app.pending_patterns["AAPL.US"].preview_price == Decimal("10.2")
 
-    await asyncio.sleep(0.02)
+    await asyncio.wait_for(app.pattern_preview_tasks["AAPL.US"], timeout=5)
 
     assert app.pending_patterns["AAPL.US"].preview_price == Decimal("14")
     assert "AAPL.US" not in app.pattern_preview_tasks

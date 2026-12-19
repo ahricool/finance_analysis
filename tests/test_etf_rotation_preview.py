@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -33,6 +33,7 @@ from finance_analysis.integrations.market_data.providers.yfinance import (  # pr
     YFinanceProvider,
 )
 from finance_analysis.tasks.lifecycle import TaskSkipped  # pragma: allowlist secret
+from finance_analysis.market_review.trading_calendar import get_trading_days_between
 
 TRADE_DATE = date(2026, 8, 25)
 CN_MEMBERS = (
@@ -78,11 +79,10 @@ class PreviewRepository:
         self.previous_calls.append(trade_date)
         return set(self.previous_candidates)
 
-    def upsert_market_snapshot(self, snapshot):
-        self.market_write_calls += 1
-        self.market_snapshot = dict(snapshot)
-
-    def upsert_snapshots(self, snapshots):
+    def upsert_snapshots(self, snapshots, *, market_snapshot):
+        if market_snapshot is not None:
+            self.market_write_calls += 1
+            self.market_snapshot = dict(market_snapshot)
         self.snapshot_write_calls += 1
         for snapshot in snapshots:
             self.saved[(snapshot["trade_date"].isoformat(), snapshot["code"])] = dict(snapshot)
@@ -94,10 +94,10 @@ def _history_market_data(*, stale_today_close=50.0):
         def get_daily_bars(self, requested, start, end, **options):
             assert options == {"adjustment": "forward", "source_policy": "db_fresh"}
             data = {}
+            sessions = get_trading_days_between("cn", start, end)[-40:]
             for code in requested:
                 bars = []
-                for index in range(40):
-                    day = TRADE_DATE - timedelta(days=39 - index)
+                for index, day in enumerate(sessions):
                     close = 100 + index if day < TRADE_DATE else stale_today_close
                     bars.append(
                         SimpleNamespace(
@@ -315,6 +315,25 @@ def test_us_etf_preview_uses_yfinance_5m_batch_not_fast_info(monkeypatch):
     assert bars["SPY.US"].volume == 30
     assert bars["SPY.US"].amount is None
     assert data_as_of == datetime(2026, 9, 10, 13, 35, tzinfo=timezone.utc)
+
+
+def test_cn_etf_preview_requires_matching_shanghai_date_for_timestamped_quotes():
+    class Client:
+        def real(self, stock_codes, prefix=True):
+            row = _quote_row("ETF", 4, 4, 4, 5, 3, 1000, 4000)
+            return {
+                "sh588000": dict(row, datetime=datetime(2026, 9, 9, 15)),
+                "sz159915": dict(row, datetime=datetime(2026, 9, 10, 16, tzinfo=timezone.utc)),
+                "sh510300": dict(row, datetime=None),
+            }
+
+    provider = EasyQuotationProvider(client_factory=lambda: Client())
+    market_data = SimpleNamespace(registry=SimpleNamespace(get=lambda name: SimpleNamespace(provider=provider)))
+    bars, _, count, stamp = collect_symbol_preview_daily_bars(
+        market_data, "CN", ["588000.SH", "159915.SZ", "510300.SH"], date(2026, 9, 10)
+    )
+    assert set(bars) == {"510300.SH"}
+    assert count == 1 and stamp is None
 
 
 def test_cn_etf_data_as_of_uses_max_converted_quote_time():

@@ -1,7 +1,10 @@
 """Read only. All windows half-open. Never load raw Binance account snapshots into a response."""
 
 from datetime import UTC, datetime, timedelta
-from sqlalchemy import BigInteger, cast, or_, select
+from decimal import Decimal
+
+from sqlalchemy import BigInteger, String, cast, or_, select, tuple_
+from sqlalchemy.orm import aliased
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.database.models.crypto_strategy import (
@@ -28,6 +31,44 @@ def bounded(db, query, limit=20000):
     if len(rows) > limit:
         raise ValueError("明细过多，请缩小日期范围或指定标的")
     return rows
+
+
+def _spanning_orders(commands, until):
+    for cmd in commands:
+        if coerce_aware_utc(cmd.updated_at) < until or cmd.payload.get("reconcile_only"):
+            continue
+        order_id = cmd.payload.get("child_id" if cmd.action == "STOP" else "exchange_id")
+        try:
+            filled = Decimal(str(cmd.payload.get("filled", 0)))
+        except ArithmeticError:
+            # Invalid receipts are rejected during ownership replay.
+            continue
+        if order_id and filled.is_finite() and filled > 0:
+            yield cmd.symbol, str(order_id)
+
+
+def _fill_window(record, symbols, since, until, period_end, commands):
+    """Reconcile only related fills across the cutoff, including split manual reductions."""
+    before = record.timestamp < ms(until)
+    if period_end is not None and until == period_end:
+        return before
+    prior = aliased(record)
+    seen = select(prior.symbol, cast(prior.payload["orderId"].as_string(), String)).where(
+        prior.symbol.in_(symbols),
+        prior.kind == "trade",
+        prior.timestamp >= ms(since),
+        prior.timestamp < ms(until),
+    )
+    order = tuple_(record.symbol, cast(record.payload["orderId"].as_string(), String))
+    linked = order.in_(seen)
+    # A previously placed stop can have its first fill after the cutoff.
+    spanning = set(_spanning_orders(commands, until))
+    if spanning:
+        linked |= order.in_(spanning)
+    related = (record.kind == "trade") & linked
+    if period_end is not None:
+        related &= record.timestamp < ms(period_end)
+    return before | related
 
 
 def simulation(db, key, start, end, symbol):
@@ -62,7 +103,8 @@ def exchange(db, env, key, start, end, symbol):
     )
     for period in db.scalars(periods.order_by(Period.started_at.desc())):
         since = coerce_aware_utc(period.started_at)
-        until = min(coerce_aware_utc(period.ended_at) or end, end)
+        period_end = coerce_aware_utc(period.ended_at)
+        until = min(period_end or end, end)
         # Restart from the last complete flat sync before the filter, including the sync interval.
         if since < start:
             flat = cast(snapshot.payload["flat_since_sync"].as_string(), BigInteger)
@@ -93,10 +135,12 @@ def exchange(db, env, key, start, end, symbol):
         if not commands:
             continue
         symbols = {c.symbol for c in commands}
+        # A command's cumulative filled quantity can include later matches. Reconcile the
+        # whole linked order, then apply the report boundary to its last match after merging.
         query = select(record).where(
             record.symbol.in_(symbols),
             record.timestamp >= ms(since),
-            record.timestamp < ms(until),
+            _fill_window(record, symbols, since, until, period_end, commands),
             or_(
                 record.kind == "trade",
                 (record.kind == "income") & (record.payload["incomeType"].as_string() == "FUNDING_FEE"),

@@ -3,6 +3,13 @@ import { defineComponent, ref, nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useContractMarket } from '../useContractMarket';
 
+function mountMarket(...args: Parameters<typeof useContractMarket>) {
+  return mount(defineComponent({
+    setup() { return useContractMarket(...args); },
+    template: '<p>{{ status }}</p>',
+  }));
+}
+
 class Socket {
   static instances: Socket[] = [];
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -33,10 +40,7 @@ describe('contract live connection', () => {
     vi.stubGlobal('EventSource', Events);
     const symbol = ref('SOXLUSDT'), interval = ref<'1d' | '1m'>('1d');
     const receive = vi.fn();
-    const wrapper = mount(defineComponent({
-      setup() { return useContractMarket(symbol, interval, receive); },
-      template: '<p>{{ status }}</p>',
-    }));
+    const wrapper = mountMarket(symbol, interval, receive);
     expect(Socket.instances[0]?.url).toContain('/api/v1/crypto/contracts/ws?symbol=SOXLUSDT&interval=1d&delta=true');
     Socket.instances[0]!.onerror!();
     await vi.advanceTimersByTimeAsync(1500);
@@ -74,10 +78,7 @@ describe('contract live connection', () => {
     vi.useFakeTimers();
     vi.stubGlobal('WebSocket', Socket);
     vi.stubGlobal('EventSource', Events);
-    const wrapper = mount(defineComponent({
-      setup() { return useContractMarket(ref('ETHUSDT'), ref('1m'), vi.fn()); },
-      template: '<p>{{ status }}</p>',
-    }));
+    const wrapper = mountMarket(ref('ETHUSDT'), ref<'1d' | '1m'>('1m'), vi.fn());
     await vi.advanceTimersByTimeAsync(27_000);
     expect(Socket.instances).toHaveLength(2);
     expect(Events.instances).toHaveLength(1);

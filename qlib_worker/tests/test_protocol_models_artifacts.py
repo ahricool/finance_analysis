@@ -32,6 +32,10 @@ def train_payload(**overrides):
 def test_task_protocol_accepts_json_payload_and_rejects_unknown_version() -> None:
     parsed = TrainPayload.parse(train_payload())
     assert parsed.model_run_id == 42
+    assert parsed.training_symbols is None
+    for invalid in (None, [], "A.US", [None], [""], ["A.US", "A.US"]):
+        with pytest.raises(ValueError, match="training_symbols"):
+            TrainPayload.parse(train_payload(training_symbols=invalid))
     with pytest.raises(ValueError, match="schema_version"):
         TrainPayload.parse(train_payload(schema_version=2))
     with pytest.raises(ValueError, match="schema_version"):
@@ -249,7 +253,8 @@ def test_daily_predict_payload_requires_both_model_artifacts() -> None:
         )
 
 
-def test_targets_use_market_sessions_with_missing_stock_rows(tmp_path):
+@pytest.mark.parametrize("invalid_price", [float("nan"), 0.0, float("inf")])
+def test_targets_use_market_sessions_with_missing_stock_rows(tmp_path, invalid_price):
     from qlib_worker.models.targets import TargetConfig, build_target
     import numpy as np
     dates = pd.bdate_range('2026-01-01', periods=10)
@@ -262,8 +267,12 @@ def test_targets_use_market_sessions_with_missing_stock_rows(tmp_path):
     opens = np.full(10, 10., dtype='<f4')
     closes = np.arange(10, 20, dtype='<f4')
     opens[1] = np.nan  # Missing next session must not shift entry to the next observed row.
+    opens[3] = closes[3] = invalid_price  # No usable bar on this signal date.
     for field, values in [('open', opens), ('close', closes)]:
         np.concatenate((np.array([0], dtype='<f4'), values)).tofile(folder / f'{field}.day.bin')
     target = build_target(tmp_path, {'benchmark_codes': []}, TargetConfig(excess_return=False, benchmark='none'))
     assert (dates[0], 'AAPL.US') not in target.index
     assert target.loc[(dates[1], 'AAPL.US')] == pytest.approx(60.)
+    assert (dates[2], 'AAPL.US') not in target.index
+    assert (dates[3], 'AAPL.US') not in target.index
+    assert target.loc[(dates[4], 'AAPL.US')] == pytest.approx(90.)

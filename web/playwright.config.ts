@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(currentDir, '..');
+const host = '127.0.0.1';
+const apiPort = 51873;
+const webPort = 4173;
 
 function resolveBackendCommand() {
   if (process.env.FA_WEB_SMOKE_BACKEND_CMD) {
@@ -13,15 +16,15 @@ function resolveBackendCommand() {
 
   const unixVenvPython = path.join(repoRoot, '.venv', 'bin', 'python');
   if (fs.existsSync(unixVenvPython)) {
-    return `${unixVenvPython} main.py --webui-only --host 127.0.0.1 --port 8000`;
+    return `"${unixVenvPython}" main.py`;
   }
 
   const windowsVenvPython = path.join(repoRoot, '.venv', 'Scripts', 'python.exe');
   if (fs.existsSync(windowsVenvPython)) {
-    return `"${windowsVenvPython}" main.py --webui-only --host 127.0.0.1 --port 8000`;
+    return `"${windowsVenvPython}" main.py`;
   }
 
-  return 'python main.py --webui-only --host 127.0.0.1 --port 8000';
+  return 'python main.py';
 }
 
 export default defineConfig({
@@ -30,7 +33,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: 'list',
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL: `http://${host}:${webPort}`,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
@@ -39,15 +42,17 @@ export default defineConfig({
     {
       command: resolveBackendCommand(),
       cwd: repoRoot,
-      url: 'http://127.0.0.1:8000/api/v1/auth/status',
-      reuseExistingServer: !process.env.CI,
+      env: { SERVER_HOST: host, SERVER_PORT: String(apiPort) },
+      port: apiPort,
+      reuseExistingServer: false,
       timeout: 120_000,
     },
     {
-      command: 'npm run dev -- --host 127.0.0.1 --port 4173',
+      command: `npm run dev -- --host ${host} --port ${webPort} --strictPort`,
       cwd: currentDir,
-      url: 'http://127.0.0.1:4173',
-      reuseExistingServer: !process.env.CI,
+      env: { FA_WEB_SMOKE_API_TARGET: `http://${host}:${apiPort}`, VITE_API_URL: '' },
+      port: webPort,
+      reuseExistingServer: false,
       timeout: 120_000,
     },
   ],

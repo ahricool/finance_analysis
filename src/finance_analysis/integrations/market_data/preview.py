@@ -6,6 +6,7 @@ import logging
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
+from ...market_review.trading_calendar import ASIA_SHANGHAI
 from .models import Adjustment, Market, MarketBar, MarketQuote, market_from_value
 from .normalizer import canonical_symbol, currency_for_market
 
@@ -120,11 +121,13 @@ def _bars_from_quotes(
     for symbol, quote in getattr(quotes, "data", {}).items():
         if symbol not in wanted or symbol in bars:
             continue
+        stamp = _quote_as_of(quote)
+        if stamp is not None and stamp.astimezone(ASIA_SHANGHAI).date() != trade_date:
+            continue
         bar = converter(quote, trade_date)
         if bar is None:
             continue
         bars[symbol] = bar
-        stamp = _quote_as_of(quote)
         if stamp is not None:
             as_of_times.append(stamp)
 

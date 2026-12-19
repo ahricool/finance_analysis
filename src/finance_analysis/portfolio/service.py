@@ -30,25 +30,30 @@ SUPPORTED_MARKETS = {"CN", "US"}
 SUPPORTED_ASSETS = {"STOCK", "ETF"}
 
 
-def _qty(value: Decimal | str | int | float) -> Decimal:
-    quantity = _dec(value)
-    if quantity <= 0:
-        raise PortfolioError("数量必须大于 0")
-    return quantity
+def _ledger_number(value: Decimal | str | int | float, label: str, *, allow_zero: bool = False) -> Decimal:
+    try:
+        number = _dec(value)
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise PortfolioError(f"{label}必须是有效数字") from exc
+    if not number.is_finite() or number < 0 or (not allow_zero and not number) or number >= Decimal("1e20"):
+        lower_bound = "大于或等于" if allow_zero else "大于"
+        raise PortfolioError(f"{label}必须{lower_bound} 0 且小于 1e20")
+    try:
+        fits_scale = number == number.quantize(Decimal("1e-8"))
+    except InvalidOperation:
+        # Rounding a 20-digit integer part up can exceed Decimal's 28-digit precision.
+        fits_scale = False
+    if not fits_scale:
+        raise PortfolioError(f"{label}最多支持 8 位小数")
+    return number if number else Decimal("0")
 
 
-def _price(value: Decimal | str | int | float) -> Decimal:
-    price = _dec(value)
-    if price <= 0:
-        raise PortfolioError("价格必须大于 0")
-    return price
-
-
-def _when(value: datetime | None) -> datetime:
-    current = coerce_aware_utc(value) if value is not None else utc_now()
-    if current is None:
-        return utc_now()
-    return current
+def _execution_time(value: datetime | None) -> datetime:
+    now = utc_now()
+    when = coerce_aware_utc(value) if value is not None else now
+    if when > now:
+        raise PortfolioError("成交时间不能晚于当前时间")
+    return when
 
 
 def _weighted_average(lots: list[PositionLot]) -> Decimal:
@@ -72,6 +77,12 @@ class PortfolioService:
     def __init__(self, repository: PortfolioRepository | None = None) -> None:
         self.repository = repository or PortfolioRepository()
 
+    def _check_trade_time(self, session, position, when):
+        # Lots are consumed in posting order. Backdating would require replaying later operations.
+        latest = self.repository.list_operations(session, uid=position.uid, position_id=position.id, limit=1)
+        if when < coerce_aware_utc(position.opened_at) or (latest and when < coerce_aware_utc(latest[0].executed_at)):
+            raise PortfolioError("成交时间不能早于该持仓的建仓或最近一笔成交")
+
     def _mutate(self, kind, uid, operation_id, payload, write):
         if operation_id is None:  # Internal callers may explicitly perform a fresh operation.
             return self.repository.run_write(f"portfolio.{kind}", write)
@@ -94,12 +105,7 @@ class PortfolioService:
     def set_cash(
         self, uid: int, *, account_id: int, amount: Decimal | str | int | float, operation_id: str | None = None,
     ) -> dict[str, Any]:
-        try:
-            value = _dec(amount)
-        except (InvalidOperation, ValueError, TypeError) as exc:
-            raise PortfolioError("现金必须是非负有限金额") from exc
-        if not value.is_finite() or value < 0 or value >= Decimal("1e20"):
-            raise PortfolioError("现金必须是非负有限金额且小于 1e20")
+        value = _ledger_number(amount, "现金", allow_zero=True)
 
         def write(session: Session):
             account = self.repository.lock_account(session, uid=uid, account_id=account_id)
@@ -125,9 +131,8 @@ class PortfolioService:
         asset_type: str = "STOCK",
         operation_id: str | None = None,
     ) -> dict[str, Any]:
-        qty = _qty(quantity)
-        px = _price(price)
-        when = _when(executed_at)
+        qty = _ledger_number(quantity, "数量")
+        px = _ledger_number(price, "价格")
         asset = (asset_type or "STOCK").upper()
         if asset not in SUPPORTED_ASSETS:
             raise UnsupportedAssetError()
@@ -149,7 +154,8 @@ class PortfolioService:
                 raise PortfolioError("标的市场与账户市场不一致")
             if instrument.instrument_type not in SUPPORTED_ASSETS:
                 raise UnsupportedAssetError()
-            position = self.repository.get_open_position(session, account_id=account.id, symbol=canonical)
+            position = self.repository.lock_open_position(session, account_id=account.id, symbol=canonical)
+            when = _execution_time(executed_at)
             if position is None:
                 position = self.repository.add_position(
                     session,
@@ -164,7 +170,10 @@ class PortfolioService:
                     closed_at=None,
                     updated_at=when,
                 )
-            lots = self.repository.list_lots(session, position_ids=[position.id]).get(position.id, [])
+            else:
+                self._check_trade_time(session, position, when)
+                if _dec(position.quantity) + qty >= Decimal("1e20"):
+                    raise PortfolioError("持仓总数量必须小于 1e20")
             role = "CORE" if _dec(position.quantity) <= 0 else "ADDON"
             self.repository.add_lot(
                 session,
@@ -197,12 +206,12 @@ class PortfolioService:
             position.closed_at = None
             position.updated_at = when
             session.flush()
-            return self._position_view(session, position)
+            return self._position_view(position, lots)
 
         return self._mutate("buy", uid, operation_id, {
             "account_id": account_id, "symbol": canonical, "quantity": str(qty.normalize()),
             "price": str(px.normalize()), "asset_type": asset, "note": note,
-            "executed_at": _when(executed_at) if executed_at is not None else None,
+            "executed_at": coerce_aware_utc(executed_at),
         }, write)
 
     def sell(
@@ -216,22 +225,27 @@ class PortfolioService:
         note: str | None = None,
         operation_id: str | None = None,
     ) -> dict[str, Any]:
-        qty = _qty(quantity)
-        px = _price(price)
-        when = _when(executed_at)
+        qty = _ledger_number(quantity, "数量")
+        px = _ledger_number(price, "价格")
 
         def write(session: Session):
+            # Resolve only the ID before locking, so no stale position enters the identity map.
+            account_id = self.repository.position_account_id(session, uid=uid, position_id=position_id)
+            if account_id is None:
+                raise PortfolioError("持仓不存在")
+            account = self.repository.lock_account(session, uid=uid, account_id=account_id)
+            if account is None:
+                raise PortfolioError("账户不存在")
             position = self.repository.lock_position(session, uid=uid, position_id=position_id)
-            if position is None:
+            if position is None or position.account_id != account.id:
                 raise PortfolioError("持仓不存在")
             if position.closed_at is not None or _dec(position.quantity) <= 0:
                 raise PositionClosedError()
             current = _dec(position.quantity)
             if qty > current:
                 raise InsufficientQuantityError()
-            account = self.repository.lock_account(session, uid=uid, account_id=position.account_id)
-            if account is None:
-                raise PortfolioError("账户不存在")
+            when = _execution_time(executed_at)
+            self._check_trade_time(session, position, when)
             lots = self.repository.list_lots(session, position_ids=[position.id]).get(position.id, [])
             remaining_to_sell = qty
             for lot in _sell_order(lots):
@@ -260,7 +274,6 @@ class PortfolioService:
                 created_at=utc_now(),
                 note=note,
             )
-            lots = self.repository.list_lots(session, position_ids=[position.id]).get(position.id, [])
             left = current - qty
             position.quantity = left
             position.average_cost = _weighted_average(lots)
@@ -270,11 +283,11 @@ class PortfolioService:
                 position.closed_at = when
                 position.average_cost = Decimal("0")
             session.flush()
-            return self._position_view(session, position)
+            return self._position_view(position, lots)
 
         return self._mutate("sell", uid, operation_id, {
             "position_id": position_id, "quantity": str(qty.normalize()), "price": str(px.normalize()), "note": note,
-            "executed_at": _when(executed_at) if executed_at is not None else None,
+            "executed_at": coerce_aware_utc(executed_at),
         }, write)
 
     def get_position(self, uid: int, position_id: int) -> dict[str, Any] | None:
@@ -282,21 +295,31 @@ class PortfolioService:
             position = self.repository.get_position(session, uid=uid, position_id=position_id)
             if position is None:
                 return None
-            return self._position_view(session, position)
+            lots = self.repository.list_lots(session, position_ids=[position.id])
+            return self._position_view(position, lots.get(position.id, []))
 
     def list_positions(self, uid: int, *, market: str | None = None) -> list[dict[str, Any]]:
         self.ensure_accounts(uid)
         with self.repository.db.get_session() as session:
             rows = self.repository.list_open_positions(session, uid=uid, market=market)
-            return [self._position_view(session, row) for row in rows]
+            return self._position_views(session, rows)
 
-    def read_snapshot(self, uid: int, market: str) -> tuple[list[dict], list[dict]]:
+    def read_snapshot(
+        self, uid: int, market: str, *, operations_since: datetime | None = None
+    ) -> tuple[list[dict], list[dict]]:
         """Read live-page facts without creating accounts on every streaming tick."""
         with self.repository.db.get_session() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
             accounts = [self._account_view(row) for row in self.repository.list_accounts(session, uid=uid, market=market)]
-            positions = [self._position_view(session, row) for row in self.repository.list_open_positions(
-                session, uid=uid, market=market,
-            )]
+            rows = self.repository.list_open_positions(session, uid=uid, market=market)
+            positions = self._position_views(session, rows)
+            if operations_since is not None:
+                by_id = {item["id"]: item for item in positions}
+                for op in self.repository.operations_since(
+                    session, uid=uid, position_ids=list(by_id), start=operations_since,
+                ):
+                    by_id[op.position_id].setdefault("operations", []).append(self._operation_view(op))
             return accounts, positions
 
     def list_operations(self, uid: int, position_id: int) -> list[dict[str, Any]]:
@@ -305,12 +328,6 @@ class PortfolioService:
             if position is None:
                 raise PortfolioError("持仓不存在")
             return [self._operation_view(row) for row in self.repository.list_operations(session, uid=uid, position_id=position_id)]
-
-    def operations_in_window(self, uid, position_ids, start, end):
-        with self.repository.db.get_session() as session:
-            return [self._operation_view(row) for row in self.repository.operations_in_window(
-                session, uid=uid, position_ids=position_ids, start=start, end=end,
-            )]
 
     def _account_view(self, account) -> dict[str, Any]:
         market = account.market
@@ -325,8 +342,11 @@ class PortfolioService:
             "updated_at": account.updated_at,
         }
 
-    def _position_view(self, session: Session, position: PortfolioPosition) -> dict[str, Any]:
-        lots = self.repository.list_lots(session, position_ids=[position.id]).get(position.id, [])
+    def _position_views(self, session: Session, positions: list[PortfolioPosition]) -> list[dict[str, Any]]:
+        lots = self.repository.list_lots(session, position_ids=[p.id for p in positions])
+        return [self._position_view(p, lots.get(p.id, [])) for p in positions]
+
+    def _position_view(self, position: PortfolioPosition, lots: list[PositionLot]) -> dict[str, Any]:
         return {
             "id": position.id,
             "uid": position.uid,

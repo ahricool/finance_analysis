@@ -87,7 +87,7 @@ def build_target(dataset: Path, manifest: dict[str, Any], config: TargetConfig) 
         for line in (dataset / "instruments/all.txt").read_text().splitlines():
             code = line.split("\t")[0]
             columns = {}
-            for field in {config.entry_price, config.exit_price}:
+            for field in {"close", config.entry_price, config.exit_price}:
                 values = np.fromfile(dataset / "features" / code.lower() / f"{field}.day.bin", dtype="<f4")
                 start = int(values[0])
                 if start < 0 or start + len(values) - 1 > len(calendar):
@@ -121,6 +121,14 @@ def build_target(dataset: Path, manifest: dict[str, Any], config: TargetConfig) 
 
 
 def _forward_return(frame: pd.DataFrame, config: TargetConfig) -> pd.Series:
+    # Lagged features may exist on a suspended signal date. Match daily
+    # admission before using the subsequent entry and exit prices.
+    close = frame["close"]
     entry = frame[config.entry_price].shift(-1)
     exit_value = frame[config.exit_price].shift(-config.prediction_horizon)
-    return exit_value / entry - 1.0
+    valid = (
+        (close > 0) & np.isfinite(close)
+        & (entry > 0) & np.isfinite(entry)
+        & (exit_value > 0) & np.isfinite(exit_value)
+    )
+    return exit_value / entry.where(valid) - 1.0

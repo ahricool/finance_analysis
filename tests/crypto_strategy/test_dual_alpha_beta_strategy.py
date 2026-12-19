@@ -581,6 +581,9 @@ def test_p1_3_paper_trade_follows_2pct_single_sleeve_exit_without_drifting_untou
         async def quote(self, symbol):
             return {"price": "100", "time": execution.millis()}
 
+        async def funding(self, symbol):
+            return {"symbol": symbol, "markPrice": "100", "time": execution.millis()}
+
         async def submit(self, order):
             self.orders.append(order)
             sym = order["symbol"]

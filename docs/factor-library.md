@@ -36,7 +36,7 @@ uv run python -m finance_analysis.factors show src/finance_analysis/factors/roun
 
 ## Python 接口
 
-输入为交易日 × 规范证券代码的对齐 DataFrame 字典。只给决策时已知的字段。日线可用 FA Quant 的 Qlib 导出 source/daily.csv，补充 market、data_source、generated_at 和 market_regime 后传给 prepare，支持 instrument/datetime 或 code/date。generated_at 为当天成分快照带时区时间，缺失表示当日无资格。补充 benchmark、sector 时提供逐日对应的指数水平，不能用当前行业映射倒填。OI、多空比、主动买入比和资金费率由调用方按当时发布时间对齐到已闭合分桶，缺失不填零。主应用复用 Quant 校验和工件存储，Qlib 训练仍在隔离 Worker。
+输入为交易日 × 规范证券代码的对齐 DataFrame 字典。只给决策时已知的字段。日线可用 FA Quant 的 Qlib 导出 source/daily.csv，补充 market、data_source、generated_at 和 market_regime 后传给 prepare，支持 instrument/datetime 或 code/date。generated_at 为当天成分快照带时区时间，接受 PostgreSQL 时间戳和 ISO 8601 时间点。只有日期或未注明时区的时间会被拒绝，空值表示当日无资格。补充 benchmark、sector 时提供逐日对应的指数水平，不能用当前行业映射倒填。OI、多空比、主动买入比和资金费率由调用方按当时发布时间对齐到已闭合分桶，缺失不填零。主应用复用 Quant 校验和工件存储，Qlib 训练仍在隔离 Worker。
 
 ```python
 import pandas as pd
@@ -56,16 +56,21 @@ values = {k: x.where(mask) for k, x in engine.batch(["slow_reversal", "downside"
 score = combine(values, {"slow_reversal": 1, "downside": 2}, condition=mask)
 train = score.loc["2026-11-04":"2026-11-30"].index
 test = score.loc["2026-12-01":].index
-trials = search({k: x.loc[train] for k, x in values.items()}, frames["open"].loc[train])
-stats = evaluate(score.loc[test], frames["open"].loc[test], regimes=regimes)
+opens = frames["open"].where(frames["volume"] > 0)
+trials = search({k: x.loc[train] for k, x in values.items()}, opens.loc[train])
+stats = evaluate(score.loc[test], opens.loc[test], regimes=regimes)
 weight = targets(score.loc[test], top=20, entry=score.gt(0), exit=score.lt(-0.3),
                  exposure=0.8, environment=regimes.ne("RISK_OFF").reindex(test, fill_value=False))
-ledger = simulate(weight, frames["open"].loc[test], frames["close"].loc[test], "CN")
+ledger = simulate(weight, opens.loc[test], frames["close"].loc[test], "CN")
 ```
 
 正式扩展在 registry.py 注册，修改语义时提升版本，历史定义随记录冻结。Engine.get 支持参数覆盖，batch 共享当前实例缓存。append 只接受同列的新交易日，按 history 给出的前置长度重算尾部，未声明则完整重算。历史修订和成分列变化需新建实例。自定义因子不得读全样本统计、未来列、负向 shift 或外部可变状态。check 比较截断前后相同日期的值，未指定切点会逐日前缀验证。CLI 自动检查分割点与最后一天，不能替代全量检查和源码审查。
 
 ## 指标与模拟口径
+
+CLI 和 `research.run` 保留零成交日的交易日期，将该日开盘价视为不可成交，标签、组合搜索和模拟统一使用此口径。
+执行日无成交时订单受阻，不根据次日成交量改变信号日的候选、递补或重新分配权重。
+已发布的首轮 CN/US 冻结记录仍展示原始实验结果，本次未重算。
 
 - t 日收盘后决策，标签为 O(t+h+1)/O(t+1)−1。训练、验证各自生成标签，保留交易日缺口。缺失配对不计 IC，分组依据当时分值，收益对可观测成员取均值，缺失退出可能造成偏差。分组曲线按信号日显示单期远期收益，不能连乘为组合净值。
 - 截面按日计算 Pearson IC 与平均秩 Spearman IC。时序按标的跨期相关后取均值，IC 曲线按最多 20 日滚动，稳定性按 20 期分块。ICIR 为 IC 均值除样本标准差，未年化。环境用当日已发布标签分层。

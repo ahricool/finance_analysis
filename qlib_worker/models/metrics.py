@@ -74,18 +74,29 @@ def classification_metrics(prediction: pd.DataFrame) -> tuple[dict[str, float | 
     }, notes
 
 
+def daily_oos_predictions(prediction: pd.DataFrame) -> pd.DataFrame:
+    """Keep one model's complete cross-section per date, using the newest eligible test fold."""
+    if "fold" in prediction:
+        latest = prediction.groupby(level="datetime")["fold"].transform("max")
+        prediction = prediction.loc[prediction["fold"] == latest]
+    if not prediction.index.is_unique:
+        raise ValueError("Duplicate instrument and date within a test fold")
+    return prediction
+
+
 def cross_section_trading_metrics(
     prediction: pd.DataFrame,
     *,
     top_ks: tuple[int, ...] = (5, 10),
 ) -> dict[str, Any]:
     """Mean overlapping 5-day forward returns of daily TopK, not a portfolio backtest."""
-    clean = _finite_frame(prediction)
+    clean = _finite_frame(daily_oos_predictions(prediction))
     payload: dict[str, Any] = {
         "assumptions": {
             "label": "walk_forward_oos_forward_return",
             "label_units": "percentage_points",
             "selection": "daily_topk_by_prediction",
+            "overlapping_test_folds": "latest_fold_per_date",
             "weighting": "equal_weight",
             "prediction_horizon": PRODUCTION_PREDICTION_HORIZON,
             "periods_overlap": True,

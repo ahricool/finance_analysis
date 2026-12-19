@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -160,6 +161,55 @@ def test_stale_quotes_time_exposed_and_cannot_advance():
     assert m["quote_time"] == old_quote.quote_time and m["data_age_seconds"] == 2700
     assert not m["data_fresh"]
     assert decision(m, {"impact": "intact"})["proposed_state"] == "WAIT"
+
+
+@pytest.mark.parametrize(
+    "stock_age,benchmark_age,ready",
+    [
+        (180, 300, True),  # Both the 5-minute age and 2-minute skew limits are inclusive.
+        (300, 180, True),
+        (240, 301, False),
+        (301, 240, False),
+        (240, 360, False),
+        (179, 300, False),
+        (300, 179, False),
+    ],
+)
+def test_each_quote_must_be_fresh_and_synchronized_before_confirmation(stock_age, benchmark_age, ready):
+    previous = None
+    for minute in (20, 25):
+        now = OPEN + timedelta(minutes=minute)
+        stock = quote(now - timedelta(seconds=stock_age))
+        benchmark = quote(now - timedelta(seconds=benchmark_age), price=100)
+        bars = [bar(OPEN + timedelta(minutes=i), close=100.5 if i < 5 else 102) for i in range(minute)]
+        m = metrics(stock, bars, benchmark, history(), SESSION, now)
+        result = decision(m, {})
+        assert m["benchmark_quote_time"] == benchmark.quote_time
+        assert (m["relative_to_market"] is not None) == ready
+        assert result["data_status"] == ("READY" if ready else "UNAVAILABLE")
+        previous = stabilize(result, previous, m["bar_time"] if result["data_status"] == "READY" else None, now)
+    assert previous["state"] == ("CONFIRMED" if ready else "WAIT")
+
+
+@pytest.mark.parametrize("offset,valid", [(0, True), (1, False)])
+def test_benchmark_cannot_use_after_hours_quote_when_fetch_finishes_after_close(offset, valid):
+    now = SESSION.closed + timedelta(seconds=10)
+    benchmark = quote(SESSION.closed + timedelta(seconds=offset), price=100)
+    m = metrics(quote(SESSION.closed), [], benchmark, history(), SESSION, now)
+    assert (m["benchmark_return"] is not None) == valid
+    assert (m["relative_to_market"] is not None) == valid
+
+
+@pytest.mark.parametrize("side", ["stock", "benchmark"])
+@pytest.mark.parametrize("field,value", [("price", 0), ("price", float("nan")), ("open_price", float("inf"))])
+def test_invalid_comparison_prices_cannot_advance(side, field, value):
+    now = OPEN + timedelta(minutes=15)
+    quotes = {"stock": quote(now), "benchmark": quote(now, price=100)}
+    quotes[side] = replace(quotes[side], **{field: value})
+    bars = [bar(OPEN + timedelta(minutes=i), close=100.5 if i < 5 else 102) for i in range(15)]
+    m = metrics(quotes["stock"], bars, quotes["benchmark"], history(), SESSION, now)
+    assert m["relative_to_market"] is None
+    assert decision(m, {})["data_status"] == "UNAVAILABLE"
 
 
 def test_high_chase_can_still_confirm():

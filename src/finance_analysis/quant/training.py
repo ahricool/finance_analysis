@@ -1,10 +1,17 @@
 """Training admission uses effective dates, never snapshot readiness alone."""
 from __future__ import annotations
 
-from finance_analysis.market_review.trading_calendar import get_market_now
 import pandas as pd
 
+from finance_analysis.market_review.trading_calendar import get_market_now
+from finance_analysis.quant.config import get_quant_config
 from finance_analysis.quant.data import DailyBarLoader
+from finance_analysis.quant.datasets.validator import (
+    legacy_training_codes,
+    training_eligible_codes,
+    validate_market_calendar,
+    validate_market_history,
+)
 from finance_analysis.quant.markets import get_quant_market_config, get_universe_codes
 
 
@@ -32,30 +39,58 @@ def validate_training_dates(dates, split=None):
             "label_cutoff": str(effective[-1].date()), "initial_train_end": str(train_end.date())}
 
 
+def _label_coverage(eligible, codes):
+    coverage = len(eligible) / len(codes) if codes else 0
+    error = None
+    if coverage < get_quant_config().minimum_universe_coverage:
+        error = f"训练有效标签覆盖不足：{len(eligible)}/{len(codes)}，请补齐历史行情"
+    return coverage, error
+
+
+def training_artifact_metrics(root, dataset, split=None, *, codes):
+    """Inspect the frozen data against current members, including below-threshold datasets."""
+    dates = (root / "calendars/day.txt").read_text(encoding="utf-8").splitlines()
+    calendar = validate_market_calendar(dataset.market, dataset.date_from, dataset.date_to, dates)
+    result = validate_training_dates(calendar, split)
+    stored = (getattr(dataset, "validation_result", None) or {}).get("training_eligible_v1")
+    if stored is None:
+        eligible = legacy_training_codes(root, calendar, get_quant_market_config(dataset.market), codes)
+    else:
+        eligible = codes.intersection(stored)
+    coverage, error = _label_coverage(eligible, codes)
+    return {**result, "coverage": coverage, "coverage_error": error, "training_symbols": sorted(eligible)}
+
+
+def validate_training_artifact(root, dataset, split=None, *, codes):
+    result = training_artifact_metrics(root, dataset, split, codes=codes)
+    if result["coverage_error"]:
+        raise ValueError(result["coverage_error"])
+    return result
+
+
 def training_preflight(repository, market, date_from, date_to):
+    summary, _ = training_inputs(repository, market, date_from, date_to)
+    return summary
+
+
+def training_inputs(repository, market, date_from, date_to):
+    """Share admission between the public preflight summary and the task's exact stock selection."""
     if date_from >= date_to or date_to > get_market_now(market.lower()).date():
         raise ValueError("请选择有效的历史日期范围")
     config = get_quant_market_config(market)
     codes = get_universe_codes(market)
     loaded = DailyBarLoader(repository).load(market, codes | set(config.benchmark_dependencies), date_from, date_to)
     frame = loaded.frame
-    benchmark = frame[frame.instrument == config.label_benchmark]
-    if benchmark.empty:
-        raise ValueError("训练基准行情缺失，请先完成日线同步")
-    result = validate_training_dates(benchmark.datetime)
-    calendar = pd.DatetimeIndex(pd.to_datetime(benchmark.datetime)).sort_values().unique()
-    mature = calendar[60:-5]
-    eligible = []
-    for code, group in frame[frame.instrument.isin(codes)].groupby('instrument'):
-        stock = group.set_index(pd.to_datetime(group.datetime)).reindex(calendar)
-        labels = stock.close.shift(-5) / stock.open.shift(-1) - 1
-        if labels.reindex(mature).notna().mean() >= .9:
-            eligible.append(code)
-    from finance_analysis.quant.config import get_quant_config
-    coverage = len(eligible) / len(codes) if codes else 0
-    if coverage < get_quant_config().minimum_universe_coverage:
-        raise ValueError(f"训练有效标签覆盖不足：{len(eligible)}/{len(codes)}，请补齐历史行情")
-    return {**result, "market": market, "universe": config.default_universe,
-            "member_count": len(codes), "eligible_count": len(eligible), "coverage": coverage,
-            "source_revision": loaded.source_revision,
-            "warning": "使用当前证券池回看历史，不代表历史时点可投资成分回测"}
+    calendar = validate_market_history(frame, config, date_from, date_to)
+    result = validate_training_dates(calendar)
+    eligible = training_eligible_codes(frame, calendar, codes)
+    coverage, error = _label_coverage(eligible, codes)
+    if error:
+        raise ValueError(error)
+    summary = {
+        **result, "market": market, "universe": config.default_universe,
+        "member_count": len(codes), "eligible_count": len(eligible), "coverage": coverage,
+        "source_revision": loaded.source_revision,
+        "warning": "使用当前证券池回看历史，不代表历史时点可投资成分回测",
+    }
+    return summary, eligible

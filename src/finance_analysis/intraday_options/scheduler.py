@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import timedelta
 import json
 import logging
 import time
@@ -18,7 +18,7 @@ from finance_analysis.database.repositories.intraday_simulation import (
     process as _store_process,
     process_with_events,
 )
-from finance_analysis.intraday_options.config import BENCHMARK_SYMBOL_SET, SYMBOLS as _DEFAULT_SYMBOLS
+from finance_analysis.intraday_options.config import BENCHMARK_SYMBOL_SET, SYMBOLS as _DEFAULT_SYMBOLS, result_key
 from finance_analysis.intraday_options.notification import is_trade_event, notify_trade_events
 from finance_analysis.intraday_options.scoring import calculate, closed_session_bars, rolling_bars
 from finance_analysis.intraday_options.simulation import CONFIG
@@ -153,7 +153,6 @@ class _RoundSpyHistory:
 
 
 async def run(repository, bars_by_symbol, stop_event, *, bar_source=None):
-    from finance_analysis.intraday_options.runtime import result_key
     from finance_analysis.market_stream.session import session_bounds
 
     pool = ThreadPoolExecutor(max_workers=CONFIG.workers, thread_name_prefix="intraday-simulation")

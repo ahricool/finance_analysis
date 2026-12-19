@@ -10,7 +10,7 @@ from finance_analysis.database.repositories.quant import QuantRepository
 from finance_analysis.quant.datasets.transient import PredictionInputs
 
 
-def cleanup_inputs(repository=None, inputs=None, *, dry_run=True):
+def reclaim_inputs(repository=None, inputs=None, *, dry_run=True, on_abandoned):
     repo = repository or QuantRepository()
     manager = inputs or PredictionInputs()
     cutoff = utc_now() - timedelta(hours=24)
@@ -33,9 +33,8 @@ def cleanup_inputs(repository=None, inputs=None, *, dry_run=True):
                 row.finished_at = utc_now()
                 row.input_uri = row.input_uri or f'quant://temporary/{row.id}'
     if not dry_run:
-        from finance_analysis.tasks.celery.jobs.quant_daily.tasks import _mark_final_status
         for context in abandoned:
-            _mark_final_status(context, error=RuntimeError("任务超过24小时无心跳，已终止"))
+            on_abandoned(context)
     with repo.db.get_session() as session:
         for row in session.scalars(select(QuantExecution).where(QuantExecution.input_uri.is_not(None))):
             terminal = row.status in {'complete', 'failed'}

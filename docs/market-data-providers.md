@@ -28,6 +28,10 @@ ReferenceDataSyncService 独立路由这两类来源。请求失败或返回空�
 | INSTRUMENT_INFO | database → tickflow → longbridge → fuyao → yfinance | database → tickflow → longbridge → yfinance | database → tickflow → longbridge → yfinance |
 
 实时 Quote 按上表优先级路由；日线和分钟线保持各自独立的顺序。
+个股详情今日临时日 K 单独取报价，CN 依次使用扶摇和 Longbridge，US 依次使用
+yfinance 和 Longbridge。交易日期以请求开始时为准，报价必须属于该交易日且不早于常规开盘。
+每个来源以收到本次报价的时间校验，报价时间领先超过 5 秒时尝试下一来源。
+
 easyquotation 用于 Tencent CN Trend Following / ETF Rotation Preview，
 并作为 CN 全市场快照的备用来源；不参与逐股 Quote、指数或板块排行 fallback。
 TickFlow → Longbridge 的证券主数据同步顺序不变。
@@ -64,6 +68,11 @@ Quote、分钟线、盘中预演或 Longbridge Streamer。
 Router 不拼接两家 Provider 的单个股票日线，避免混用复权基准。恢复的首选源错误写入
 `fallback_reasons`；最终下载仍有错误则保留 `request_errors`，阻止不完整全量响应覆盖旧库。
 现有复权比例变化检测与自动全量刷新仍生效。
+全量响应非空时，替换和日期核对在同一事务内完成。请求起始日以来任一已有日期缺失时，
+回滚整只证券的替换并报告失败。上市前、原本没有记录的停牌日不要求补齐。
+例行同步收到无错误的空响应会保留旧库，目标日缺失仍触发延迟重试。
+若增量同步检测到复权比例变化并自动升级为全量，空响应会保留旧库并报告失败，
+即使旧库已有目标日。缺少目标日时，延迟重试继续请求完整窗口并执行同一检查。
 
 输出仍为 `BatchBarResult / MarketBar`，由现有同步服务写 `stock_daily`，
 不新增表或迁移。任务日志含 provider、请求/成功/失败/缺失/fallback 数量与耗时；

@@ -15,12 +15,12 @@
 """
 
 import logging
-import time
-from threading import RLock
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional, Dict, Any, Union
 from enum import Enum
+from threading import RLock
+from time import monotonic
+from typing import Any, Dict, Optional, Union
 
 logger = logging.getLogger(__name__)
 
@@ -321,7 +321,7 @@ class CircuitBreaker:
         """
         with self._lock:
             state = self._get_state_locked(source)
-            current_time = time.time()
+            current_time = monotonic()
 
             if state['state'] == self.CLOSED:
                 return True
@@ -369,7 +369,7 @@ class CircuitBreaker:
             if state['state'] == self.HALF_OPEN:
                 state['state'] = self.OPEN
                 state['half_open_calls'] = 0
-                state['last_failure_time'] = time.time()
+                state['last_failure_time'] = monotonic()
                 logger.info(f"[熔断器] {source} 半开探测结果不确定，重新进入冷却")
 
     def record_success(self, source: str) -> None:
@@ -390,7 +390,7 @@ class CircuitBreaker:
         """记录失败请求"""
         with self._lock:
             state = self._get_state_locked(source)
-            current_time = time.time()
+            current_time = monotonic()
 
             state['failures'] += 1
             state['last_failure_time'] = current_time

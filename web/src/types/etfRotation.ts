@@ -96,7 +96,9 @@ export interface ETFMomentumSnapshot extends ETFUniverseMember {
   isCandidate: boolean;
   trendDurationDays: number | null;
   scoreComponents: Record<string, number>;
-  diagnostics: Record<string, unknown>;
+  diagnostics: Record<string, unknown> & {
+    correlation?: { window?: number; status: 'ready' | 'insufficient_history'; maxWithUniverse: number | null };
+  };
   generatedAt: string;
 }
 

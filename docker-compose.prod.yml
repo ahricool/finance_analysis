@@ -215,6 +215,13 @@ services:
       - ./data:/workspace/data
       - ./.env:/workspace/.env:ro
 
+    healthcheck:
+      test: ["CMD", "python", "-m", "finance_analysis.market_stream.health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
   trader:
     image: ghcr.io/ahricool/finance_analysis:${IMAGE_TAG:-latest}
     container_name: finance-analysis-trader

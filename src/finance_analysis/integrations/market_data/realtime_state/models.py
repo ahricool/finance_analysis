@@ -150,7 +150,8 @@ class CandleState:
 
     def is_valid(self) -> bool:
         return (
-            self.open > 0
+            all(price is not None and price.is_finite() for price in (self.open, self.high, self.low, self.close))
+            and self.open > 0
             and self.high > 0
             and self.low > 0
             and self.close > 0

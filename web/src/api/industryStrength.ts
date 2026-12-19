@@ -7,7 +7,7 @@ export interface IndustrySnapshot {
   close: number; ret1D: number; ret5D: number; ret10D: number; ret20D: number;
   rs5D: number; rs10D: number; rs20D: number; strengthScore: number; strengthRank: number;
   rankChange1D: number | null; rankChange3D: number | null; rankChange5D: number | null;
-  previous5DReturn: number; momentumAcceleration5D: number; accelerationPercentile: number;
+  previous5dReturn: number; momentumAcceleration5D: number; accelerationPercentile: number;
   turnoverRatio5D: number; constituentCount: number | null; dailyValidCount: number | null; ma5ValidCount: number | null; aboveMa5Count: number | null; ma20ValidCount: number | null; aboveMa20Count: number | null;
   upCount: number | null; downCount: number | null; flatCount: number | null; upRatio: number | null;
   aboveMa5Ratio: number | null; aboveMa20Ratio: number | null; equalWeightReturn: number | null;

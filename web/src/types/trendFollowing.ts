@@ -116,8 +116,8 @@ export interface TrendFeatures extends BoxFeatures, MeanReversionFeatures, Entry
   return5D: number;
   return10D: number;
   return20D: number;
-  return10DPercentile: number;
-  return20DPercentile: number;
+  return10dPercentile: number;
+  return20dPercentile: number;
   drawdown20D: number;
   rs5D: number;
   rs10D: number;

@@ -11,10 +11,12 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from finance_analysis.database.repositories.etf_rotation import ETFRotationRepository
+from finance_analysis.etf_rotation.correlation import rolling_correlations
 from finance_analysis.etf_rotation.readiness import ETFRotationReadinessError
 from finance_analysis.etf_rotation.service import ETFRotationService as RealETFRotationService
 from finance_analysis.etf_rotation.config import DEFAULT_CONFIG
 from finance_analysis.etf_rotation.universe import ETFUniverseMember
+from finance_analysis.market_review.trading_calendar import get_trading_days_between
 
 TRADE_DATE = date(2026, 8, 25)
 
@@ -116,14 +118,14 @@ class FakeRepository:
     def load_daily_history(self, codes, trade_date):
         rows = []
         selected = sorted(codes)
-        start = trade_date - timedelta(days=self.history_bars - 1)
+        days = get_trading_days_between(self.market.lower(), trade_date - timedelta(days=120), trade_date)
         for code_index, code in enumerate(selected):
-            for index in range(self.history_bars):
+            for index, day in enumerate(days[-self.history_bars:]):
                 rows.append(
                     {
                         "instrument_id": code_index + 1,
                         "code": code,
-                        "trade_date": start + timedelta(days=index),
+                        "trade_date": day,
                         "close": 100 + index * (1 + code_index / 100),
                         "volume": 1000 + index,
                         "amount": (100_000_000 if self.market == "CN" else 10_000_000) + index,
@@ -134,7 +136,10 @@ class FakeRepository:
     def historical_composite_ranks(self, _trade_date, _codes):
         return {}
 
-    def upsert_snapshots(self, snapshots):
+    def upsert_snapshots(self, snapshots, *, market_snapshot):
+        if market_snapshot is not None:
+            self.market_write_calls += 1
+            self.market_snapshot = dict(market_snapshot)
         self.snapshot_write_calls += 1
         for snapshot in snapshots:
             self.saved[(snapshot["trade_date"].isoformat(), snapshot["code"])] = dict(snapshot)
@@ -142,10 +147,6 @@ class FakeRepository:
 
     def previous_candidate_codes(self, _trade_date):
         return set(self.previous_candidates)
-
-    def upsert_market_snapshot(self, snapshot):
-        self.market_write_calls += 1
-        self.market_snapshot = dict(snapshot)
 
 
 def test_service_generates_complete_snapshot_and_same_date_rerun_is_idempotent() -> None:
@@ -173,6 +174,83 @@ def test_historical_rerun_aligns_benchmark_and_never_uses_future_bars() -> None:
     assert all(snapshot["trade_date"] == TRADE_DATE for snapshot in repository.saved.values())
     assert repository.market_snapshot["trade_date"] == TRADE_DATE
     assert all(snapshot["relative_strength_ready"] is True for snapshot in repository.saved.values())
+
+
+@pytest.mark.parametrize("missing_offset", [1, 20, 21])
+def test_etf_relative_strength_requires_matching_return_dates(monkeypatch, missing_offset):
+    repository = FakeRepository(history_bars=22)
+    load = repository.load_daily_history
+    symbol = repository.codes[0]
+    missing_day = get_trading_days_between("cn", TRADE_DATE - timedelta(days=120), TRADE_DATE)[-1 - missing_offset]
+
+    def load_with_gap(*args):
+        return [
+            row for row in load(*args)
+            if row["code"] != symbol or row["trade_date"] != missing_day
+        ]
+
+    monkeypatch.setattr(repository, "load_daily_history", load_with_gap)
+    with patch("finance_analysis.etf_rotation.service.rolling_correlations", wraps=rolling_correlations) as correlate:
+        result = ETFRotationService(repository=repository).run(TRADE_DATE)
+    assert result["status"] == "completed"
+    assert result["data_coverage"] == 1
+    assert result["rankable_count"] == len(repository.codes) - int(missing_offset <= 20)
+    assert ((TRADE_DATE.isoformat(), symbol) in repository.saved) == (missing_offset > 20)
+    assert (symbol in correlate.call_args.args[0]) == (missing_offset > 20)
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_etf_rejects_shared_missing_session_but_accepts_exchange_holidays(monkeypatch, preview):
+    day = date(2026, 10, 12)  # The return window crosses the National Day closure.
+    repository = FakeRepository(history_bars=22)
+    service = ETFRotationService(repository=repository)
+    assert service.run(day)["status"] == "completed"
+    load = repository.load_daily_history
+    missing = get_trading_days_between("cn", day - timedelta(days=120), day)[-3]
+    monkeypatch.setattr(repository, "load_daily_history", lambda *args: [
+        row for row in load(*args) if row["trade_date"] != missing
+    ])
+    overlay = None
+    if preview:
+        codes = set(repository.codes) | {"510300.SH"}
+        overlay = {r["code"]: SimpleNamespace(**r) for r in load(codes, day) if r["trade_date"] == day}
+    result = service._run_single_date(day, persist=not preview, overlay_bars=overlay)
+    assert result["status"] == "incomplete" and result["data_coverage"] == 1
+    assert "benchmark" in result["warnings"][-1]
+    assert repository.snapshot_write_calls == repository.market_write_calls == 1
+
+
+def test_etf_optional_benchmark_still_allows_ranking_without_relative_strength():
+    repository = FakeRepository(benchmark_ready=False)
+    service = ETFRotationService(
+        repository=repository, config=replace(DEFAULT_CONFIG, allow_missing_relative_strength=True),
+    )
+    result = service.run(TRADE_DATE)
+    assert result["status"] == "completed"
+    assert result["rankable_count"] == len(repository.codes)
+    assert all(not row["relative_strength_ready"] and row["rs_5d"] is None for row in repository.saved.values())
+
+
+@pytest.mark.parametrize("benchmark_ready", [False, True])
+def test_etf_optional_benchmark_still_requires_calendar_aligned_stock_returns(monkeypatch, benchmark_ready):
+    repository = FakeRepository(history_bars=22, benchmark_ready=benchmark_ready)
+    load = repository.load_daily_history
+    excluded = repository.codes[0]
+    start = get_trading_days_between("cn", TRADE_DATE - timedelta(days=120), TRADE_DATE)[-21]
+
+    def load_with_gap(*args):
+        return [
+            row for row in load(*args)
+            if row["code"] not in {excluded, "510300.SH"} or row["trade_date"] != start
+        ]
+
+    monkeypatch.setattr(repository, "load_daily_history", load_with_gap)
+    config = replace(DEFAULT_CONFIG, allow_missing_relative_strength=True)
+    result = ETFRotationService(repository=repository, config=config).run(TRADE_DATE)
+    assert result["status"] == "completed" and result["rankable_count"] == len(repository.codes) - 1
+    assert (TRADE_DATE.isoformat(), excluded) not in repository.saved
+    assert repository.market_snapshot is None
+    assert all(not row["relative_strength_ready"] and row["rs_20d"] is None for row in repository.saved.values())
 
 
 def test_missing_benchmark_is_explicit_and_does_not_fabricate_relative_strength() -> None:
@@ -316,6 +394,7 @@ def test_repository_uses_postgresql_conflict_update_for_idempotent_reruns() -> N
         SimpleNamespace(all=lambda: [(member.code, index + 1) for index, member in enumerate(enabled_etfs())]),
         MagicMock(),
         MagicMock(),
+        MagicMock(),
     ]
 
     class FakeDatabase:
@@ -323,12 +402,11 @@ def test_repository_uses_postgresql_conflict_update_for_idempotent_reruns() -> N
         def session_scope(self):
             yield session
 
-    snapshots = list(FakeRepository().saved.values())
-    if not snapshots:
-        fake = FakeRepository()
-        ETFRotationService(repository=fake).run(TRADE_DATE)
-        snapshots = list(fake.saved.values())
-    assert ETFRotationRepository(FakeDatabase()).upsert_snapshots(snapshots) == len(enabled_etfs("CN"))
+    fake = FakeRepository()
+    ETFRotationService(repository=fake).run(TRADE_DATE)
+    snapshots = list(fake.saved.values())
+    repo = ETFRotationRepository(FakeDatabase())
+    assert repo.upsert_snapshots(snapshots, market_snapshot=fake.market_snapshot) == len(enabled_etfs("CN"))
     upsert_sql = str(session.execute.call_args_list[1].args[0].compile(dialect=postgresql.dialect()))
     upsert_params = session.execute.call_args_list[1].args[0].compile(dialect=postgresql.dialect()).params
     cleanup_sql = str(session.execute.call_args_list[2].args[0].compile(dialect=postgresql.dialect()))
@@ -363,6 +441,7 @@ def test_us_repository_forces_snapshot_market_instead_of_trusting_rows() -> None
         SimpleNamespace(all=lambda: [(member.code, index + 1) for index, member in enumerate(enabled_etfs("US"))]),
         MagicMock(),
         MagicMock(),
+        MagicMock(),
     ]
 
     class FakeDatabase:
@@ -374,6 +453,7 @@ def test_us_repository_forces_snapshot_market_instead_of_trusting_rows() -> None
     ETFRotationService("US", repository=fake).run(TRADE_DATE)
     snapshots = list(fake.saved.values())
     snapshots[0]["market"] = "CN"
-    assert ETFRotationRepository("US", FakeDatabase()).upsert_snapshots(snapshots) == 49
+    repo = ETFRotationRepository("US", FakeDatabase())
+    assert repo.upsert_snapshots(snapshots, market_snapshot=fake.market_snapshot) == 49
     params = session.execute.call_args_list[1].args[0].compile(dialect=postgresql.dialect()).params
     assert {value for key, value in params.items() if key.startswith("market_")} == {"US"}

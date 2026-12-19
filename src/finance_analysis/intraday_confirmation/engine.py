@@ -15,6 +15,17 @@ def ratio(value, base):
     return value / base - 1 if value is not None and base is not None and base > 0 else None
 
 
+def _usable_session_quote(quote, session, now):
+    return (
+        quote is not None
+        and quote.quote_time is not None
+        and quote.quote_time.tzinfo is not None
+        and quote.quote_time <= now
+        and session.active(quote.quote_time)
+        and all(v is not None and isfinite(v) and v > 0 for v in (quote.price, quote.open_price))
+    )
+
+
 def closed_bars(bars, session, until):
     slots = set(session.slots(until, c.BAR_MINUTES))
     valid = {}
@@ -40,12 +51,7 @@ def metrics(quote, bars, benchmark, history, session, now):
         "benchmark_code": c.BENCHMARKS[session.market],
         "market_benchmark_self": quote is not None and quote.symbol == c.BENCHMARKS[session.market],
     }
-    usable_quote = (
-        quote is not None
-        and quote.quote_time is not None
-        and quote.quote_time.tzinfo is not None
-        and session.opened <= quote.quote_time <= min(now, session.closed)
-    )
+    usable_quote = _usable_session_quote(quote, session, now)
     m.update(
         quote_time=quote.quote_time if quote else None,
         provider=quote.provider if quote else None,
@@ -144,12 +150,11 @@ def metrics(quote, bars, benchmark, history, session, now):
         volume_method="daily_average_elapsed_fraction_approximation" if vr is not None else "unavailable",
         volume_as_of=bars[-1].bar_end if reliable_volume else None,
     )
+    # Similar timestamps can still leave one quote older than the freshness limit.
     benchmark_ok = (
-        usable_quote
-        and benchmark is not None
-        and benchmark.quote_time is not None
-        and benchmark.quote_time.tzinfo is not None
-        and session.opened <= benchmark.quote_time <= now
+        fresh
+        and _usable_session_quote(benchmark, session, now)
+        and (now - benchmark.quote_time).total_seconds() <= c.MAX_DATA_AGE_SECONDS
         and abs((stamp - benchmark.quote_time).total_seconds()) <= c.MAX_COMPARISON_SKEW_SECONDS
     )
     br = ratio(benchmark.price, benchmark.open_price) if benchmark_ok else None

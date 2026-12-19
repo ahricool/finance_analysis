@@ -1087,6 +1087,7 @@ class MarketStreamService:
                 await self.repository.write_heartbeat(
                     {
                         "instance_id": self.instance_id,
+                        "lease_token": self.leader_lock.token,
                         "trading_owner": "trader",
                         "status": status,
                         "cn_status": "READY" if self.cn_feed.healthy and self.cn_feed.minute_healthy else "DISCONNECTED",

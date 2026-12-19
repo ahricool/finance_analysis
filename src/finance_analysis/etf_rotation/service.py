@@ -16,9 +16,12 @@ from finance_analysis.integrations.market_data.preview import (  # pragma: allow
     US_PREVIEW_PROVIDER,
     collect_symbol_preview_daily_bars,
 )
+from finance_analysis.integrations.market_data.research import aligned_return_window
 from finance_analysis.integrations.market_data.service import MarketDataService  # pragma: allowlist secret
 from finance_analysis.etf_rotation.classifier import classify_state, is_overheated  # pragma: allowlist secret
-from finance_analysis.etf_rotation.config import DEFAULT_CONFIG, ETFRotationConfig  # pragma: allowlist secret
+from finance_analysis.etf_rotation.config import (  # pragma: allowlist secret
+    DEFAULT_CONFIG, RETURN_WINDOWS, ETFRotationConfig,
+)
 from finance_analysis.etf_rotation.correlation import rolling_correlations  # pragma: allowlist secret
 from finance_analysis.etf_rotation.duration import (  # pragma: allowlist secret
     DURATION_CALENDAR_LOOKBACK_DAYS,
@@ -51,6 +54,7 @@ from finance_analysis.etf_rotation.universe import enabled_etfs, normalize_etf_m
 from finance_analysis.market_review.trading_calendar import (  # pragma: allowlist secret
     get_completed_trading_days,
     get_market_now,
+    get_trading_days_between,
 )
 
 logger = logging.getLogger(__name__)
@@ -298,10 +302,16 @@ class ETFRotationService:
                     warnings=warnings,
                 )
 
-        benchmark_features = (
-            calculate_features(histories.get(benchmark_code, ()), self.config) if benchmark_ready else None
+        return_window = max(RETURN_WINDOWS)
+        sessions = get_trading_days_between(
+            self.market.lower(), effective_date - timedelta(days=return_window * 3 + 30), effective_date
         )
-        benchmark_ready = benchmark_features is not None and histories[benchmark_code][-1].trade_date == effective_date
+        benchmark_features = (
+            calculate_features(histories[benchmark_code], self.config)
+            if benchmark_ready and aligned_return_window(histories[benchmark_code], sessions, return_window)
+            else None
+        )
+        benchmark_ready = benchmark_features is not None
         if not benchmark_ready and not any("benchmark" in item for item in warnings):
             warnings.append(f"benchmark {benchmark_code} has insufficient aligned history")
         if not benchmark_ready and not self.config.allow_missing_relative_strength:
@@ -314,12 +324,10 @@ class ETFRotationService:
                 warnings=warnings,
             )
 
+        aligned_codes = {code for code in ready_codes if aligned_return_window(histories[code], sessions, return_window)}
         feature_rows: list[dict[str, Any]] = []
-        for code in sorted(ready_codes):
-            bars = histories.get(code, [])
-            if not bars or bars[-1].trade_date != effective_date:
-                continue
-            features = calculate_features(bars, self.config)
+        for code in sorted(aligned_codes):
+            features = calculate_features(histories[code], self.config)
             if features is None:
                 continue
             payload = features.to_dict()
@@ -409,11 +417,9 @@ class ETFRotationService:
                 config=self.config,
             )
             regime = str(market_snapshot["regime"])
-            if persist:
-                self.repository.upsert_market_snapshot(market_snapshot)
         previous = self.repository.previous_candidate_codes(effective_date)
         correlations = rolling_correlations(
-            {code: histories[code] for code in ready_codes}, self.config.correlation_window
+            {code: histories[code] for code in aligned_codes}, self.config.correlation_window
         )
         candidate_codes = select_candidates(
             ranked_composite,
@@ -438,7 +444,9 @@ class ETFRotationService:
             }
 
         snapshot_count = (
-            self.repository.upsert_snapshots(ranked_composite) if persist else len(ranked_composite)
+            self.repository.upsert_snapshots(ranked_composite, market_snapshot=market_snapshot)
+            if persist
+            else len(ranked_composite)
         )
         summary = {
             "status": "completed",

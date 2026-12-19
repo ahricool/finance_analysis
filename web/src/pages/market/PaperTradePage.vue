@@ -16,13 +16,14 @@ import PaperTable, { type Column } from '@/components/paper-trade/PaperTable.vue
 import { contractsApi, type ContractQuote } from '@/api/contracts';
 
 const data = ref<PaperSnapshot | null>(null);
+const control = ref<PaperSnapshot['trade_control'] | null>(null);
 const busy = ref(false);
 const loadFailed = ref(false);
 const loading = ref(false);
 const error = ref<ParsedApiError | null>(null);
 const notice = ref('');
 const marketStatus = ref('等待行情');
-const globalEnabled = computed(() => data.value?.trade_control?.enabled === true);
+const globalEnabled = computed(() => control.value?.enabled === true);
 const connected = computed(() => !loadFailed.value && data.value?.connection.status === 'CONNECTED' && data.value.view?.complete);
 const view = computed(() => data.value?.view);
 const account = computed(() => view.value?.account ?? {});
@@ -59,8 +60,18 @@ async function refresh(force = false) {
   void refreshMarket();
   try {
     const result = await paperTradeApi.snapshot();
-    if (!stopped && generation === refreshGeneration) { data.value = result; loadFailed.value = false; }
-  } catch (err) { if (!stopped && generation === refreshGeneration) { error.value = getParsedApiError(err); loadFailed.value = true; } }
+    if (!stopped && generation === refreshGeneration) {
+      data.value = result;
+      control.value = result.trade_control;
+      loadFailed.value = false;
+    }
+  } catch (err) {
+    if (stopped || generation !== refreshGeneration) return;
+    error.value = getParsedApiError(err);
+    loadFailed.value = true;
+    const actual = await paperTradeApi.tradeControl().catch(() => null);
+    if (!stopped && generation === refreshGeneration) control.value = actual;
+  }
   finally { if (generation === refreshGeneration) loading.value = false; }
 }
 async function mutate(run: () => Promise<unknown>, message: string) {
@@ -73,11 +84,13 @@ async function mutate(run: () => Promise<unknown>, message: string) {
   finally { busy.value = false; }
 }
 async function changeTradeControl(enabled: boolean) {
-  if (busy.value || loading.value || !data.value) return;
+  if (busy.value || loading.value || !control.value) return;
+  if (enabled && (!connected.value || control.value.liquidating)) return;
   await mutate(async () => {
     await paperTradeApi.setTradeControl(enabled);
     const actual = await paperTradeApi.tradeControl();
-    if (data.value) data.value = { ...data.value, trade_control: actual };
+    if (!stopped) control.value = actual;
+    if (actual.enabled !== enabled) throw new Error('Demo 自动交易状态与请求不符，请刷新核对。');
   }, enabled ? '已启用 Demo 自动交易。' : '已关闭 Demo 新增仓位；账户同步及组合减仓/保护单管理继续。');
 }
 const contracts = ref(new Map<string, ContractQuote>());
@@ -132,8 +145,8 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
         environment="paper"
         heading="Demo 交易总开关"
         :enabled="globalEnabled"
-        :disabled="busy || loading || !data || loadFailed || (!globalEnabled && (!connected || Boolean(data.trade_control.liquidating)))"
-        :status="!data || loadFailed ? '开关状态未知' : data.trade_control.liquidating ? '清仓核对中' : globalEnabled ? '新增仓位已启用' : '新增仓位已关闭'"
+        :disabled="busy || loading || !control || (!globalEnabled && (!connected || Boolean(control.liquidating)))"
+        :status="!control ? '开关状态未知' : control.liquidating ? '清仓核对中' : globalEnabled ? '新增仓位已启用' : '新增仓位已关闭'"
         @strategy-changed="refreshPage"
         @change="changeTradeControl"
       />
@@ -147,8 +160,8 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
     <StrategyPeriods
       ref="periods"
       environment="paper"
-      :enabled="loadFailed ? undefined : data?.trade_control?.enabled"
-      :liquidating="data?.trade_control?.liquidating"
+      :enabled="control?.enabled"
+      :liquidating="control?.liquidating"
     />
     <ContractExecutionPanel environment="paper" />
     <section class="space-y-4 rounded-xl border bg-card p-4 sm:p-5">

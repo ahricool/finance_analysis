@@ -21,6 +21,7 @@ LIQUIDATION_RETRY_SECONDS = 15
 LIQUIDATION_MARKET_CLOSED_RETRY_SECONDS = 60
 STOP_RETRY_BACKOFF_SECONDS = (15, 60, 180, 300)
 STOP_MAX_RETRIES = 6
+EXIT_RETRY_BACKOFF_SECONDS = (15, 60, 180)
 
 
 def scope(env):
@@ -94,6 +95,16 @@ def transition(env, key, status, reason=None, result=None, *, expected=None):
         if row.payload.get("reconcile_only") and status not in TRACKED:
             session.delete(row)
             return
+        if result and row.action in {"MARKET", "STOP"}:
+            for field in ("exchange_id", "child_id"):
+                known = row.payload.get(field)
+                if known and field in result and str(result[field]) != str(known):
+                    return
+            # A stale terminal receipt must never erase an already confirmed partial fill.
+            if "filled" in result:
+                previous = Decimal(row.payload.get("filled", "0"))
+                if Decimal(result["filled"]) < previous:
+                    result = {**result, "filled": str(previous), "rejected": False}
         row.status, row.reason, row.updated_at = status, reason, utc_now()
         if result:
             row.payload = {**row.payload, **result}
@@ -122,7 +133,8 @@ def allocation_targets(allocation, mode):
     return allocation.get("targets", {})
 
 
-def _auto_leverage_current(session, env, switch, period_id, revision, symbol):
+def _auto_leverage_current(session, env, switch, period_id, revision, symbol, expected_stop) -> bool | None:
+    """None defers an unsent instruction until the next full price and margin check."""
     period = selection(session, env)
     if not switch.enabled or switch.leverage_mode != "flexible" or not period or period.id != period_id:
         return False
@@ -133,6 +145,8 @@ def _auto_leverage_current(session, env, switch, period_id, revision, symbol):
     if not allocation or allocation.get("revision") != revision:
         return False
     target = allocation_targets(allocation, "flexible").get(symbol, {})
+    if target and (target.get("stop_price") != expected_stop or symbol in allocation.get("entry_blocked", ())):
+        return None
     stamp = target.get("qty_revision", revision)
     since = max(coerce_aware_utc(switch.updated_at), coerce_aware_utc(period.started_at))
     risk = session.get(ContractRiskState, env, with_for_update=True)
@@ -154,19 +168,25 @@ def queue_auto_leverage(env, model, symbol, value):
         raise ValueError("无效策略杠杆")
     with scope(env) as session:
         switch = control(session, env)
-        if not _auto_leverage_current(session, env, switch, model["period"], model["revision"], symbol):
+        stop = model["targets"].get(symbol, {}).get("stop_price")
+        if not _auto_leverage_current(session, env, switch, model["period"], model["revision"], symbol, stop):
             return None
         key = exchange_key(env, model["period"], model["revision"], symbol, f"leverage:{value}")
         existing = session.get(Command, key)
         if existing:
-            return as_dict(existing) if existing.status == "QUEUED" else None
+            if existing.status != "QUEUED":
+                return None
+            # An unsent request has just passed the current price and margin checks again.
+            existing.payload = {**existing.payload, "stop_price": stop}
+            return as_dict(existing)
         if _budget_write_pending(session, env) or session.scalar(select(Command.id).where(
             Command.environment == env, Command.symbol == symbol, Command.status.in_(PENDING),
         ).limit(1)):
             return None
         now = utc_now()
         row = Command(id=key, environment=env, period_id=model["period"], revision=model["revision"], symbol=symbol,
-                      action="LEVERAGE", status="QUEUED", payload={"automatic": True, "leverage": value},
+                      action="LEVERAGE", status="QUEUED",
+                      payload={"automatic": True, "leverage": value, "stop_price": stop},
                       created_at=now, updated_at=now)
         session.add(row)
         return as_dict(row)
@@ -178,13 +198,15 @@ def claim_leverage(env, key):
         row = session.get(Command, key, with_for_update=True)
         if not row or row.environment != env or row.status != "QUEUED":
             return False
-        if row.payload.get("automatic") and not _auto_leverage_current(
-            session, env, switch, row.period_id, row.revision, row.symbol,
-        ):
-            row.status, row.reason, row.updated_at = "BLOCKED", "策略或账户设置已变化", utc_now()
-            return False
-        if row.payload.get("automatic") and _budget_write_pending(session, env):
-            return False
+        if row.payload.get("automatic"):
+            current = _auto_leverage_current(
+                session, env, switch, row.period_id, row.revision, row.symbol, row.payload.get("stop_price"),
+            )
+            if current is False:
+                row.status, row.reason, row.updated_at = "BLOCKED", "策略或账户设置已变化", utc_now()
+                return False
+            if current is None or _budget_write_pending(session, env):
+                return False
         if row.payload.get("batch_id") or row.payload.get("automatic"):
             period = selection(session, env)
             pool = CATALOG[period.strategy]["declared_symbols"] if period else ()
@@ -300,13 +322,33 @@ def owned_quantities(rows):
     return {sym: qty for sym, qty in totals.items() if qty}
 
 
+def _exit_retry_due(row, now):
+    # A timeout that was eventually marked FAILED is not evidence of rejection.
+    data = row.payload
+    if row.action != "MARKET" or row.status != "FAILED" or not data.get("rejected"):
+        return False
+    if not data.get("reduce_only") or Decimal(data.get("filled", "0")) != 0:
+        return False
+    if data.get("leg") != "exit" and Decimal(data.get("weight", "1")) != 0:
+        return False
+    attempt = data.get("exit_retry", 0)
+    if not isinstance(attempt, int) or not 0 <= attempt < len(EXIT_RETRY_BACKOFF_SECONDS):
+        return False
+    return (now - coerce_aware_utc(row.updated_at)).total_seconds() >= EXIT_RETRY_BACKOFF_SECONDS[attempt]
+
+
 def portfolio_state(env, model, positions, locked):
     with scope(env) as session:
         period = selection(session, env)
         if not period or period.id != model["period"]:
             return None
         rows = fills(session, env, period.id)
-        done = {r.id for r in rows if r.revision == model["revision"]}
+        now = utc_now()
+        done = {
+            r.payload.get("retry_of", r.id)
+            for r in rows
+            if r.revision == model["revision"] and not _exit_retry_due(r, now)
+        }
         book = period_book(session, period, rows)
         amounts = {p["symbol"]: Decimal(p["positionAmt"]) for p in positions if Decimal(p["positionAmt"])}
         book.invalid.update(s for s in book.net if not book.matches(s, amounts.get(s, 0)))
@@ -355,11 +397,16 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
         if not account or (account.allocation or {}).get("revision") != model["revision"]:
             return None
         now = utc_now()
+        if not payload["reduce_only"] or protection:
+            # Stop-only updates intentionally keep the same allocation revision.
+            target = allocation_targets(account.allocation, switch.leverage_mode).get(symbol, {})
+            checked = model.get("targets", {}).get(symbol, {})
+            if target.get("stop_price") != checked.get("stop_price"):
+                return None
         if not payload["reduce_only"]:
             if switch.leverage_mode != model.get("leverage_mode", "fixed") or symbol not in CATALOG[period.strategy]["declared_symbols"]:
                 return None
-            target = allocation_targets(account.allocation, switch.leverage_mode).get(symbol, {})
-            if not target:
+            if not target or symbol in account.allocation.get("entry_blocked", ()):
                 return None
             effective_rev = int(target.get("qty_revision") or model["revision"])
             allowed_since = max(coerce_aware_utc(period.started_at), coerce_aware_utc(switch.updated_at))
@@ -373,15 +420,37 @@ def claim_order(env, model, symbol, leg, payload, *, protection=False):
             return None
         blocking = TRACKED if protection else PENDING
         blockers = select(Command.id).where(Command.environment == env, Command.symbol == symbol, Command.status.in_(blocking))
+        if protection:
+            blockers = blockers.where(or_(Command.action != "LEVERAGE", Command.status != "QUEUED"))
         if payload["reduce_only"] and not protection and (leg in ("exit", "trim_before_leverage") or Decimal(payload.get("weight", 1)) == 0):
             blockers = blockers.where(Command.action != "LEVERAGE")
         if session.scalar(blockers.limit(1)):
             return None
         key = exchange_key(env, period.id, model["revision"], symbol, leg)
         existing = session.get(Command, key)
-        if existing is not None:
-            if not protection:
+        if existing is not None and not protection:
+            if not payload["reduce_only"] or (leg != "exit" and Decimal(payload["weight"]) != 0):
                 return None
+            if switch.leverage_mode != model.get("leverage_mode", "fixed"):
+                return None
+            # Recheck every attempt under the control lock. Never reuse an exchange order ID.
+            root = key
+            for attempt in range(1, len(EXIT_RETRY_BACKOFF_SECONDS) + 1):
+                previous_order = existing.payload["order"]
+                if (
+                    not _exit_retry_due(existing, now)
+                    or previous_order["side"] != payload["order"]["side"]
+                    or Decimal(payload["order"]["quantity"]) > Decimal(previous_order["quantity"])
+                ):
+                    return None
+                key = exchange_key(env, period.id, model["revision"], symbol, f"{leg}:r{attempt}")
+                existing = session.get(Command, key)
+                if existing is None:
+                    payload = {**payload, "retry_of": root, "exit_retry": attempt}
+                    break
+            else:
+                return None
+        elif existing is not None:
             # Allow bounded retry of a protective stop that failed with zero fill (e.g. transient -2021).
             prior_stops = list(session.scalars(select(Command).where(
                 Command.environment == env,

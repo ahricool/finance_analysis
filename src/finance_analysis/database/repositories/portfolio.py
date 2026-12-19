@@ -85,6 +85,11 @@ class PortfolioRepository:
             .with_for_update()
         ).scalar_one_or_none()
 
+    def position_account_id(self, session: Session, *, uid: int, position_id: int) -> int | None:
+        return session.scalar(select(PortfolioPosition.account_id).where(
+            PortfolioPosition.id == position_id, PortfolioPosition.uid == uid,
+        ))
+
     def get_account(self, session: Session, *, uid: int, account_id: int) -> PortfolioAccount | None:
         row = session.get(PortfolioAccount, account_id)
         if row is None or row.uid != uid:
@@ -123,14 +128,21 @@ class PortfolioRepository:
     def get_instrument(self, session: Session, *, symbol: str) -> Instrument | None:
         return session.execute(select(Instrument).where(Instrument.code == symbol)).scalar_one_or_none()
 
-    def get_open_position(self, session: Session, *, account_id: int, symbol: str) -> PortfolioPosition | None:
+    def lock_open_position(self, session: Session, *, account_id: int, symbol: str) -> PortfolioPosition | None:
         return session.execute(
             select(PortfolioPosition).where(
                 PortfolioPosition.account_id == account_id,
                 PortfolioPosition.symbol == symbol,
                 PortfolioPosition.closed_at.is_(None),
-            )
+            ).with_for_update()
         ).scalar_one_or_none()
+
+    def open_symbols(self, *, uid: int, market: str) -> list[str]:
+        with self.db.get_session() as session:
+            return list(session.scalars(select(PortfolioPosition.symbol).where(
+                PortfolioPosition.uid == uid, PortfolioPosition.market == market,
+                PortfolioPosition.closed_at.is_(None), PortfolioPosition.quantity > 0,
+            ).distinct().order_by(PortfolioPosition.symbol)))
 
     def list_open_positions(
         self,
@@ -227,7 +239,7 @@ class PortfolioRepository:
             ).scalars()
         )
 
-    def operations_in_window(self, session, *, uid, position_ids, start, end):
+    def operations_since(self, session, *, uid, position_ids, start):
         if not position_ids:
             return []
         return list(
@@ -236,7 +248,6 @@ class PortfolioRepository:
                     TradeOperation.uid == uid,
                     TradeOperation.position_id.in_(position_ids),
                     TradeOperation.executed_at >= start,
-                    TradeOperation.executed_at <= end,
                 )
             ).scalars()
         )

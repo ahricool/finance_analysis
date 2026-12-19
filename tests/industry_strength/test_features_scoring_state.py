@@ -144,3 +144,15 @@ def test_missing_breadth_does_not_imply_weak_or_cooling(score, expected):
     # Missing breadth must not mask an independently observed loss of momentum.
     if score == 90:
         assert classify({**row, "momentum_acceleration_5d": -.01}, 20) == "COOLING"
+
+
+def test_last_session_quote_survives_missing_previous_session_without_counting_for_breadth():
+    members = [{"thscode": code, "name": code} for code in ("new", "stale")]
+    today = Bar(trade_date=DAYS[-1], close=12, volume=0, amount=0)
+    stale = Bar(trade_date=DAYS[-2], close=13, volume=2, amount=26)
+    observations = constituent_observations(members, {"new": [today], "stale": [stale]}, DAYS)
+    current, old = observations
+    assert (current["price"], current["volume"], current["amount"]) == (12, 0, 0)
+    assert current["change_pct"] is current["above_ma5"] is current["above_ma20"] is None
+    assert old["price"] is old["volume"] is old["amount"] is None
+    assert breadth(observations)["daily_valid_count"] == 0

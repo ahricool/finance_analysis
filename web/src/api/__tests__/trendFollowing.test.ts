@@ -83,6 +83,22 @@ describe('trendFollowingApi', () => {
     });
   });
 
+  it('preserves day quality scores in official and preview compact tables', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: { table: {
+      columns: ['code', 'rank', 'alpha_score'],
+      feature_columns: ['return_10d_quality', 'return_20d_quality', 'rs_5d_quality', 'rs_10d_quality', 'rs_20d_quality'],
+      rows: [['AAPL.US', 1, 82, 42, 50, 0, 35, 13], ['MSFT.US', 2, 72, null, 10, 20, 30, null]],
+    } } });
+    const official = await trendFollowingApi.ranking('US');
+    const preview = await trendFollowingApi.previewRanking('US');
+    for (const items of [official.items, preview?.snapshots]) {
+      expect(items?.map(row => row.features)).toEqual([
+        { return10DQuality: 42, return20DQuality: 50, rs5DQuality: 0, rs10DQuality: 35, rs20DQuality: 13 },
+        { return10DQuality: null, return20DQuality: 10, rs5DQuality: 20, rs10DQuality: 30, rs20DQuality: null },
+      ]);
+    }
+  });
+
   it('uses snapshot endpoints and submits asynchronous historical runs', async () => {
     vi.mocked(apiClient.get).mockResolvedValue({ data: { items: [] } });
     vi.mocked(apiClient.post).mockResolvedValue({ data: { task_id: 'task-1', status: 'pending', market: 'CN' } });
@@ -203,7 +219,7 @@ it('sends bounded transition filters and maps rank delta', async () => {
 
 
 it('preserves decimal risk sizing through official detail and preview camelCase conversion', async () => {
-  const snapshot = { features: { atr_percent: .02, previous_low_10: 24, risk_sizing: {
+  const snapshot = { features: { return_10d_percentile: 0, return_20d_percentile: 87, atr_percent: .02, previous_low_10: 24, risk_sizing: {
     risk_budget_pct: .01, max_position_pct: .25, atr_multiple: 2.5,
     atr_stop_pct: .05, structure_stop_pct: .04, stop_loss_pct: .05,
     stop_price: 23.75, suggested_position_pct: .2, stop_basis: 'ATR',
@@ -211,7 +227,9 @@ it('preserves decimal risk sizing through official detail and preview camelCase 
   vi.mocked(apiClient.get).mockResolvedValue({ data: { latest: snapshot, snapshots: [snapshot] } });
   const official = (await trendFollowingApi.detail('000001.SZ', 'CN')).latest;
   const preview = (await trendFollowingApi.preview('CN'))!.snapshots[0]!;
-  for (const row of [official, preview]) {
+  const previewDetail = (await trendFollowingApi.previewDetail('000001.SZ', 'CN')).latest;
+  for (const row of [official, preview, previewDetail]) {
+    expect(row.features).toMatchObject({ return10dPercentile: 0, return20dPercentile: 87 });
     expect(row.features).toMatchObject({ atrPercent: .02, previousLow10: 24, riskSizing: {
       riskBudgetPct: .01, maxPositionPct: .25, atrMultiple: 2.5,
       atrStopPct: .05, structureStopPct: .04, stopLossPct: .05,

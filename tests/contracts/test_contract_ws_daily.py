@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from finance_analysis.contracts import cache as market_cache
 from finance_analysis.contracts import service, daily_sync
 
 
@@ -181,14 +182,18 @@ async def test_daily_history_pagination():
 
 @pytest.mark.asyncio
 async def test_historical_unconfirmed_minute_is_not_returned_to_strategy(monkeypatch):
-    monkeypatch.setattr(service, "now_ms", lambda: NOW)
+    monkeypatch.setattr(market_cache, "now_ms", lambda: NOW)
     rows = [
         {**bar(NOW-2*MINUTE), "closed": True},
         {**bar(NOW-MINUTE), "closed": False},
         {**bar(NOW), "closed": False},
     ]
     redis = Mock(get=AsyncMock(return_value=json.dumps(rows)))
-    assert await service.read_json(redis, service.key(SYMBOL, "minute"), []) == [rows[0], rows[2]]
+    assert await market_cache.read_json(redis, service.key(SYMBOL, "minute"), []) == [rows[0], rows[2]]
+    # The strategy captured its clock before two Redis reads that crossed a minute boundary.
+    monkeypatch.setattr(market_cache, "now_ms", lambda: NOW + MINUTE)
+    assert await market_cache.read_strategy_minutes(redis, SYMBOL, NOW) == [rows[0], rows[2]]
+    assert await market_cache.read_strategy_minutes(redis, SYMBOL) == [rows[0]]
 
 
 @pytest.mark.asyncio

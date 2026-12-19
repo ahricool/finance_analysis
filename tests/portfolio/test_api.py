@@ -36,8 +36,12 @@ def test_cash_replacement_and_removed_deposit_withdraw(client):
 
 def test_invalid_cash_and_account_rejected(client):
     http, account_id = client
-    for payload in [{"account_id": account_id, "amount": "-1"}, {"account_id": account_id, "amount": "NaN"},
-                    {"account_id": 999, "amount": "100"}]:
+    for payload in [
+        {"account_id": account_id, "amount": "-1"},
+        {"account_id": account_id, "amount": "NaN"},
+        {"account_id": account_id, "amount": "99999999999999999999.999999999"},
+        {"account_id": 999, "amount": "100"},
+    ]:
         assert http.patch("/holdings/cash", json={"operation_id": str(uuid4()), **payload}).status_code == 400
 
 
@@ -48,6 +52,24 @@ def test_buy_checks_instrument_and_uses_master_type(client):
     assert response.status_code == 200
     assert response.json()["asset_type"] == "ETF"
     assert http.post("/holdings/buy", json={"operation_id": str(uuid4()), **body, "symbol": "999999.SH"}).status_code == 400
+
+
+@pytest.mark.parametrize("field", ["price", "quantity"])
+def test_trade_numbers_are_finite_positive_and_fit_storage_without_rounding(client, field):
+    http, account_id = client
+    buy = {"account_id": account_id, "symbol": "600519.SH", "quantity": "1.000000000", "price": "4"}
+    position = http.post("/holdings/buy", json={**buy, "operation_id": str(uuid4())}).json()
+    sell = {"position_id": position["id"], "quantity": "1", "price": "4"}
+    for route, payload in [("buy", buy), ("sell", sell)]:
+        for value in (
+            "", "abc", "NaN", "sNaN", "Infinity", "0", "-1", "1e20", "1e-9", "2.000000001",
+            "99999999999999999999.999999999",
+        ):
+            response = http.post(f"/holdings/{route}", json={**payload, field: value, "operation_id": str(uuid4())})
+            assert response.status_code == 400
+            assert ("价格" if field == "price" else "数量") in response.json()["detail"]
+    operations = http.get(f"/holdings/positions/{position['id']}/operations").json()
+    assert len(operations["items"]) == 1
 
 
 def test_holdings_keep_trades_and_markers_without_engine_settings(client):

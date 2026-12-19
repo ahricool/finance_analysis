@@ -10,12 +10,20 @@
 """
 
 import logging
+import math
 from typing import Optional, Dict, Any, List
 
 from finance_analysis.core.time import utc_isoformat, utc_now
 from finance_analysis.database.repositories.stock import StockRepository
 
 logger = logging.getLogger(__name__)
+
+
+def _optional_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 class StockService:
@@ -130,9 +138,9 @@ class StockService:
                         "high": float(row.get("high", 0)),
                         "low": float(row.get("low", 0)),
                         "close": float(row.get("close", 0)),
-                        "volume": float(row.get("volume", 0)) if row.get("volume") else None,
-                        "amount": float(row.get("amount", 0)) if row.get("amount") else None,
-                        "change_percent": float(row.get("pct_chg", 0)) if row.get("pct_chg") else None,
+                        "volume": _optional_number(row.get("volume")),
+                        "amount": _optional_number(row.get("amount")),
+                        "change_percent": _optional_number(row.get("pct_chg")),
                     }
                 )
 

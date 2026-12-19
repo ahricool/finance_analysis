@@ -91,15 +91,17 @@ def fail_quant_model(failed_task_id: str, *, model_run_id: int,
 def prepare_quant_experiment(run_ids: list[int], owner_uid: int | None = None, **_: Any):
     from finance_analysis.database.repositories.quant import QuantRepository
     from finance_analysis.quant.datasets.exporter import QlibDatasetExporter
-    from finance_analysis.quant.training import training_preflight
+    from finance_analysis.quant.training import training_inputs
     repo = QuantRepository()
     first = repo.get_model_run(run_ids[0])
     if first is None or any(repo.get_model_run(key).status != "draft" for key in run_ids):
         raise ValueError("Experiment has already started or no longer exists")
     try:
-        training_preflight(repo, first.market, first.train_start, first.train_end)
+        _, eligible = training_inputs(repo, first.market, first.train_start, first.train_end)
         universe = repo.get_universe(first.universe_id)
-        dataset = QlibDatasetExporter(repo).export(first.market, universe.key, first.train_start, first.train_end)
+        dataset = QlibDatasetExporter(repo).export(
+            first.market, universe.key, first.train_start, first.train_end, candidate_codes=eligible
+        )
         for run_id in run_ids:
             if not repo.update_model_run(run_id, expected_statuses={"draft"}, dataset_snapshot_id=dataset.id):
                 continue

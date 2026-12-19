@@ -108,9 +108,13 @@ BUY 要求 Composite Top4、Entry Score 至少 70 且状态为 EMERGING/STRONG/T
 
 ## Data readiness 与持久化
 
-默认运行日期是最新已完成的 CN trading session。任务要求每只 enabled ETF 在该日有 bar，默认 daily coverage 至少 95%；覆盖达到阈值但不完整时继续并返回 warning。历史重跑检查目标日 bar 是否存在，而不是要求目标日仍为数据库最新日。
+默认运行日期是所选市场最近已收盘的交易日。当日有行情的启用 ETF 占比须达到 95%，达到门槛但覆盖不完整时继续并返回警告。历史重跑同样检查目标日行情。
 
-有 T 日 bar 仍不代表可排名；完整 feature 可计算数量 / enabled universe 数量也必须至少 95%。任一 coverage 不足时抛出清晰错误，且不写入新 snapshot。
+可排名 ETF 占启用池的比例也须达到 95%。正式和预演分别核对标的与基准最近 21 根日线，日期须逐一匹配交易所从 20 日收益起点至 T 日的交易日历。周末和休市日不要求有行情，标的与基准同时缺少一个交易日也会被识别。窗口内错位的标的不参与排名或相关性计算，窗口外缺口不影响此项检查。任一覆盖率不足时任务报错并保留旧快照。
+
+基准缺失或窗口错位时默认返回 `incomplete`，显式设置 `allow_missing_relative_strength=True` 才可在相对强度缺失时按其他可用权重归一化。该选项不放宽标的自身的交易日历要求。
+
+正式排行和对应的市场阶段在一次事务中写入，提交后再失效缓存。若显式允许缺失基准且本次无法计算市场阶段，重跑会同步移除同市场同日的旧阶段，避免与新排行混用。
 
 `etf_momentum_snapshot` 每日保存所有 rankable ETF，唯一约束为 `(trade_date, symbol_id)`。同日重跑通过 PostgreSQL upsert 更新，并在同一事务删除不再 rankable 的同日陈旧行。主要索引覆盖 `(trade_date, entry_score)`、`(symbol_id, trade_date)` 和 `(trade_date, is_candidate, candidate_rank)`。Ranking、Candidates、Detail、History 全部直接查询此 PostgreSQL 表，不读写 Redis。
 
@@ -124,6 +128,7 @@ Celery Beat 任务 `scheduled.etf_rotation_cn` / `scheduled.etf_rotation_us` 默
 10:00、11:00、13:00、14:00、14:30 Asia/Shanghai 与 10:00–15:00 America/New_York 每小时整点运行，
 与对应市场 Trend Following Preview 同时触发，A 股午休不运行，美股自动适配夏令时。
 CN 用 Tencent `real(ETF codes)`，US 用 Yahoo 5 分钟 batch。
+腾讯报价有可用时间戳时，上海日期必须等于预演目标日。缺时间戳的兼容报价可用，但不会提供 `data_as_of`。
 结果写独立 PostgreSQL 最新 Preview 表（有效期 24h），按市场事务替换，不写正式 snapshot。详见 [Preview 存储](preview-storage.md)。
 `BUY/HOLD/EXIT` 仍基于上一交易日正式候选。非交易日 `TaskSkipped`。Preview 数据库写入失败则任务失败。
 

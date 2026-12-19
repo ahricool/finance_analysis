@@ -31,7 +31,9 @@ def prepare(raw, market):
     if not sessions.size or not raw.date.isin(sessions).all():
         raise ValueError("unexpected exchange sessions")
     stamps = raw.generated_at.dropna().astype(str)
-    if not stamps.str.contains(r"(?:Z|[+-]\d{2}(?::?\d{2})?)$").all():
+    # A date-only suffix such as "-08" is not a UTC offset.
+    zoned_time = r"[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$"
+    if not stamps.str.contains(zoned_time).all():
         raise ValueError("membership needs an explicit timezone")
     stamp = pd.to_datetime(raw.generated_at, utc=True, format="mixed").dt.tz_convert(MARKET_TIMEZONE[market.lower()])
     if (stamp.notna() & (stamp.dt.date != raw.date.dt.date)).any():
@@ -60,7 +62,9 @@ def run(raw, market, *, start, split, keys=DEFAULT, cost=10, horizons=(1, 3, 5),
     if len(set(keys)) != len(keys) or not keys or (params or {}).keys() - set(keys):
         raise ValueError("invalid selection")
     mask = frames["eligible"].loc[start:]
-    opens = frames["open"].loc[start:]
+    # Zero-volume sessions cannot fill any orders. Keep the original signal
+    # panel so tomorrow's liquidity never changes today's picks or weights.
+    opens = frames["open"].where(frames["volume"] > 0).loc[start:]
     dates = opens.index
     parts = {"train": dates[dates < pd.Timestamp(split)], "test": dates[dates >= pd.Timestamp(split)]}
     if any(len(idx) < max(horizons) + 2 for idx in parts.values()):

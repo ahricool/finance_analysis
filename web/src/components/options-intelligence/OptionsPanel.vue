@@ -46,35 +46,45 @@ let generation = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 const latest = computed(() => data.value?.latest);
+const ivMethod = computed(() => {
+  if (latest.value?.iv30dMethod === 'exact_expiry') return '实际30D到期日';
+  if (latest.value?.iv30dMethod === 'total_variance_interpolation') return '两侧期限总方差插值';
+  return '计算方法未知';
+});
 const expirations = computed(() => [...new Set(latest.value?.contracts?.map(c => c.expiration))].sort().map(value => ({ value, label: value })));
-const sources = computed(() => [...new Set(latest.value?.contracts?.map(c => c.dataSource))].map(value => ({ value, label: value })));
-const chain = computed(() => latest.value?.contracts?.filter(c => (!expiry.value || c.expiration === expiry.value) &&
-  (kind.value === 'all' || c.optionType === kind.value) && c.dataSource === source.value).sort((a, b) => a.strike - b.strike) ?? []);
+const matchingContracts = computed(() => latest.value?.contracts?.filter(c => (!expiry.value || c.expiration === expiry.value) &&
+  (kind.value === 'all' || c.optionType === kind.value)) ?? []);
+const sources = computed(() => [...new Set(matchingContracts.value.map(c => c.dataSource))].map(value => ({ value, label: value })));
+watch(sources, available => {
+  if (available.length && !available.some(item => item.value === source.value)) source.value = available[0]!.value;
+});
+const chain = computed(() => matchingContracts.value.filter(c => c.dataSource === source.value).sort((a, b) => a.strike - b.strike));
 const anomalies = computed(() => [...(latest.value?.events ?? [])].sort((a, b) => b.severity - a.severity).slice(0, 30));
 
 const refLabels: Record<string, string> = {
   threshold: '触发阈值',
   percentile: '历史分位 (%)',
-  sample_days: '样本天数',
+  sampleDays: '样本天数',
   cohort: '同类分桶',
   estimated: '估算值',
   allowance: '动态容忍度',
   rule: '规则版本',
   change: '变动值',
   previous: '前日 OI',
-  oi_date: 'OI 日期',
-  previous_oi_date: '前次 OI 日期',
-  known_at: '可知时间',
+  oiDate: 'OI 日期',
+  previousOiDate: '前次 OI 日期',
+  knownAt: '可知时间',
   source: '数据源',
-  target_dte: '目标期限 (D)',
-  actual_dte: '实际期限 (D)',
+  targetDte: '目标期限 (D)',
+  actualDte: '实际期限 (D)',
   expiration: '到期日',
   value: '观测值',
-  feed_type: '报价类型',
+  feedType: '报价类型',
 };
 
-function formatRefValue(val: unknown): string {
+function formatRefValue(key: string, val: unknown): string {
   if (val == null) return 'N/A';
+  if (key === 'knownAt' && typeof val === 'string') return formatDateTimeInDisplayTimezone(val);
   if (typeof val === 'boolean') return val ? '是' : '否';
   if (typeof val === 'number') return num(val, 3);
   if (Array.isArray(val)) return val.join(' / ');
@@ -110,7 +120,6 @@ async function load(version = generation) {
     if (version !== generation) return;
     data.value = response;
     if (!expirations.value.some(e => e.value === expiry.value)) expiry.value = expirations.value[0]?.value ?? '';
-    if (!sources.value.some(s => s.value === source.value)) source.value = sources.value[0]?.value ?? 'yfinance';
   } catch (e) {
     if (version === generation) {
       const parsed = getParsedApiError(e);
@@ -419,7 +428,7 @@ const historyTable = useTableSort(() => [...(data.value?.dailyHistory ?? [])].re
               v-if="latest.iv30D != null"
               class="text-xs text-muted-foreground"
             >
-              标准30D IV来源：{{ latest.ivSource?.join('/') ?? 'N/A' }}；{{ latest.iv30DMethod === 'exact_expiry' ? '实际30D到期日' : '两侧期限总方差插值' }}。
+              标准30D IV来源 {{ latest.ivSource?.join('/') || 'N/A' }} · {{ ivMethod }}
             </p>
             <p
               v-if="latest.iv30D == null"
@@ -728,7 +737,7 @@ const historyTable = useTableSort(() => [...(data.value?.dailyHistory ?? [])].re
                   :key="k"
                   class="rounded-md border bg-muted/40 px-2 py-0.5 font-mono text-muted-foreground"
                 >
-                  {{ refLabels[k] ?? k }}: {{ formatRefValue(v) }}
+                  {{ refLabels[k] ?? k }} {{ formatRefValue(k, v) }}
                 </span>
               </div>
             </details>
@@ -828,7 +837,7 @@ const historyTable = useTableSort(() => [...(data.value?.dailyHistory ?? [])].re
                 :key="benchmark"
                 class="mt-1 font-mono text-xs text-muted-foreground"
               >
-                {{ benchmark }}: {{ returns.map(r => `${r.days}D ${pct(r.value)}`).join(' · ') }}
+                <StockIdentity :code="benchmark" /> · {{ returns.map(r => `${r.days}D ${pct(r.value)}`).join(' · ') }}
               </p>
             </details>
           </section>
@@ -937,7 +946,7 @@ const historyTable = useTableSort(() => [...(data.value?.dailyHistory ?? [])].re
     <DialogContent v-if="contractDetail">
       <DialogHeader>
         <DialogTitle>{{ contractDetail.symbol }} - {{ contractName(contractDetail) }}</DialogTitle>
-        <DialogDescription>{{ contractDetail.dataSource }} · {{ contractDetail.observedAt }}</DialogDescription>
+        <DialogDescription>{{ contractDetail.dataSource }} · {{ formatDateTimeInDisplayTimezone(contractDetail.observedAt) }}</DialogDescription>
       </DialogHeader>
       <dl class="grid grid-cols-2 gap-2 text-sm">
         <dt>买价 / 卖价</dt><dd>{{ num(contractDetail.bid) }} / {{ num(contractDetail.ask) }}</dd>

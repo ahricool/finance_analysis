@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from finance_analysis.contracts import cache as market_cache
 from finance_analysis.contracts import service
 from finance_analysis.contracts.underlying import underlying_symbol
 from finance_analysis.integrations.crypto.binance import BinanceClient, parse_bar
@@ -98,7 +99,7 @@ async def test_minute_initial_full_warmup_then_no_rest_when_complete(monkeypatch
 async def test_snapshot_is_db_scoped_and_missing_quotes_are_null(monkeypatch):
     monkeypatch.setattr(service.repository, "contracts", lambda: [{"symbol": "ETHUSDT", "category": "COIN", "underlying_symbol": "ETH.CRYPTO"}])
     redis = Mock(mget=AsyncMock(return_value=[None]), get=AsyncMock())
-    result = await service.live_snapshot(redis, "REMOVEDUSDT")
+    result = await market_cache.live_snapshot(redis, "REMOVEDUSDT")
     assert result["items"] == [{"symbol": "ETHUSDT", "category": "COIN", "underlying_symbol": "ETH.CRYPTO", "quote": None,
                                 "analysis": None, "mark": None, "metrics": None, "book": None}]
     assert result["minutes"] is None
@@ -203,7 +204,7 @@ def test_session_auth_and_admin_mutation_boundary():
 async def test_redis_outage_does_not_hide_database_universe(monkeypatch):
     monkeypatch.setattr(service.repository, "contracts", lambda: [{"symbol": "SOXLUSDT", "category": "ETF"}])
     redis = Mock(mget=AsyncMock(side_effect=RedisConnectionError), get=AsyncMock(side_effect=RedisConnectionError))
-    result = await service.live_snapshot(redis, "SOXLUSDT", "1m")
+    result = await market_cache.live_snapshot(redis, "SOXLUSDT", "1m")
     assert result["items"][0]["quote"] is None
     assert result["minutes"] == []
     assert result["daily_current"] is None
@@ -215,7 +216,7 @@ async def test_stream_requested_period_isolated(monkeypatch):
     monkeypatch.setattr(service.repository, "contracts", lambda: [{"symbol": "ETHUSDT", "category": "COIN", "underlying_symbol": "ETH.CRYPTO"}])
     daily = bar(NOW // service.DAY * service.DAY)
     redis = Mock(mget=AsyncMock(return_value=[None]), get=AsyncMock(return_value=json.dumps(daily)))
-    result = await service.live_snapshot(redis, "ETHUSDT", "1d")
+    result = await market_cache.live_snapshot(redis, "ETHUSDT", "1d")
     assert result["minutes"] is None and result["daily_current"] == daily
     redis.get.assert_awaited_once_with(service.key("ETHUSDT", "daily-current"))
 
@@ -320,7 +321,7 @@ def test_underlying_identity_uses_exchange_base_and_type(symbol, category, base,
 async def test_inline_contract_bars_read_one_symbol_and_keep_closed_daily_history(monkeypatch):
     symbol = "ETHUSDT"
     today = NOW // service.DAY * service.DAY
-    monkeypatch.setattr(service, "now_ms", lambda: NOW)
+    monkeypatch.setattr(market_cache, "now_ms", lambda: NOW)
     monkeypatch.setattr(crypto.repository, "contracts", lambda: [{"symbol": symbol}])
     monkeypatch.setattr(crypto.repository, "daily", lambda _: [bar(today - service.DAY)])
     redis = Mock(get=AsyncMock(return_value=json.dumps(bar(today))))

@@ -127,6 +127,51 @@ test('ordinary user cannot access live account data', async ({ page }) => {
 });
 
 for (const env of ['paper', 'live'] as const) {
+  test(`${env} allows only disabling via verified control state if snapshots fail`, async ({ page }) => {
+    const endpoint = '/api/v1/crypto/' + env + '-trade';
+    let enabled = true;
+    const writes: boolean[] = [];
+    const reads: boolean[] = [];
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
+        loggedIn: true, user: { uid: 1, username: 'Tester', role: 'admin' },
+      } });
+      if (url.pathname === endpoint) return route.fulfill({ status: 503, json: { detail: '快照不可用' } });
+      if (url.pathname === endpoint + '/control') {
+        if (route.request().method() === 'PUT') {
+          enabled = route.request().postDataJSON().enabled;
+          writes.push(enabled);
+        } else reads.push(enabled);
+        return route.fulfill({ json: { enabled, updated_at: null } });
+      }
+      if (url.pathname === endpoint + '/strategy-periods') return route.fulfill({ json: [] });
+      if (url.pathname === endpoint + '/execution') return route.fulfill({ json: {
+        fresh: false, leverages: {}, commands: [], target: null,
+      } });
+      if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
+        selected: { paper: null, live: null }, items: [],
+      } });
+      if (url.pathname === '/api/v1/crypto/contracts') return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ json: dashboardResponse(url) });
+    });
+    await page.goto('/crypto/' + env + '-trade');
+    const toggle = page.getByTestId(env + '-trading-switch');
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeEnabled();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeDisabled();
+    expect(writes).toEqual([false]);
+    expect(reads[0]).toBe(true);
+    expect(reads).toContain(false);
+    await page.route('**' + endpoint + '/control', route => route.fulfill({ status: 503, json: {} }));
+    await page.reload();
+    await expect(page.getByTestId(env + '-switch-status')).toContainText('状态未知');
+    await expect(toggle).toBeDisabled();
+    expect(writes).toEqual([false]);
+  });
+
   test(`${env} unified leverage slider confirms the entire strategy pool and reports partial results`, async ({ page }) => {
     const endpoint = '/api/v1/crypto/' + env + '-trade';
     const writes: Record<string, unknown>[] = [];

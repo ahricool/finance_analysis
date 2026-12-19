@@ -4,7 +4,7 @@ import type { Series, Trade } from '@/api/performance';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import FieldSelect from '@/components/forms/FieldSelect.vue';
 import PerformanceTable from './PerformanceTable.vue';
-import { instrument, label, num, tradeFields } from './display';
+import { contributionBasis, instrument, label, num, tradeFields } from './display';
 
 const props = defineProps<{ series: Series; currency: string }>();
 const dimensions = { symbol: '标的', side: '交易方向', regime: '市场环境', holding: '持仓时长', entry: '开仓原因', exit: '退出原因', leverage: '开仓杠杆' };
@@ -63,7 +63,10 @@ const review = computed(() => {
       :columns="{ label: '分组', ...stats }"
     />
     <p class="text-xs text-muted-foreground">
-      贡献按参考本金计算。浮盈和回撤只描述持仓期间的观测结果，无法单独证明止盈过早或止损过紧。
+      <template v-if="series.base">
+        收益贡献按{{ contributionBasis(series) }}逐笔折算后相加。
+      </template>
+      浮盈和回撤只描述持仓期间的观测结果，无法单独证明止盈过早或止损过紧。
     </p>
     <div class="grid gap-6 sm:grid-cols-2">
       <div

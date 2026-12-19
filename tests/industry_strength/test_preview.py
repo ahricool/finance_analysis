@@ -259,3 +259,24 @@ def test_preview_fallback_is_reloaded_each_run_and_only_results_are_saved():
     assert all(call[0] == ["600001.SH"] for call in data.stock_calls)
     assert cache.read()["result"]["items"][0]["above_ma20_ratio"] == 1
     assert repo.saved == [] and repo.members is None
+
+
+@pytest.mark.parametrize("seconds", [5, 6])
+def test_preview_ignores_future_member_quotes_and_excludes_them_from_report_time(seconds):
+    from finance_analysis.industry_strength.service import IndustryStrengthService
+
+    data = Data()
+    stamp = STAMP + timedelta(seconds=seconds)
+    data.get_market_snapshot = lambda *a, **kw: Obj(data={"600001.SH": quote(stamp=stamp)}, failed_symbols={})
+    _, members, stamps = IndustryStrengthService(Repo(), data).calculate(DAY, False, preview=True)
+    assert members[0]["price"] == (150 if seconds == 5 else None)
+    assert max(stamps) == (stamp if seconds == 5 else STAMP)
+
+
+def test_preview_rejects_future_benchmark_quote():
+    from finance_analysis.industry_strength.service import IndustryStrengthService
+
+    data = Data()
+    data.get_index_quotes = lambda codes: {code: quote(stamp=STAMP + timedelta(hours=4)) for code in codes}
+    with pytest.raises(ValueError, match="benchmark not ready"):
+        IndustryStrengthService(Repo(), data).calculate(DAY, False, preview=True)

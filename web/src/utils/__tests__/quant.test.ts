@@ -28,6 +28,16 @@ describe('quant formatters', () => {
     expect(formatPercent(0.08)).toBe('8.0%');
   });
 
+  it.each([
+    ['cross_section_lgbm', 'dailyRankIcMean'],
+    ['time_series_lgbm', 'rocAuc'],
+  ])('never substitutes pooled Rank IC for the headline metric of %s', (model, key) => {
+    expect(primaryMetricValue(model, { rankIc: 1 })).toBeNull();
+    expect(primaryMetricValue(model, { [key]: null, rankIc: 1 })).toBeNull();
+    expect(primaryMetricValue(model, { [key]: Number.NaN })).toBeNull();
+    expect(primaryMetricValue(model, { [key]: 0, rankIc: 1 })).toBe(0);
+  });
+
   it('describes distinct CS and TS targets and headline metrics', () => {
     expect(MODEL_TARGET_COPY.cross_section_lgbm.target).toContain('超额收益');
     expect(MODEL_TARGET_COPY.time_series_lgbm.target).toContain('上涨方向分数');

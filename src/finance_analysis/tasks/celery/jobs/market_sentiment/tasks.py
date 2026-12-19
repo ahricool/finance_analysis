@@ -9,6 +9,7 @@ from finance_analysis.tasks.celery.app import celery_app
 from finance_analysis.tasks.advisory_lock import TaskAdvisoryLockId
 from finance_analysis.tasks.celery.schedule import require_scheduled_task_definition
 from finance_analysis.tasks.lifecycle import track_task, TaskSkipped
+from finance_analysis.tasks.outcomes import backfill_outcome
 
 DEFINITION = require_scheduled_task_definition("market_sentiment_cn")
 
@@ -26,6 +27,7 @@ DEFINITION = require_scheduled_task_definition("market_sentiment_cn")
     trigger_source="scheduler",
     scheduler_job_id=DEFINITION.job_id,
     record_result=True,
+    outcome_getter=backfill_outcome,
     strip_lifecycle_kwargs=True,
     advisory_lock_id=TaskAdvisoryLockId.CN_MARKET_SENTIMENT,
     advisory_lock_blocking=False,

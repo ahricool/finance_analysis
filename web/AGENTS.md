@@ -273,12 +273,11 @@ Cookie 会话，`apiClient` 设了 `withCredentials: true`。
 
 冒烟测试：
 
-- Playwright 会按 `playwright.config.ts` 启动后端和前端（`:4173`）。配置中的
-  `main.py --webui-only --host ... --port ...` 参数目前由兼容入口忽略，后端实际仍读取
-  `SERVER_HOST` / `SERVER_PORT`（默认 `0.0.0.0:8000`）；不要把这些 CLI 参数当作受支持的运行时配置。
+- Playwright 通过 `SERVER_HOST` / `SERVER_PORT` 启动后端（`127.0.0.1:51873`）和前端（`127.0.0.1:4173`）。
+  两个端口都不复用现有进程。测试使用同源请求，Vite 通过 `FA_WEB_SMOKE_API_TARGET` 代理至测试后端。
 - Playwright 的 webServer 当前用 `npm run dev` 启前端；运行 smoke 时除 pnpm 外也要确保 npm 可用。
 - 需要真登录的用例依赖 `FA_WEB_SMOKE_PASSWORD`（可选 `FA_WEB_SMOKE_EMAIL`）。
-- `FA_WEB_SMOKE_BACKEND_CMD` 可覆盖 Playwright 后端启动命令；`VITE_API_URL` 只覆盖浏览器 API base URL。
+- `FA_WEB_SMOKE_BACKEND_CMD` 可覆盖 Playwright 后端启动命令，须匹配上述监听地址。测试会清空前端 `VITE_API_URL`。
 - 布局/控件可用性用例用 `mockAuthenticatedSession` 拦 `/api/v1/**`，不依赖真实数据。
 - 无障碍：关键按钮用可访问名字，不要靠 `title`。
 

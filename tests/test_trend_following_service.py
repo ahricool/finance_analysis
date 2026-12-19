@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from finance_analysis.trend_following.risk import calculate_risk_sizing
 from finance_analysis.core.paths import PROJECT_ROOT
+from finance_analysis.market_review.trading_calendar import get_trading_days_between
 from finance_analysis.trend_following.config import DEFAULT_CONFIG  # pragma: allowlist secret
 from finance_analysis.trend_following.duration import DURATION_CALENDAR_LOOKBACK_DAYS  # pragma: allowlist secret
 from finance_analysis.trend_following.models import UniverseMember
@@ -65,15 +66,16 @@ class FakeRepository:
         assert codes == {"AAA.US", "BBB.US"}
         assert calendar_lookback_days > 120
         result = []
+        sessions = get_trading_days_between("us", trade_date - timedelta(days=calendar_lookback_days), trade_date)
         for instrument_id, code, step in ((1, "AAA.US", 1.2), (2, "BBB.US", 0.5), (3, "SPY.US", 0.7)):
-            for index in range(80):
+            for index, day in enumerate(sessions[-80:]):
                 close = 100 + index * step
                 result.append(
                     {
                         "instrument_id": instrument_id,
                         "code": code,
                         "name": code,
-                        "trade_date": trade_date - timedelta(days=79 - index),
+                        "trade_date": day,
                         "open": close - 0.5,
                         "high": close + 1,
                         "low": close - 1,
@@ -157,6 +159,79 @@ def test_missing_benchmark_degrades_without_fetching(monkeypatch):
     assert result["status"] == "incomplete"
     assert result["snapshot_count"] == 0
     assert "benchmark" in result["warnings"][-1]
+
+
+@pytest.mark.parametrize("period", [10, 20, 40])
+@pytest.mark.parametrize("gap_inside_window", [True, False])
+def test_trend_relative_strength_requires_matching_return_dates(monkeypatch, period, gap_inside_window):
+    repository = FakeRepository()
+    load = repository.iter_daily_history
+    sessions = get_trading_days_between("us", TRADE_DATE - timedelta(days=180), TRADE_DATE)
+    missing_day = sessions[-2 if gap_inside_window else -period - 2]
+
+    def load_with_gap(*args, **kwargs):
+        return [
+            row for row in load(*args, **kwargs)
+            if row["code"] != "AAA.US" or row["trade_date"] != missing_day
+        ]
+
+    monkeypatch.setattr(repository, "iter_daily_history", load_with_gap)
+    monkeypatch.setattr(
+        "finance_analysis.trend_following.service.get_universe",
+        lambda market: (UniverseMember("US", "AAA.US", "AAA"), UniverseMember("US", "BBB.US", "BBB")),
+    )
+    config = replace(DEFAULT_CONFIG, trend_period=period)
+    result = TrendFollowingService("US", repository, config=config).run(TRADE_DATE)
+    assert result["data_ready_count"] == 2
+    assert result["rankable_count"] == (1 if gap_inside_window else 2)
+    assert result["status"] == ("incomplete" if gap_inside_window else "completed")
+    assert len(repository.snapshots) == (0 if gap_inside_window else 2)
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_trend_rejects_shared_missing_session_but_accepts_exchange_holidays(monkeypatch, preview):
+    day = date(2026, 9, 10)  # The return window crosses US Labor Day.
+    repository = FakeRepository()
+    monkeypatch.setattr(
+        "finance_analysis.trend_following.service.get_universe",
+        lambda market: (UniverseMember("US", "AAA.US", "AAA"), UniverseMember("US", "BBB.US", "BBB")),
+    )
+    assert TrendFollowingService("US", repository).run(day)["status"] == "completed"
+    load = repository.iter_daily_history
+    missing = date(2026, 9, 8)
+    monkeypatch.setattr(repository, "iter_daily_history", lambda *args, **kwargs: [
+        row for row in load(*args, **kwargs) if row["trade_date"] != missing
+    ])
+    overlay = None
+    if preview:
+        rows = load({"AAA.US", "BBB.US"}, day, calendar_lookback_days=500)
+        overlay = {r["code"]: SimpleNamespace(**r) for r in rows if r["trade_date"] == day}
+    service = TrendFollowingService("US", repository)
+    result = service._run_single_date(day, persist=not preview, overlay_bars=overlay)
+    assert result["status"] == "incomplete" and result["data_coverage"] == 1
+    assert "benchmark" in result["warnings"][-1]
+    assert repository.upserted_dates == [day]
+
+
+def test_matching_duplicate_dates_do_not_count_as_separate_return_sessions(monkeypatch):
+    repository = FakeRepository()
+    load = repository.iter_daily_history
+    previous = get_trading_days_between("us", TRADE_DATE - timedelta(days=10), TRADE_DATE)[-2]
+
+    def load_with_duplicate(*args, **kwargs):
+        return [
+            dict(row, trade_date=TRADE_DATE) if row["trade_date"] == previous else row
+            for row in load(*args, **kwargs)
+        ]
+
+    monkeypatch.setattr(repository, "iter_daily_history", load_with_duplicate)
+    monkeypatch.setattr(
+        "finance_analysis.trend_following.service.get_universe",
+        lambda market: (UniverseMember("US", "AAA.US", "AAA"), UniverseMember("US", "BBB.US", "BBB")),
+    )
+    result = TrendFollowingService("US", repository).run(TRADE_DATE)
+    assert result["status"] == "incomplete" and result["rankable_count"] == 0
+    assert not repository.snapshots
 
 
 def test_domain_has_no_strategy_portfolio_or_external_provider_imports():
@@ -355,6 +430,36 @@ class HistoricalFailureRepository(LatestRecoveryRepository):
         return self.snapshot_date
 
 
+@pytest.mark.parametrize("status", ["failed", "incomplete"])
+def test_first_rebuild_failure_preserves_unmodified_chain(monkeypatch, status):
+    repository = HistoricalFailureRepository()
+    service = TrendFollowingService("US", repository)
+
+    def fail(day):
+        if status == "failed":
+            raise RuntimeError("first date failed")
+        return {"status": status, "trade_date": day.isoformat()}
+
+    monkeypatch.setattr(service, "_run_single_date", fail)
+    result = service.run(TRADE_DATE)
+    assert result["status"] == status
+    assert result["rebuild_count"] == 0 and result["rebuilt_dates"] == []
+    assert result["rebuild_stopped_at"] == TRADE_DATE.isoformat()
+    assert repository.upserted_dates == repository.invalidated_dates == []
+
+
+@pytest.mark.parametrize("day", [date(2026, 8, 23), date(2026, 8, 29)])
+def test_non_session_rebuild_rejected_before_calculation(monkeypatch, day):
+    repository = HistoricalFailureRepository()
+    service = TrendFollowingService("US", repository)
+    monkeypatch.setattr(service, "_run_single_date", lambda _: pytest.fail("must not rebuild on a weekend"))
+    result = service.run(day)
+    assert result["status"] == "failed"
+    assert result["trade_date"] == day.isoformat()
+    assert result["rebuild_count"] == 0
+    assert repository.upserted_dates == repository.invalidated_dates == []
+
+
 def test_historical_failure_invalidates_the_remaining_future_chain(monkeypatch):
     repository = HistoricalFailureRepository()
     monkeypatch.setattr(
@@ -364,6 +469,7 @@ def test_historical_failure_invalidates_the_remaining_future_chain(monkeypatch):
     result = TrendFollowingService("US", repository).run(TRADE_DATE)
     assert result["rebuild_status"] == "stopped"
     assert result["rebuild_stopped_at"] == (TRADE_DATE + timedelta(days=1)).isoformat()
+    assert result["rebuild_count"] == 1 and result["rebuilt_dates"] == [TRADE_DATE.isoformat()]
     assert repository.upserted_dates == [TRADE_DATE]
     assert repository.invalidated_dates == [TRADE_DATE + timedelta(days=1)]
 
@@ -401,9 +507,10 @@ def test_cn_trend_reads_all_stock_history_from_db_including_csi2000(monkeypatch,
     calls = []
 
     def bars(code):
+        sessions = get_trading_days_between("cn", TRADE_DATE - timedelta(days=180), TRADE_DATE)
         return [
             SimpleNamespace(
-                trade_date=TRADE_DATE - timedelta(days=79 - i),
+                trade_date=day,
                 open=100 + i,
                 high=102 + i,
                 low=99 + i,
@@ -411,7 +518,7 @@ def test_cn_trend_reads_all_stock_history_from_db_including_csi2000(monkeypatch,
                 volume=1000 + i,
                 amount=None,
             )
-            for i in range(80)
+            for i, day in enumerate(sessions[-80:])
         ]
 
     def fetch(requested, start, end, **options):
@@ -543,6 +650,8 @@ def test_box_episode_daily_runs_and_historical_rebuild_are_identical(monkeypatch
     from tests.test_trend_following_box import episode_bars
 
     bars = episode_bars()
+    sessions = get_trading_days_between("us", TRADE_DATE - timedelta(days=300), TRADE_DATE)
+    bars = [replace(bar, trade_date=day) for bar, day in zip(bars, sessions[-len(bars):], strict=True)]
     days = [b.trade_date for b in bars[59:]]
 
     class EpisodeRepository(FakeRepository):
@@ -566,8 +675,6 @@ def test_box_episode_daily_runs_and_historical_rebuild_are_identical(monkeypatch
 
     monkeypatch.setattr('finance_analysis.trend_following.service.get_universe',
                         lambda _: (UniverseMember('US', 'AAA.US', 'A'),))
-    monkeypatch.setattr('finance_analysis.trend_following.service.get_trading_days_between',
-                        lambda market, start, end: [d for d in days if start <= d <= end])
     monkeypatch.setattr('finance_analysis.trend_following.service.get_completed_trading_days', lambda *_: [days[-1]])
     market_data = SimpleNamespace(get_daily_bars=lambda codes, start, end, **kw:
                                  SimpleNamespace(data={'SPY.US': [b for b in bars if b.trade_date <= end]}))

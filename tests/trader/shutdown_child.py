@@ -535,7 +535,7 @@ async def streamer():
 
 
 def replace_owner():
-    from finance_analysis.contracts.service import key
+    from finance_analysis.contracts.cache import key
 
     trace.append("taken-over")
     redis.strings[keys.LEADER_LOCK_KEY] = "successor"
@@ -593,7 +593,7 @@ if __name__ == "__main__":
             self.owners = {name: redis.strings.get(name) for name in names if name.startswith("lock:")}
 
         async def execute(self):
-            from finance_analysis.contracts.service import key
+            from finance_analysis.contracts.cache import key
 
             names = [args[0] for _, args, _ in self.calls]
             quote = keys.quote_key("TEST.US") in names

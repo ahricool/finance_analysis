@@ -264,7 +264,7 @@ class TaskLifecycleService:
                 task_name=metadata.task_name,
                 uid=metadata.uid,
                 source=metadata.source,
-                status=TaskExecutionStatus.PENDING.value,
+                status=(TaskExecutionStatus.RETRYING if retry_count else TaskExecutionStatus.PENDING).value,
                 payload=_json_summary(payload, limit=MAX_PAYLOAD_CHARS),
                 message=message,
                 progress=progress,
@@ -276,6 +276,22 @@ class TaskLifecycleService:
                 triggered_by_uid=metadata.triggered_by_uid,
             ),
         )
+
+    def mark_expired(self, *, task_id: str, retry_count: int = 0) -> None:
+        self._safe_write(
+            "cancel expired delivery",
+            lambda repo: repo.cancel_expired_pending(task_id=task_id, retry_count=retry_count),
+        )
+
+    def mark_retry_rejected(self, task_id: str, retry_count: int, metadata: TaskLifecycleMetadata, notify: bool) -> None:
+        # A rejected publish can contain credentials in the transport error. Keep the public reason generic.
+        message = "任务自动重试未能确认投递，请核对任务队列"
+
+        def finish(repo):
+            if repo.fail_rejected_retry(task_id, retry_count, message) and notify:
+                _send_task_failure_notification(task_id=task_id, metadata=metadata, error=RuntimeError(message))
+
+        self._safe_write("record rejected retry", finish)
 
     def mark_processing(
         self,
@@ -620,6 +636,13 @@ def track_task(
                     )
                     return None
                 except Exception as exc:
+                    if _will_autoretry(task_id, exc, retry_count):
+                        # Celery's outer wrapper publishes the retry under the same task ID.
+                        # Keep local context until postrun in case publication itself is rejected.
+                        from celery import current_task
+
+                        current_task.request._finance_retry = (retry_count, metadata, notify_on_failure)
+                        raise
                     service.mark_failed(task_id=task_id, metadata=metadata, error=exc, message=str(exc)[:200])
                     if notify_on_failure:
                         _send_task_failure_notification(task_id=task_id, metadata=metadata, error=exc)
@@ -752,6 +775,23 @@ def _resolve_task_name(
         except Exception:
             logger.debug("task_name_getter failed", exc_info=True)
     return default
+
+
+def _will_autoretry(task_id: str, error: Exception, retry_count: int) -> bool:
+    """Follow the active Celery task's declared retry policy without retrying it ourselves."""
+    from celery import current_task
+    from celery.exceptions import Ignore, Retry
+
+    request = getattr(current_task, "request", None)
+    if not request or request.called_directly or request.id != task_id:
+        return False
+    if isinstance(error, (Ignore, Retry, *getattr(current_task, "dont_autoretry_for", ()))):
+        return False
+    if not isinstance(error, tuple(getattr(current_task, "autoretry_for", ()))):
+        return False
+    options = getattr(current_task, "retry_kwargs", {})
+    limit = options.get("max_retries", current_task.max_retries)
+    return limit is None or retry_count < limit
 
 
 def _resolve_retry_count() -> int:

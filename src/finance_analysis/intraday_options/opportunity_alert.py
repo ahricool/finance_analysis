@@ -71,7 +71,7 @@ def due_boundary(now):
 
 
 async def dispatch_digest(redis, boundary, now):
-    from finance_analysis.contracts.service import live_snapshot
+    from finance_analysis.contracts.cache import live_snapshot
     from finance_analysis.database.repositories.intraday_simulation import load_universe_symbols
     from finance_analysis.integrations.market_data.realtime_state.repository import RealtimeStateRepository
     from finance_analysis.intraday_options.runtime import read_snapshot

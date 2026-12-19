@@ -42,3 +42,23 @@ def market_sync_outcome(result: dict[str, Any]) -> TaskOutcome | None:
         return TaskOutcome(TaskExecutionStatus.PARTIAL, "日线同步已结束，Kronos 日 K 预测入队失败")
     return TaskOutcome(TaskExecutionStatus.PARTIAL,
                        f"日线同步部分失败：partial={result['partial_symbols']}, failed={result['failed_symbols']}")
+
+
+def backfill_outcome(result: dict[str, Any]) -> TaskOutcome | None:
+    if result.get("status") != "partial":
+        return None
+    counts = Counter(day["status"] for day in result["days"])
+    return TaskOutcome(
+        TaskExecutionStatus.PARTIAL,
+        f"补数共 {len(result['days'])} 个交易日，其中 {counts['failed']} 日失败，{counts['partial']} 日部分完成",
+    )
+
+
+def reference_sync_outcome(result: dict[str, Any]) -> TaskOutcome | None:
+    if result.get("sync_status") != "partial":
+        return None
+    return TaskOutcome(
+        TaskExecutionStatus.PARTIAL,
+        f"主数据同步部分失败，涉及 {len(result['failed_markets'])} 个市场、"
+        f"{len(result['failed_universes'])} 个证券池" + ("及美股分类" if result.get("classification_error") else ""),
+    )

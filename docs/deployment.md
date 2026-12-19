@@ -16,7 +16,7 @@
    Celery SIGTERM 等待执行中的任务完成，Docker 不设置强杀期限。只在容器正常退出后推进，
    不用 `inspect active` 无回复或 PostgreSQL processing 数量推断排空。
 6. 优雅停止旧 Trader/Streamer（拆分前交易由旧 Streamer 承担），再停止 API，在新后端镜像中完成数据库迁移和种子初始化，再更新应用服务。
-7. 等待 API、Web、两个 worker、Trader 健康，检查目标镜像及 streamer 运行状态。
+7. 等待 API、Web、两个 worker、Streamer 与 Trader 健康。核对目标镜像，拒绝正在重启、暂停或死亡的容器。Streamer 与 Trader 各自核对本机心跳和当前领导租约。
 8. 最后重建 Beat（即使发布提交相同也使用新容器），要求它写入本次启动后的新心跳；再次检查应用状态。
 9. 记录发布结果，释放部署锁。
 

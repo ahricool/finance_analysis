@@ -145,3 +145,50 @@ def test_holdout_does_not_change_selection(data):
     raw.loc[0, "generated_at"] = "2025-01-01T22:00:00Z"
     with pytest.raises(ValueError, match="backfilled"):
         run(raw, "US", **plan)
+
+
+def _observation(day, code, stamp, *, price=10, volume=1000):
+    return {
+        "date": day, "code": code, "market": "US" if code.endswith(".US") else "CN",
+        "open": price, "high": price, "low": price, "close": price, "volume": volume,
+        "market_regime": "NEUTRAL", "data_source": "test", "generated_at": stamp,
+    }
+
+
+@pytest.mark.parametrize("stamp", ["2026-09-18", "2026-09-18T15:00:00"])
+def test_membership_requires_both_time_and_zone(stamp):
+    from finance_analysis.factors.research import prepare
+
+    raw = pd.DataFrame([_observation("2026-09-18", "600001.SH", stamp)])
+    with pytest.raises(ValueError, match="explicit timezone"):
+        prepare(raw, "CN")
+
+
+@pytest.mark.parametrize("stamp", ["2026-09-18 08:00:00+00", "2026-09-18T08:00Z", "2026-09-18T16:00:00.123+08:00"])
+def test_membership_accepts_aware_csv_timestamps(stamp):
+    from finance_analysis.factors.research import prepare
+
+    raw = pd.DataFrame([_observation("2026-09-18", "600001.SH", stamp)])
+    frames, _, _ = prepare(raw, "CN")
+    assert frames["eligible"].iloc[0, 0]
+
+
+def test_zero_volume_open_blocks_execution_without_redistributing_the_order():
+    from finance_analysis.factors.research import run
+
+    days = pd.bdate_range("2026-09-14", periods=8)
+    rows = []
+    for i, day in enumerate(days):
+        stamp = day.strftime("%Y-%m-%dT22:00Z")
+        rows.append(_observation(day, "AAPL.US", stamp, price=11 if i >= 6 else 10, volume=0 if i == 5 else 1000))
+        rows.append(_observation(day, "MSFT.US", stamp))
+    result = run(
+        pd.DataFrame(rows), "US", start=days[0], split=days[4], keys=["oversold"],
+        horizons=[1], params={"oversold": {"n": 1}}, cost=0,
+    )
+    test = result["benchmark"]["test"]
+    assert test["total"] == 0 and test["blocked"] == 1
+    assert test["ledger"][1]["positions"] == 1
+    assert test["ledger"][1]["turnover"] == 0.5
+    metric = result["items"][0]["test"][0]
+    assert metric["eligible"] == 3 and metric["paired"] == 2

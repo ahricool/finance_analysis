@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import PerformanceTable from '@/components/performance/PerformanceTable.vue';
 import Attribution from '@/components/performance/Attribution.vue';
-import { duration, environments, label, num, pct, version } from '@/components/performance/display';
+import { contributionBasis, duration, environments, label, num, pct, version } from '@/components/performance/display';
 
 const Curves = defineAsyncComponent(() => import('@/components/performance/Curves.vue'));
 const { currentUser } = useAuth();
@@ -52,7 +52,7 @@ const cards = computed(() => {
     ['胜率',pct(s.win_rate),s.count + ' 笔平仓'], ['盈亏比',num(s.payoff),'Profit Factor ' + num(s.profit_factor)],
     ['单笔期望',num(s.expectancy,4),'最大连亏 ' + s.loss_streak + ' 笔'], ['平均持仓',duration(s.duration),'按自然时长'],
     ['平均最大浮盈 MFE',pct(s.mfe),s.mfe_count + ' 笔观测'], ['平均最大浮亏 MAE',pct(s.mae),s.mae_count + ' 笔观测'],
-    ['利润捕获率',pct(s.capture),s.capture_count + ' 笔有浮盈'], ['成本拖累',pct(s.cost_drag),'占参考本金比例'],
+    ['利润捕获率',pct(s.capture),s.capture_count + ' 笔有浮盈'], ['成本拖累',pct(s.cost_drag),s.base ? `逐笔成本按${contributionBasis(s)}折算后相加` : '无参考本金，未计算'],
   ];
 });
 let request: AbortController | undefined;

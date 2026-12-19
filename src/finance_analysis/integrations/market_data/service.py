@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
-from typing import Any, Iterable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 import pandas as pd
 
@@ -65,6 +65,7 @@ from .request_budget import BudgetExhausted, check_budget, remaining_seconds, re
 from .router import MarketDataRouter
 
 logger = logging.getLogger(__name__)
+MAX_QUOTE_CLOCK_SKEW = timedelta(seconds=5)
 
 
 class _DatabaseInstrumentProvider:
@@ -564,9 +565,15 @@ class MarketDataService:
         return read_cached_quotes(self._canonical_symbols(symbols))
 
     def get_intraday_daily_bar(
-        self, symbol: str, start_date: date, end_date: date, *, now: datetime | None = None
+        self,
+        symbol: str,
+        start_date: date,
+        end_date: date,
+        *,
+        now: datetime | None = None,
+        receipt_clock: Callable[[], datetime] | None = None,
     ) -> MarketBar | None:
-        """Read-only chart overlay; invalid or unavailable quotes fall through per provider."""
+        """Keep the request's trading day fixed. An explicit now alone also freezes quote receipt time."""
         from finance_analysis.market_review.trading_calendar import get_trading_days_between
         from finance_analysis.market_stream.config import market_spec, market_trading_date
 
@@ -601,9 +608,11 @@ class MarketDataService:
                 quote = self.get_realtime_quotes([code], providers=(provider,)).data.get(code)
                 if quote is None or quote.quote_time is None:
                     continue
+                received_at = receipt_clock() if receipt_clock is not None else (now or utc_now())
                 if (
                     market_trading_date(quote.quote_time, market.value) != today
                     or quote.quote_time < session_open
+                    or quote.quote_time > received_at + MAX_QUOTE_CLOCK_SKEW
                 ):
                     continue
                 if (

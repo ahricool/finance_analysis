@@ -22,7 +22,7 @@ def test_prediction_failure_reclaims_input_without_losing_failed_state(tmp_path,
     monkeypatch.setattr(tasks, "PredictionInputs", lambda: inputs)
     monkeypatch.setattr(tasks.celery_app, "AsyncResult", lambda _id: SimpleNamespace(result="prediction failed"))
     finish = Mock()
-    monkeypatch.setattr(tasks, "_mark_final_status", finish)
+    monkeypatch.setattr(tasks, "mark_final_status", finish)
     if cleanup_error:
         monkeypatch.setattr(inputs, "remove", Mock(side_effect=PermissionError("retry cleanup")))
     result = tasks.fail_quant_daily.run("worker-id", context=context)
@@ -43,7 +43,7 @@ def test_failed_finalize_cleans_input_after_callback_retries_are_exhausted(tmp_p
     monkeypatch.setattr(tasks, "QuantDailyPipeline", lambda: pipeline)
     monkeypatch.setattr(tasks, "QuantRepository", lambda: repo)
     monkeypatch.setattr(tasks, "PredictionInputs", lambda: inputs)
-    monkeypatch.setattr(tasks, "_mark_final_status", Mock())
+    monkeypatch.setattr(tasks, "mark_final_status", Mock())
     callback = tasks.finalize_quant_daily
     callback.push_request(retries=callback.max_retries)
     try:

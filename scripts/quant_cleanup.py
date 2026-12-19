@@ -1,7 +1,8 @@
 """Inspect Quant storage. Only --apply-temporary reclaims terminal task inputs."""
 import argparse
 import json
-from finance_analysis.quant.datasets.cleanup import cleanup_inputs, legacy_inventory
+from finance_analysis.quant.datasets.cleanup import legacy_inventory
+from finance_analysis.tasks.quant_lifecycle import cleanup_inputs
 
 
 def main():

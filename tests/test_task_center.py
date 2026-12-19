@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import sqlalchemy as sa
+from celery.app.task import Context
+from celery.signals import task_revoked
+from sqlalchemy.orm import sessionmaker
 
 from finance_analysis.core.time import utc_now
+from finance_analysis.database.models.task import TaskRecord
+from finance_analysis.database.repositories.task_record import TaskRecordRepository
 from finance_analysis.tasks.celery.app import celery_app
 from finance_analysis.tasks.celery.schedule import get_scheduled_task_definition
+from finance_analysis.tasks.lifecycle import TaskLifecycleService
 from finance_analysis.tasks.service import (
     ManualRunParameterError,
     ScheduledTaskService,
@@ -127,6 +135,163 @@ def _record(task_id, *, uid, status="completed", scheduler_job_id=None, payload=
         finished_at=utc_now(),
         updated_at=utc_now(),
     )
+
+
+@pytest.fixture
+def task_repository():
+    engine = sa.create_engine("sqlite://")
+    try:
+        TaskRecord.__table__.create(engine)
+        sessions = sessionmaker(engine)
+        yield TaskRecordRepository(SimpleNamespace(get_session=sessions, session_scope=sessions.begin))
+    finally:
+        engine.dispose()
+
+
+def test_latest_scheduled_tasks_load_only_the_newest_row_per_job(task_repository):
+    now = utc_now()
+    with task_repository.db.session_scope() as session:
+        for task_id, job_id, stamp in (
+            ("first", "a", now), ("second", "a", now), ("old", "a", now - timedelta(days=1)),
+            ("other", "b", now), ("unrelated", "c", now),
+        ):
+            session.add(TaskRecord(task_id=task_id, scheduler_job_id=job_id, created_at=stamp,
+                                   task_type="unit", source="celery", status="completed"))
+    loaded = []
+    sa.event.listen(task_repository.db.get_session, "loaded_as_persistent", lambda _, row: loaded.append(row.task_id))
+    latest = task_repository.get_latest_by_scheduler_job_ids(iter(["a", "b", "missing"]))
+    assert sorted(loaded) == ["other", "second"]
+    assert {key: row.task_id for key, row in latest.items()} == {"a": "second", "b": "other"}
+
+
+def test_expired_celery_delivery_cancels_only_an_unstarted_pending_task(task_repository):
+    for task_id, status in (
+        ("expired", "pending"), ("manual", "pending"), ("parent", "pending"),
+        ("processing", "processing"), ("done", "completed"), ("retry", "pending"),
+    ):
+        task_repository.ensure_record(task_id=task_id, source="celery", task_type="unit", status=status)
+
+    lifecycle = TaskLifecycleService(task_repository)
+    with patch("finance_analysis.tasks.celery.app.get_task_lifecycle_service", return_value=lifecycle):
+        def revoke(task_id, *, expired=True, **context):
+            task_revoked.send(sender=celery_app, request=Context(id=task_id, **context), expired=expired)
+
+        revoke("expired")
+        finished_at = task_repository.get_by_task_id("expired").finished_at
+        revoke("expired")
+        revoke("manual", expired=False)
+        revoke("processing")
+        revoke("done")
+        revoke("retry", retries=1)
+        revoke("parent", headers={"_skip_task_record": True})
+        revoke("parent", kwargs={"_skip_task_record": True})
+        revoke("missing", parent_id="parent")
+
+    row = task_repository.get_by_task_id("expired")
+    assert row.status == "cancelled" and row.progress == 100 and "过期" in row.message
+    assert row.started_at is None and row.finished_at == finished_at and finished_at is not None
+    assert task_repository.get_by_task_id("missing") is None
+    assert task_repository.get_by_task_id("processing").status == "processing"
+    assert task_repository.get_by_task_id("done").status == "completed"
+    for task_id in ("manual", "parent", "retry"):
+        assert task_repository.get_by_task_id(task_id).status == "pending"
+
+
+@pytest.mark.parametrize(
+    ("failures", "exc_type", "expected_calls", "terminal"),
+    [(1, TimeoutError, 2, "completed"), (4, TimeoutError, 4, "failed"), (1, ValueError, 1, "failed")],
+)
+def test_celery_auto_retry_only_notifies_after_final_failure(task_repository, failures, exc_type, expected_calls, terminal):
+    from finance_analysis.tasks.celery.jobs.market_sentiment.tasks import run_market_sentiment_cn
+
+    attempts = []
+    task_id = "test-auto-retry"
+
+    def run(*args):
+        row = task_repository.get_by_task_id(task_id)
+        attempts.append((row.status, row.retry_count, row.finished_at, row.error))
+        if len(attempts) <= failures:
+            raise exc_type("no data")
+        return {"status": "completed"}
+
+    service = TaskLifecycleService(task_repository)
+    with (
+        patch("finance_analysis.tasks.lifecycle.get_task_lifecycle_service", return_value=service),
+        patch("finance_analysis.tasks.lifecycle.PostgreSQLAdvisoryLock"),
+        patch("finance_analysis.tasks.lifecycle._send_task_failure_notification") as notify,
+        patch("finance_analysis.tasks.celery.jobs.market_sentiment.tasks.MarketSentimentService") as market,
+    ):
+        market.return_value.run.side_effect = run
+        result = run_market_sentiment_cn.apply(
+            kwargs={"trade_date": "2026-09-18"}, task_id=task_id, throw=False, ignore_result=True
+        )
+    assert result.successful() is (terminal == "completed")
+    assert attempts == [("processing", attempt, None, None) for attempt in range(expected_calls)]
+    final = task_repository.get_by_task_id(task_id)
+    assert final.status == terminal and final.finished_at is not None
+    assert bool(final.error) == (terminal == "failed")
+    assert notify.call_count == int(terminal == "failed")
+
+
+@pytest.mark.parametrize("delivery", ["before", "published", "started", "completed"])
+def test_rejected_autoretry_only_finishes_its_own_attempt(task_repository, delivery):
+    from celery.exceptions import Reject
+
+    from finance_analysis.tasks.celery.app import _create_pending_task_record
+    from finance_analysis.tasks.celery.jobs.market_sentiment.tasks import run_market_sentiment_cn
+
+    task_id = "rejected-retry"
+    service = TaskLifecycleService(task_repository)
+
+    def rejected(**kwargs):
+        if delivery != "before":
+            _create_pending_task_record(sender=run_market_sentiment_cn.name, headers={"id": task_id, "retries": 1})
+        if delivery in ("started", "completed"):
+            task_repository.update_status(task_id=task_id, status="processing" if delivery == "started" else "completed",
+                                          task_type="unit", source="celery", retry_count=1)
+        raise Reject("internal transport error", requeue=False)
+
+    with (
+        patch("finance_analysis.tasks.lifecycle.get_task_lifecycle_service", return_value=service),
+        patch("finance_analysis.tasks.celery.app.get_task_lifecycle_service", return_value=service),
+        patch("finance_analysis.tasks.lifecycle.PostgreSQLAdvisoryLock"),
+        patch("finance_analysis.tasks.lifecycle._send_task_failure_notification") as notify,
+        patch("finance_analysis.tasks.celery.jobs.market_sentiment.tasks.MarketSentimentService") as market,
+        patch.object(run_market_sentiment_cn, "retry", side_effect=rejected),
+    ):
+        market.return_value.run.side_effect = TimeoutError("no data")
+        run_market_sentiment_cn.apply(kwargs={"trade_date": "2026-09-18"}, task_id=task_id,
+                                      throw=False, ignore_result=True)
+    row = task_repository.get_by_task_id(task_id)
+    if delivery in ("before", "published"):
+        assert row.status == "failed" and row.finished_at
+        assert "未能确认投递" in row.error and "internal transport" not in row.error
+        notify.assert_called_once()
+        # If only the acknowledgement was lost, the matching later attempt can finish normally.
+        resumed = task_repository.update_status(task_id=task_id, status="processing", retry_count=1)
+        assert resumed.status == "processing" and not (resumed.finished_at or resumed.result or resumed.error)
+        done = task_repository.update_status(task_id=task_id, status="completed", finished_at=utc_now())
+        assert done.status == "completed" and done.finished_at and done.error is None
+    else:
+        assert row.status == ("processing" if delivery == "started" else "completed")
+        notify.assert_not_called()
+
+
+def test_expiry_only_closes_the_matching_waiting_retry(task_repository):
+    from finance_analysis.tasks.celery.app import _create_pending_task_record
+
+    service = TaskLifecycleService(task_repository)
+    task_id = "test-expired-retry"
+    task_repository.update_status(task_id=task_id, status="processing", source="celery", task_type="unit",
+                                  started_at=utc_now())
+    with patch("finance_analysis.tasks.celery.app.get_task_lifecycle_service", return_value=service):
+        _create_pending_task_record(sender="scheduled.market_sentiment_cn", headers={"id": task_id, "retries": 2})
+        for count in (0, 1):
+            task_revoked.send(sender=celery_app, request=Context(id=task_id, retries=count), expired=True)
+        assert task_repository.get_by_task_id(task_id).status == "retrying"
+        task_revoked.send(sender=celery_app, request=Context(id=task_id, retries=2), expired=True)
+    row = task_repository.get_by_task_id(task_id)
+    assert row.status == "cancelled" and row.retry_count == 2 and row.finished_at is not None
 
 
 def test_scheduled_tasks_include_latest_run_and_next_run_time():
@@ -278,6 +443,24 @@ def test_task_run_list_scopes_regular_user_and_keeps_admin_unscoped():
     assert [item["task_id"] for item in user_payload["items"]] == ["user-task"]
     assert admin_payload["total"] == 3
     assert admin_payload["statistics"]["completed"] == 3
+
+
+def test_manual_trigger_user_is_loaded_in_lists_and_scoped_like_detail():
+    system = _record("manual", uid=None, scheduler_job_id="market_structure_us")
+    owned = _record("owned", uid=10)
+    system.triggered_by_uid = owned.triggered_by_uid = 7
+    service = TaskQueryService(repository=_FakeTaskRepo([system, owned]), db=SimpleNamespace())
+    service._load_users = lambda uids: {uid: {"uid": uid} for uid in uids if uid is not None}
+
+    admin_rows = service.list_runs(is_admin=True, current_uid=7, page=1, page_size=20)["items"]
+    assert all(row["triggered_by_user"] == {"uid": 7} for row in admin_rows)
+    user_rows = service.list_runs(is_admin=False, current_uid=10, page=1, page_size=20)["items"]
+    detail = service.get_run_detail(task_id="owned", is_admin=False, current_uid=10)
+    assert len(user_rows) == 1
+    for row in [*user_rows, detail]:
+        assert row["user"] == {"uid": 10}
+        assert row["triggered_by_user"] is None
+        assert row["triggered_by_uid"] is None
 
 
 def test_task_detail_hides_sensitive_fields_for_regular_user():
