@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from finance_analysis.database.models import Notification, User
+from finance_analysis.database.models.notification import TradeAlertPreference
 from finance_analysis.database.models.intraday_confirmation import IntradayConfirmationSnapshot, IntradayConfirmationEvaluation
 from finance_analysis.database.repositories.intraday_confirmation_store import (
     ConfirmationStore, StaleConfirmationWrite,
@@ -28,7 +29,10 @@ def store():
     IntradayConfirmationSnapshot.__table__.create(engine)
     IntradayConfirmationEvaluation.__table__.create(engine)
     User.__table__.create(engine)
+    TradeAlertPreference.__table__.create(engine)
     Notification.__table__.create(engine)
+    with Session(engine) as session, session.begin():
+        session.add(User(id=1, username="admin", role="admin", email="admin@example.org"))
 
     class DB:
         @contextmanager
@@ -376,9 +380,89 @@ def test_evaluation_write_failure_rolls_back_snapshot(store, monkeypatch, versio
     assert store.evaluations("US", DAY, "ABC.US") == []
 
 
+def enable_alerts(store, scope="confirmation:US", at=OPEN):
+    with store.db.session_scope() as session:
+        session.add(TradeAlertPreference(scope=scope, uid=1, enabled_at=at))
+
+
+def test_alert_switch_is_shared_admin_only_and_market_scoped(store, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from finance_analysis.interfaces.api import deps
+    from finance_analysis.interfaces.api.v1.endpoints import intraday_confirmation as api
+
+    def database():
+        with store.db.get_session() as session:
+            yield session
+
+    user = SimpleNamespace(id=1, role="user")
+    app = FastAPI()
+    app.include_router(api.router, prefix="/intraday-confirmation")
+    app.dependency_overrides[deps.get_db] = database
+    app.dependency_overrides[deps.require_current_user] = lambda: user
+    monkeypatch.setattr(deps, "require_current_user", lambda request: user)
+    cn = "/intraday-confirmation/alerts?market=CN"
+    us = "/intraday-confirmation/alerts?market=US"
+    with TestClient(app) as client:
+        assert client.get(cn).json() == {"enabled": False, "editable": False}
+        assert client.put(cn, json={"enabled": True}).status_code == 403
+        user.role = "admin"
+        assert client.get("/intraday-confirmation/alerts?market=HK").status_code == 422
+        assert client.put("/intraday-confirmation/alerts", json={"enabled": True}).status_code == 422
+        assert client.get(cn).json() == {"enabled": False, "editable": True}
+        assert client.put(cn, json={"enabled": True}).json() == {"enabled": True}
+        assert client.get(us).json()["enabled"] is False
+        user.role = "user"
+        assert client.get(cn).json() == {"enabled": True, "editable": False}
+        user.role = "admin"
+        assert client.put(cn, json={"enabled": False}).json() == {"enabled": False}
+        assert client.get(cn).json()["enabled"] is False
+
+
+def test_off_by_default_keeps_evidence_without_backfill_or_unpaired_failure(store):
+    enable_alerts(store, "intraday")
+    enable_alerts(store, "confirmation:CN")
+    first = store.save(TRADING, frozen(rule_version=RULE_VERSION))
+    assert store.save_evaluation(TRADING, evaluation(first)) is None
+    confirmed = store.load("US", DAY)
+    assert confirmed["items"][0]["first_confirmed_price"] == 105
+    assert "alert_notification_ids" not in confirmed
+    enable_alerts(store, at=OPEN + timedelta(minutes=16))
+    assert store.save_evaluation(TRADING, evaluation(confirmed, minute=20)) is None
+    failed = evaluation(store.load("US", DAY), minute=25)
+    failed["items"][0]["state"] = "FAILED"
+    assert store.save_evaluation(TRADING, failed) is None
+    assert len(store.evaluations("US", DAY, "ABC.US")) == 3
+    with store.db.get_session() as session:
+        assert session.scalars(select(Notification)).all() == []
+
+
+def test_evidence_generated_before_opt_in_stays_silent(store):
+    first = store.save(TRADING, frozen(rule_version=RULE_VERSION))
+    enable_alerts(store, at=OPEN + timedelta(minutes=16))
+    assert store.save_evaluation(TRADING, evaluation(first, minute=15)) is None
+
+
+def test_switch_off_suppresses_failure_but_preserves_confirmation_message(store):
+    enable_alerts(store)
+    first = store.save(TRADING, frozen(rule_version=RULE_VERSION))
+    ident, _, _ = store.save_evaluation(TRADING, evaluation(first))
+    with store.db.session_scope() as session:
+        session.delete(session.get(TradeAlertPreference, "confirmation:US"))
+    failed = evaluation(store.load("US", DAY), minute=25)
+    failed["items"][0]["state"] = "FAILED"
+    assert store.save_evaluation(TRADING, failed) is None
+    saved = store.load("US", DAY)
+    assert saved["items"][0]["state"] == "FAILED"
+    assert saved["alert_notification_ids"] == {"ABC.US": {"confirmed": ident}}
+    with store.db.get_session() as session:
+        assert session.scalars(select(Notification.id)).all() == [ident]
+
+
 def test_stable_alerts_batch_once_and_push_after_commit_and_unlock(store, monkeypatch):
     from finance_analysis.intraday_confirmation import service as module
 
+    enable_alerts(store)
     pool = frozen(rule_version=RULE_VERSION)
     pool["items"].extend(
         [
@@ -479,6 +563,7 @@ def test_stable_alerts_batch_once_and_push_after_commit_and_unlock(store, monkey
 
 
 def test_alert_and_evaluation_rollback_together_allowing_retry(store):
+    enable_alerts(store)
     first = store.save(TRADING, frozen(rule_version=RULE_VERSION))
     with store.db.get_session() as session:
         engine = session.bind

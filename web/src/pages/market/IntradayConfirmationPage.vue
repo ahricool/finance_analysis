@@ -14,6 +14,7 @@ import { useAuth } from '@/composables/useAuth';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import PageHeader from '@/components/layout/PageHeader.vue';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import StockDetailDialog from '@/components/stocks/StockDetailDialog.vue';
 import { TableHeader, TableBody, TableRow, TableCell } from '@/components/ui/table';
@@ -24,6 +25,33 @@ import { formatDateTime } from '@/utils/format';
 
 const { currentUser } = useAuth();
 const { market } = useMarket();
+function alertState() {
+  return { enabled: false, editable: false, busy: false, error: null as ParsedApiError | null };
+}
+const alerts = ref({ CN: alertState(), US: alertState() });
+const alert = computed(() => alerts.value[market.value]);
+const alertLabel = computed(() => `${market.value === 'CN' ? 'A 股' : '美股'}盘中提醒`);
+async function syncAlerts(enabled?: boolean) {
+  const target = market.value;
+  const settings = alerts.value[target];
+  if (settings.busy || (enabled !== undefined && (!settings.editable || settings.error))) return;
+  settings.busy = true;
+  settings.error = null;
+  try {
+    if (enabled === undefined) {
+      const result = await api.alerts(target);
+      settings.enabled = result.enabled;
+      settings.editable = result.editable;
+    } else {
+      settings.enabled = (await api.setAlerts(target, enabled)).enabled;
+    }
+  } catch (cause) {
+    settings.error = getParsedApiError(cause);
+  } finally {
+    settings.busy = false;
+  }
+}
+watch(market, () => void syncAlerts(), { immediate: true });
 const tradeDate = ref(''); const dates = ref<string[]>([]);
 const datesLoading = ref(false); const datesError = shallowRef<ParsedApiError | null>(null);
 const state = ref<State | ''>(''); const source = ref<Source | ''>('');
@@ -114,6 +142,29 @@ const detailInitialTab = ref<'overview' | 'intraday'>('intraday');
       description="跟踪昨日精选与趋势候选，用今日价格结构确认强弱。"
     >
       <template #actions>
+        <div class="mr-auto flex flex-col gap-1">
+          <label class="inline-flex items-center gap-2 text-sm font-medium">
+            <Switch
+              data-testid="intraday-confirmation-alerts"
+              :aria-label="alertLabel"
+              :model-value="alert.enabled"
+              :disabled="alert.busy || !alert.editable || !!alert.error"
+              @update:model-value="syncAlerts"
+            />
+            {{ alertLabel }}
+            <span
+              aria-live="polite"
+              class="text-xs font-normal text-muted-foreground"
+            >
+              <template v-if="alert.busy">同步中…</template>
+              <template v-else-if="alert.error">设置未确认</template>
+              <template v-else-if="!alert.editable">{{ alert.enabled ? '已开启' : '已关闭' }} · 仅管理员可修改</template>
+            </span>
+          </label>
+          <span class="text-xs text-muted-foreground">
+            首次确认与确认后失效 · 全站消息和 Telegram
+          </span>
+        </div>
         <Button
           variant="outline"
           :disabled="loading"
@@ -133,6 +184,12 @@ const detailInitialTab = ref<'overview' | 'intraday'>('intraday');
         </Button>
       </template>
     </PageHeader>
+    <AppApiErrorAlert
+      v-if="alert.error"
+      :error="alert.error"
+      action-label="重新读取提醒设置"
+      @action="syncAlerts()"
+    />
     <AppApiErrorAlert
       v-if="error"
       :error="error"
