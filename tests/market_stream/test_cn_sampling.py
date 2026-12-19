@@ -87,6 +87,14 @@ def test_targets_union_watchlists_and_holdings_with_market_normalization():
     assert set(result) == {"AAPL.US", "600519.SH", "920001.BJ"}
 
 
+def test_cache_at_calendar_end_falls_back_without_extrapolating_sessions():
+    from finance_analysis.market_stream.session import get_calendar
+
+    day = get_calendar("cn").last_session.date()
+    assert cache_ttl("CN", day, AT, fallback_seconds=3600) == 3600
+    assert cache_ttl("CN", day, AT, fallback_seconds=7 * 86400) == 86400
+
+
 def test_latest_session_survives_weekend_and_holiday_and_us_early_close():
     saturday = datetime(2026, 7, 18, 14, tzinfo=timezone.utc)
     day = display_day("US", saturday)

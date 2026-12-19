@@ -197,10 +197,16 @@ def normalize_quote_snapshot(symbol: str, quote: Any, *, generation: int) -> Mar
     return extended
 
 
-def normalize_candlestick(symbol: str, push: Any, *, generation: int) -> MarketEvent:
+def normalize_candlestick(symbol: str, push: Any, *, generation: int) -> MarketEvent | None:
     received_at = datetime.now(timezone.utc)
     candle = getattr(push, "candlestick", push)
-    event_time = _time(getattr(candle, "timestamp", None), received_at)
+    # Receipt time cannot identify which minute a closed candle belongs to.
+    try:
+        event_time = try_parse_longbridge_datetime(getattr(candle, "timestamp", None))
+    except (OverflowError, OSError, ValueError):
+        return None
+    if event_time is None:
+        return None
     trade_session = _session(getattr(candle, "trade_session", None))
     payload = {
         "bar_time": event_time,

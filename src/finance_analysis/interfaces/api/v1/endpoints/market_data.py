@@ -53,7 +53,7 @@ from finance_analysis.market_stream.config import (
 from finance_analysis.market_stream.patterns.config import PatternConfig
 from finance_analysis.market_stream.indicator_payloads import number, pattern_payload, trend_payload
 from finance_analysis.market_stream.patterns.models import PatternState
-from finance_analysis.stocks.markets import MarketType
+from finance_analysis.stocks.markets import VALID_MARKET_TYPES, MarketType
 from finance_analysis.users.auth import COOKIE_NAME, parse_session_uid
 
 PATTERN_CONFIG = PatternConfig()
@@ -239,8 +239,10 @@ def daily_bars(symbol: str, start_date: date | None = None, end_date: date | Non
         market = infer_market(code)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if market.value not in VALID_MARKET_TYPES:
+        raise HTTPException(status_code=422, detail="证券市场不受支持")
     now = utc_now()
-    end = end_date or (now.date() if market.value == "HK" else market_trading_date(now, market.value))
+    end = end_date or market_trading_date(now, market.value)
     start = start_date or end - timedelta(days=365)
     if start > end:
         raise HTTPException(status_code=422, detail="start_date must not be after end_date")

@@ -7,14 +7,15 @@ import pytest
 from finance_analysis.stocks.history_errors import HistoricalMarketDataMissingError
 from finance_analysis.stocks.history import (
     load_history_df,
+    market_from_canonical_code,
 )
 
 
-def _bar(day: date, close: float = 10.0):
+def _bar(day: date, close: float = 10.0, *, volume: float = 100.0, amount: float | None = None):
     payload = {
         "code": "AAPL.US", "market": "US", "date": day,
         "open": close, "high": close + 1, "low": close - 1, "close": close,
-        "volume": 100.0, "amount": None, "data_source": "test",
+        "volume": volume, "amount": amount, "data_source": "test",
     }
     return SimpleNamespace(date=day, to_dict=lambda: payload)
 
@@ -53,3 +54,28 @@ def test_loader_raises_explicit_missing_error_without_network_fallback():
 def test_loader_rejects_legacy_symbol_formats(legacy):
     with pytest.raises(ValueError, match="ticker.region"):
         load_history_df(legacy, days=1)
+
+
+def test_beijing_exchange_uses_cn_calendar():
+    assert market_from_canonical_code("920001.BJ") == "CN"
+
+
+def test_history_preserves_zero_volume_amount_and_flat_price_change():
+    from finance_analysis.stocks.service import StockService
+
+    days = [date(2026, 4, 13), date(2026, 4, 14)]
+    rows = [_bar(days[0]), _bar(days[1], volume=0.0, amount=0.0)]
+    with (
+        patch("finance_analysis.database.get_db"),
+        patch("finance_analysis.stocks.history.get_completed_trading_days", return_value=days),
+        patch("finance_analysis.database.repositories.stock.StockRepository") as stocks,
+        patch("finance_analysis.database.repositories.stock.InstrumentRepository"),
+        patch("finance_analysis.stocks.service.StockRepository"),
+    ):
+        stocks.return_value.get_range.return_value = rows
+        first, second = StockService().get_history_data("AAPL.US", days=2)["data"]
+    assert first["change_percent"] is None
+    assert first["amount"] is None
+    assert second["volume"] == 0.0
+    assert second["amount"] == 0.0
+    assert second["change_percent"] == 0.0

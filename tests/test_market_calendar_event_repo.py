@@ -249,3 +249,40 @@ def test_postgresql_concurrent_sources_share_logical_identity():
 )
 def test_macro_known_cross_language_release_aliases(yahoo, longbridge):
     assert macro_type(yahoo) == macro_type(longbridge)
+
+
+@pytest.mark.parametrize(
+    "headline,variant,alias",
+    [
+        ("Non-Farm Payrolls", "ADP Nonfarm Employment Change", "美国ADP非农就业人数"),
+        ("GDP QoQ", "GDP Price Index QoQ", "美国GDP平减指数季率"),
+    ],
+)
+def test_macro_distinct_series_in_same_period_do_not_overwrite_each_other(repo, headline, variant, alias):
+    def observation(title, provider="yfinance", **changes):
+        return event(
+            provider, calendar_type="macro", symbol=None, event_type=macro_type(title),
+            title=title, reporting_period="2026-05", **changes,
+        )
+
+    regular = observation(headline)
+    special = observation(variant, event_date="2026-06-18")
+    translated = observation(alias, "longbridge", provider_event_id="source-2", event_date="2026-06-18")
+    assert len(merge_events([regular, special, translated], as_of=AS_OF)) == 2
+    first = write(repo, regular).event
+    second = write(repo, special).event
+    assert second.id != first.id
+    assert write(repo, translated).event.id == second.id
+    assert write(repo, regular).event.id == first.id
+
+
+def test_macro_provider_correction_keeps_same_identifier(repo):
+    def observation(title):
+        return event(
+            "longbridge", calendar_type="macro", symbol=None, event_type=macro_type(title),
+            title=title, provider_event_id="source-1",
+        )
+
+    before = write(repo, observation("美国GDP季率")).event
+    corrected = write(repo, observation("美国GDP平减指数季率")).event
+    assert corrected.id == before.id

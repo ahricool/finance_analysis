@@ -3,8 +3,10 @@
 import importlib.util
 import os
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -61,6 +63,32 @@ def test_usage_keeps_failed_attempts_and_uid_scope():
         row = session.scalars(sa.select(LLMUsage).where(LLMUsage.uid == 2)).one()
         assert row.backend == "cli" and row.engine == "codex" and len(row.error) == 500
     store.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "period,local_start",
+    [("today", "2026-12-19"), ("month", "2026-12-01"), ("all", "2000-01-01")],
+)
+def test_usage_summary_returns_local_dates_with_utc_query_bounds(monkeypatch, period, local_start):
+    from finance_analysis.interfaces.api.v1.endpoints import usage
+
+    # It is already Dec 19 in Shanghai, while UTC is still on Dec 18.
+    now = datetime(2026, 12, 18, 17, 30, tzinfo=timezone.utc)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(usage, "datetime", FixedDatetime)
+    db = Mock()
+    db.get_llm_usage_summary.return_value = dict(total_calls=0, total_tokens=0, by_call_type=[], by_model=[])
+    request = SimpleNamespace(state=SimpleNamespace(uid=17))
+    result = usage.get_usage_summary(request, period=period, db_manager=db)
+    start = datetime.fromisoformat(local_start + "T00:00:00+08:00").astimezone(timezone.utc)
+    db.get_llm_usage_summary.assert_called_once_with(start, now, uid=17)
+    assert all(bound.utcoffset() == timedelta(0) for bound in db.get_llm_usage_summary.call_args.args)
+    assert (result.from_date, result.to_date) == (local_start, "2026-12-19")
 
 
 def test_migration_postgresql(monkeypatch):

@@ -575,6 +575,23 @@ class StockRepository:
                 ).all()
             )
 
+    def daily_codes_on_date(self, market: str, codes: Iterable[str], trade_date: date) -> set[str]:
+        selected = sorted(set(codes))
+        if not selected:
+            return set()
+        with self.db.get_session() as session:
+            return set(
+                session.execute(
+                    select(Instrument.code)
+                    .join(StockDaily, StockDaily.instrument_id == Instrument.id)
+                    .where(
+                        Instrument.market == market,
+                        Instrument.code.in_(selected),
+                        StockDaily.date == trade_date,
+                    )
+                ).scalars()
+            )
+
     def daily_ids_on_date(self, instrument_ids: Iterable[int], trade_date: date) -> set[int]:
         ids = sorted(set(instrument_ids))
         if not ids:
@@ -633,16 +650,23 @@ class StockRepository:
             ),
         )
 
-    def replace_daily_history(self, instrument_id: int, bars: Sequence[dict[str, Any]], source: str) -> UpsertStats:
-        """Atomically replace all daily history for one symbol with fetched bars."""
+    def replace_daily_history(
+        self, instrument_id: int, bars: Sequence[dict[str, Any]], source: str, *, window_start: date = date.min
+    ) -> UpsertStats:
+        """Allow retention expiry, but never discard known dates inside or after the requested window."""
         records = self._daily_records(instrument_id, bars, source)
         if not records:
             raise ValueError("Refusing to replace daily history with an empty fetch result")
         with self.db.session_scope() as session:
-            deleted = session.execute(delete(StockDaily).where(StockDaily.instrument_id == instrument_id))
+            # Compare the exact rows affected by this transaction, including concurrent backfills.
+            deleted = session.execute(
+                delete(StockDaily).where(StockDaily.instrument_id == instrument_id).returning(StockDaily.date)
+            ).scalars().all()
+            missing = {day for day in deleted if day >= window_start}.difference(row["date"] for row in records)
+            if missing:
+                raise ValueError(f"full_fetch_incomplete: missing {len(missing)} stored dates, first={min(missing)}")
             session.execute(StockDaily.__table__.insert(), records)
-            deleted_rows = int(deleted.rowcount or 0)
-        return UpsertStats(inserted_rows=len(records), deleted_rows=deleted_rows)
+        return UpsertStats(inserted_rows=len(records), deleted_rows=len(deleted))
 
     @staticmethod
     def _daily_records(instrument_id: int, bars: Sequence[dict[str, Any]], source: str) -> list[dict[str, Any]]:

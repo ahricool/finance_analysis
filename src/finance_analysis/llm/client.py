@@ -190,6 +190,8 @@ class LLMClient:
                     return re.sub(r"(?i)authorization\s*[:=]\s*[^\n]+", "[REDACTED]", value)
                 if isinstance(value, dict):
                     return {key: redact(item) for key, item in value.items()}
+                if isinstance(value, (list, tuple)):
+                    return [redact(item) for item in value]
                 return value
 
             payload = json.dumps(redact(record), ensure_ascii=False)

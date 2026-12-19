@@ -65,6 +65,7 @@ from .request_budget import BudgetExhausted, check_budget, remaining_seconds, re
 from .router import MarketDataRouter
 
 logger = logging.getLogger(__name__)
+MAX_QUOTE_CLOCK_SKEW = timedelta(seconds=5)
 
 
 class _DatabaseInstrumentProvider:
@@ -604,6 +605,7 @@ class MarketDataService:
                 if (
                     market_trading_date(quote.quote_time, market.value) != today
                     or quote.quote_time < session_open
+                    or quote.quote_time > current_time + MAX_QUOTE_CLOCK_SKEW
                 ):
                     continue
                 if (

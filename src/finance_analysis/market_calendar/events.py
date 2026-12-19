@@ -151,6 +151,26 @@ def merge_sources(*events: Mapping[str, Any]) -> dict:
     return values
 
 
+def _macro_variant(event: Mapping[str, Any]) -> str:
+    """Distinguish series within existing event types without changing stored identities."""
+    kind = str(event.get("event_type") or "")
+    title = str(event.get("title") or event.get("content") or "").lower()
+    if kind.startswith("nonfarm_payrolls") and re.search(r"(?<![a-z])adp(?![a-z])|小非农", title):
+        return "adp"
+    if kind.startswith("gdp") and re.search(r"deflator|price index|平减指数|物价指数|价格指数", title):
+        return "deflator"
+    return ""
+
+
+def _same_provider_event(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    for provider in ("yfinance", "longbridge"):
+        a = source_payloads(left).get(provider, {}).get("normalized", {}).get("provider_event_id")
+        b = source_payloads(right).get(provider, {}).get("normalized", {}).get("provider_event_id")
+        if a and a == b:
+            return True
+    return False
+
+
 def match_rank(left: Mapping[str, Any], right: Mapping[str, Any], *, as_of: date) -> int:
     if any(left.get(k) != right.get(k) for k in ("calendar_type", "market", "symbol")):
         return 0
@@ -160,6 +180,8 @@ def match_rank(left: Mapping[str, Any], right: Mapping[str, Any], *, as_of: date
     distance = abs((day(left["event_date"]) - day(right["event_date"])).days)
     if left["calendar_type"] == "macro":
         if left.get("event_type") != right.get("event_type"):
+            return 0
+        if _macro_variant(left) != _macro_variant(right) and not _same_provider_event(left, right):
             return 0
         if lp and rp:
             return 3 if distance <= 7 else 0
@@ -172,11 +194,8 @@ def match_rank(left: Mapping[str, Any], right: Mapping[str, Any], *, as_of: date
         return 1 if distance == 0 else 0
     if lp and rp:
         return 3
-    for provider in ("yfinance", "longbridge"):
-        a = source_payloads(left).get(provider, {}).get("normalized", {}).get("provider_event_id")
-        b = source_payloads(right).get(provider, {}).get("normalized", {}).get("provider_event_id")
-        if a and a == b and distance <= 45:
-            return 2
+    if distance <= 45 and _same_provider_event(left, right):
+        return 2
     # Seven-day grace handles delayed reports/corrections across the release date.
     # A 21-day bound avoids conflating adjacent quarters; ambiguous matches are not guessed.
     return int(distance <= 21 and min(day(left["event_date"]), day(right["event_date"])) >= as_of - timedelta(days=7))

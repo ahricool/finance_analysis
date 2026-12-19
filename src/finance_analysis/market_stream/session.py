@@ -1,5 +1,6 @@
 """Market-local session boundaries shared by ingestion and cache-only display."""
 
+import logging
 from datetime import time, timedelta
 from functools import lru_cache
 
@@ -48,9 +49,17 @@ def us_minute_session(stamp, label=None):
     return "post"
 
 
-def cache_ttl(market, day, now):
+@lru_cache(maxsize=32)
+def _warn_calendar_end(market, last_day):
+    logging.getLogger(__name__).warning("%s 交易日历仅覆盖至 %s，行情缓存使用备用过期时间", market, last_day)
+
+
+def cache_ttl(market, day, now, *, fallback_seconds=86400):
     """Retain the latest session through weekends/holidays, until the next session ends."""
     cal = get_calendar(market.lower())
+    if day >= cal.last_session.date():
+        _warn_calendar_end(market, cal.last_session.date())
+        return max(60, min(86400, fallback_seconds))
     following = cal.date_to_session((day + timedelta(days=1)).isoformat(), direction="next")
     expires = cal.session_close(following).to_pydatetime() + timedelta(hours=2)
     return max(60, int((expires - now).total_seconds()))

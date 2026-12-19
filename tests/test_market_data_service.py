@@ -559,7 +559,7 @@ class _DailyUpsertRepository:
         history.update({row["date"]: row for row in rows})
         return SimpleNamespace(inserted_rows=len(rows), updated_rows=0)
 
-    def replace_daily_history(self, instrument_id, rows, source):
+    def replace_daily_history(self, instrument_id, rows, source, *, window_start):
         self.replaced_symbol_ids.append(instrument_id)
         self.persisted[instrument_id] = (rows, source)
         deleted_rows = len(self.histories.get(instrument_id, {}))
@@ -580,6 +580,7 @@ class _DailyUpsertRepository:
 def _batch_sync_service(market_data, market="CN"):
     service = MarketDataSyncService.__new__(MarketDataSyncService)
     service.market = market
+    service.sync_mode = "incremental"
     service.market_data = market_data
     service.stock_repository = _DailyUpsertRepository()
     return service
@@ -973,6 +974,61 @@ def test_full_replaces_successful_symbols_and_preserves_failed_symbol_history():
     assert service.stock_repository.histories[failed.id] == {failed_old_day: {"date": failed_old_day}}
 
 
+@pytest.mark.parametrize("returned", [(5,), (1, 2, 4, 5)])
+def test_full_fetch_missing_stored_dates_rolls_back_even_when_last_day_present(returned):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from finance_analysis.database.models.stock import StockDaily
+
+    engine = create_engine("sqlite://")
+    StockDaily.__table__.create(engine)
+    factory = sessionmaker(engine)
+    repo = StockRepository(SimpleNamespace(get_session=factory, session_scope=factory.begin))
+    days = [date(2026, 6, i) for i in range(1, 6)]
+    with factory.begin() as session:
+        session.execute(StockDaily.__table__.insert(), [
+            dict(id=i, instrument_id=1, date=day, open=10, high=10, low=10, close=10, volume=100, data_source="tickflow")
+            for i, day in enumerate(days, 1)
+        ])
+    symbol = SimpleNamespace(id=1, code="600000.SH")
+    response = BatchBarResult(
+        data={symbol.code: [_bar_on(symbol.code, "tickflow", days[i - 1]) for i in returned]},
+        providers_used={symbol.code: "tickflow"},
+    )
+    service = _batch_sync_service(SimpleNamespace(get_daily_bars=lambda *args, **kwargs: response))
+    service.sync_mode = "full"
+    service.stock_repository = repo
+    result = service._sync_daily_batch_groups([symbol], {symbol.code: days}, full_days=days)[symbol.code]
+    assert result.status == "failed" and "full_fetch_incomplete" in result.reason
+    assert repo.daily_closes(1, days[0], days[-1]) == dict.fromkeys(days, 10)
+    engine.dispose()
+
+
+def test_missing_date_retry_preserves_full_refresh_after_adjustment_change(monkeypatch):
+    from finance_analysis.tasks.celery.jobs.market_data_sync import service as module
+
+    monkeypatch.setattr(module, "sleep", lambda _: None)
+    days = [date(2026, 6, i) for i in range(1, 6)]
+    symbols = [SimpleNamespace(id=1, code="600000.SH"), SimpleNamespace(id=2, code="600001.SH")]
+    requests = []
+
+    def fetch(codes, start, end, **kwargs):
+        requests.append((codes, start, end))
+        return BatchBarResult(
+            data={c: [_bar_on(c, "tickflow", day) for day in days if day >= start] for c in codes},
+            providers_used={c: "tickflow" for c in codes},
+        )
+
+    service = _batch_sync_service(SimpleNamespace(get_daily_bars=fetch))
+    repo = service.stock_repository
+    repo.daily_ids_on_date = lambda ids, day: {i for i in ids if day in repo.histories.get(i, {})}
+    results = {"600000.SH": DailyResult("failed", automatic_full_refresh=True), "600001.SH": DailyResult("failed")}
+    service._retry_missing_daily(symbols, days[-1], {s.code: days[-2:] for s in symbols}, days, results)
+    assert requests == [(["600000.SH"], days[0], days[-1]), (["600001.SH"], days[-2], days[-1])]
+    assert repo.replaced_symbol_ids == [1] and repo.upserted_symbol_ids == [2]
+
+
 def test_replace_daily_history_uses_one_transaction_for_delete_and_insert():
     statements = []
     transactions = []
@@ -980,7 +1036,9 @@ def test_replace_daily_history_uses_one_transaction_for_delete_and_insert():
     class _Session:
         def execute(self, statement, *_args):
             statements.append(statement)
-            return SimpleNamespace(rowcount=3)
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [
+                date(2024, 1, 2), date(2024, 1, 3), date(2025, 1, 2)
+            ]))
 
     class _Database:
         @contextmanager
@@ -1001,7 +1059,7 @@ def test_replace_daily_history_uses_one_transaction_for_delete_and_insert():
         }
     ]
 
-    stats = repository.replace_daily_history(1, rows, "tickflow")
+    stats = repository.replace_daily_history(1, rows, "tickflow", window_start=date(2025, 1, 2))
 
     assert transactions == ["begin", "commit"]
     assert len(statements) == 2

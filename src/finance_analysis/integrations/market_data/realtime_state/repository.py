@@ -98,7 +98,7 @@ class RealtimeStateRepository:
         from finance_analysis.market_stream.session import cache_ttl
 
         market = "US" if symbol.endswith(".US") else "HK" if symbol.endswith(".HK") else "CN"
-        return cache_ttl(market, day, utc_now())
+        return cache_ttl(market, day, utc_now(), fallback_seconds=default)
 
     def _bar_ttl(self, symbol, stamp, received_at):
         if symbol.endswith(".US"):

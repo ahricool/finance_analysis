@@ -18,7 +18,7 @@ def market_from_canonical_code(code: str) -> str:
         return "US"
     if canonical.endswith(".HK") and canonical[:-3].isdigit() and not canonical.startswith("0"):
         return "HK"
-    if canonical.endswith((".SH", ".SZ")):
+    if canonical.endswith((".SH", ".SZ", ".BJ")):
         return "CN"
     raise ValueError(f"Canonical ticker.region code required for historical data: {code!r}")
 

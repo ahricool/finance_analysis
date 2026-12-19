@@ -324,6 +324,22 @@ def test_retry_disabled_and_log_secrets_redacted(config, monkeypatch):
     assert all(secret not in raw for secret in ["private-api-secret", "ssh-secret", "Bearer token"])
 
 
+def test_audit_redacts_nested_evidence_without_mutating_business_result(config, monkeypatch):
+    config = replace(config, cli_ssh_password="ssh-secret")
+    evidence = {
+        "citations": [{"title": config.api_key, "trail": ("Authorization: Bearer token", config.cli_ssh_password)}]
+    }
+    result = LLMResult("ok", "api", search_evidence=evidence)
+    monkeypatch.setattr(api, "complete", Mock(return_value=result))
+    response = LLMClient(config).complete_text(LLMRequest("test"))
+    raw = next(config.log_dir.glob("*.log")).read_text()
+    assert all(secret not in raw for secret in [config.api_key, config.cli_ssh_password, "Bearer token"])
+    row = next(json.loads(line) for line in raw.splitlines() if json.loads(line)["status"] == "success")
+    assert row["search_evidence"]["citations"] == [{"title": "[REDACTED]", "trail": ["[REDACTED]", "[REDACTED]"]}]
+    assert response.search_evidence["citations"][0]["title"] == config.api_key
+    assert response.search_evidence["citations"][0]["trail"] == ("Authorization: Bearer token", config.cli_ssh_password)
+
+
 def test_audit_and_usage_failure_never_retries_success(config, monkeypatch):
     config.log_dir.joinpath("not-directory").write_text("file")
     config = replace(config, log_dir=config.log_dir / "not-directory")

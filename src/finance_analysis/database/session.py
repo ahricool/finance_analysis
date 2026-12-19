@@ -64,9 +64,7 @@ class DatabaseManager(LLMUsageMixin):
             backend = str(db_url).split(":")[0].split("+")[0].lower()
             is_pg = backend == "postgresql"
             if not is_pg:
-                raise ValueError(
-                    "仅支持 PostgreSQL。请使用 postgresql:// 或 postgresql+psycopg2:// 等 URL；" f"当前为: {db_url!r}"
-                )
+                raise ValueError("仅支持 PostgreSQL。请使用 postgresql:// 或 postgresql+psycopg2:// 等 URL")
 
             engine_kwargs: dict = {
                 "echo": False,
@@ -94,7 +92,7 @@ class DatabaseManager(LLMUsageMixin):
             # 数据库结构：Alembic 迁移（替代 create_all）+ 启动初始化
             bootstrap_database(self)
 
-            logger.info(f"数据库初始化完成: {db_url}")
+            logger.info("数据库初始化完成")
 
             # 注册退出钩子，确保程序退出时关闭数据库连接
             atexit.register(DatabaseManager._cleanup_engine, self._engine)

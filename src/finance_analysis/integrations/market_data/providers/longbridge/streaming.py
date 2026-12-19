@@ -56,11 +56,15 @@ class LongbridgeStreamingClient:
                 event_sink, normalize_quote(symbol, event, generation=generation)
             )
         )
-        self.context.set_on_candlestick(
-            lambda symbol, event: None if self._stopping else loop.call_soon_threadsafe(
-                event_sink, normalize_candlestick(symbol, event, generation=generation)
-            )
-        )
+
+        def on_candlestick(symbol: str, push: Any) -> None:
+            if self._stopping:
+                return
+            event = normalize_candlestick(symbol, push, generation=generation)
+            if event is not None:
+                loop.call_soon_threadsafe(event_sink, event)
+
+        self.context.set_on_candlestick(on_candlestick)
 
     async def subscribe(self, symbols: set[str]) -> None:
         if not symbols:

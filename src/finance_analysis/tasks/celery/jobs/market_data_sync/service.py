@@ -175,17 +175,21 @@ class MarketDataSyncService:
             reset_daily_batch_sequence()
             # Recheck after waiting: another sync may have filled some of the holes.
             missing = self._missing_symbols(missing, trade_date)
-            retry_results = (
-                self._sync_daily_batch_groups(
-                    missing,
-                    {symbol.code: days_by_code[symbol.code] for symbol in missing},
+            # A failed scale-change refresh must not fall back to appending an incremental window.
+            groups = defaultdict(list)
+            for symbol in missing:
+                initial = results.get(symbol.code)
+                replace = self.sync_mode == "full" or bool(initial and initial.automatic_full_refresh)
+                groups[replace].append(symbol)
+            retry_results = {}
+            for replace, members in groups.items():
+                retry_results.update(self._sync_daily_batch_groups(
+                    members,
+                    {s.code: full_days if replace else days_by_code[s.code] for s in members},
                     full_days=full_days,
                     max_batch_size=DELAYED_MISSING_BATCH_SIZE,
-                    replace_history=False,
-                )
-                if missing
-                else {}
-            )
+                    replace_history=replace,
+                ))
             for code, retried in retry_results.items():
                 initial = results.get(code)
                 if initial is not None:
@@ -522,7 +526,7 @@ class MarketDataSyncService:
                     }
                 )
             if replace_history:
-                stats = self.stock_repository.replace_daily_history(symbol.id, rows, source)
+                stats = self.stock_repository.replace_daily_history(symbol.id, rows, source, window_start=min(requested_days))
             else:
                 stats = self.stock_repository.upsert_daily(symbol.id, rows, source)
             return DailyResult(

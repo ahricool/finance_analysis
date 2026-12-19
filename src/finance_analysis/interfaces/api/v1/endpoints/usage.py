@@ -53,10 +53,11 @@ def get_usage_summary(
     uid = get_effective_uid(http_request)
     data = db_manager.get_llm_usage_summary(from_dt, to_dt, uid=uid)
 
+    display_tz = ZoneInfo(DEFAULT_DISPLAY_TIMEZONE)
     return UsageSummaryResponse(
         period=period,
-        from_date=from_dt.date().isoformat(),
-        to_date=to_dt.date().isoformat(),
+        from_date=from_dt.astimezone(display_tz).date().isoformat(),
+        to_date=to_dt.astimezone(display_tz).date().isoformat(),
         total_calls=data["total_calls"],
         total_tokens=data["total_tokens"],
         by_call_type=data["by_call_type"],
