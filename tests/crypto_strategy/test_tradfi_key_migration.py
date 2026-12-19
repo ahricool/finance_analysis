@@ -1,6 +1,7 @@
 """Check both directions against real foreign keys and outstanding exchange orders."""
 import os
 from datetime import datetime, timezone
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -10,7 +11,9 @@ from alembic.operations import Operations
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
+from finance_analysis.crypto_strategy import commands, venue_model
 from finance_analysis.crypto_strategy.catalog import TRADFI
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationFunding, SimulationTrade
 from finance_analysis.database.models.crypto_strategy import ContractExecution, CryptoStrategyPeriod
@@ -76,6 +79,11 @@ def _check_history(conn):
         add(SimulationAccount, strategy=TRADFI, started=1, evaluated=2, realized=3, status="RUNNING")
         revision.upgrade()
     assert snapshot() == before
+    # A late preference collision must also roll back the already moved ledger.
+    with pytest.raises(IntegrityError), conn.begin_nested():
+        add(TradeAlertPreference, scope=f"contract:{TRADFI}", uid=1)
+        revision.upgrade()
+    assert snapshot() == before
     revision.upgrade()
     after = snapshot()
     assert {r["strategy"] for r in after[SimulationAccount]} == {TRADFI, "venue:2"}
@@ -87,5 +95,19 @@ def _check_history(conn):
     assert after[TradeAlertPreference][0]["scope"] == f"contract:{TRADFI}"
     assert after[Notification][0]["content"] == f"合约 · {TRADFI}"
     assert old not in repr(after)
+    # Exercise the consumers of historical Paper fills and open Live stops.
+    with patch.object(commands, "scope", side_effect=lambda env: Session(conn)):
+        fills = [{"symbol": "QQQUSDT", "orderId": 123}, {"symbol": "QQQUSDT", "orderId": 456}]
+        commands.label_exchange_records("paper", None, [], fills)
+        assert fills[0]["strategy_type"] == TRADFI and fills[0]["intent_id"] == "order-1"
+        assert "strategy_type" not in fills[1]
+        stop = {"symbol": "QQQUSDT", "clientAlgoId": "order-2"}
+        commands.label_exchange_records("live", None, [stop], [])
+        assert stop["strategy_type"] == TRADFI
+    with Session(conn) as session:
+        period = commands.selection(session, "live")
+        assert period.strategy == TRADFI
+        assert venue_model.account_for(session, period).strategy == "venue:2"
+        assert session.get(SimulationAccount, TRADFI).realized == 7
     revision.downgrade()
     assert snapshot() == before
