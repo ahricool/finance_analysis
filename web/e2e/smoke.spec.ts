@@ -167,6 +167,8 @@ test.describe('web smoke', () => {
       await page.setViewportSize({ width, height: 844 });
       await page.addInitScript(theme => localStorage.setItem('theme', theme), width === 768 ? 'dark' : 'light');
       await page.goto('/timeline');
+      const header = page.getByTestId('shell-header-content');
+      await expect(header).toHaveCSS('color', width === 768 ? 'rgb(250, 250, 250)' : 'rgb(10, 10, 10)');
       const logo = page.getByTestId('mobile-nav-trigger');
       const desktopNav = page.getByTestId('desktop-main-nav');
       if (width >= 1024) {
@@ -380,27 +382,32 @@ test('investment feed shows earnings and macro details across viewports', async 
   await mockAuthenticatedSession(page);
   const base = { market: 'US', related_symbols: ['NVDA', 'AMD'], symbol: null, calendar_type: null, actionability: 'watch', impact: null, impact_score: null, importance_score: null, event_type: null };
   const items = [
-    { ...base, id: 'finance_event:6', source_type: 'finance_event', source_id: 6, calendar_type: 'earnings', symbol: 'NVDA', related_symbols: ['NVDA'], event_time: '2026-11-18T21:00:00Z', category: 'event', title: 'NVDA 财报', summary: '', importance: 'high', importance_score: 9, detail_type: 'event', detail_payload: { counter_name: 'NVIDIA', reporting_period: 'Q3', market_session: 'amc', currency: 'USD', eps_estimate: 1.32, all_day: true, source_providers: ['longbridge', 'yfinance'] } },
+    { ...base, id: 'finance_event:6', source_type: 'finance_event', source_id: 6, calendar_type: 'earnings', symbol: 'NVDA', related_symbols: ['NVDA'], event_time: '2026-09-06T02:00:00Z', category: 'event', title: 'NVDA 财报', summary: '', importance: 'high', importance_score: 9, detail_type: 'event', detail_payload: { counter_name: 'NVIDIA', reporting_period: 'Q3', market_session: 'amc', currency: 'USD', eps_estimate: 1.32, all_day: true, source_providers: ['longbridge', 'yfinance'] } },
     { ...base, id: 'finance_event:2', source_type: 'finance_event', source_id: 2, calendar_type: 'macro', related_symbols: [], event_time: '2026-09-06T00:30:00Z', category: 'event', title: '美国消费者价格指数（CPI）', summary: '关注核心通胀与利率预期的变化，以及对成长股估值的影响。', importance: 'critical', detail_type: 'event', detail_payload: { content: '美国消费者价格指数发布。' } },
+    { ...base, id: 'finance_event:1', source_type: 'finance_event', source_id: 1, calendar_type: 'macro', related_symbols: [], event_time: '2026-09-04T00:30:00Z', category: 'event', title: '美国非农就业人数', summary: '关注新增就业人数和失业率的变化。', importance: 'high', detail_type: 'event', detail_payload: { content: '美国非农就业数据发布。' } },
   ];
   await page.route('**/api/v1/timeline?**', route => route.fulfill({ json: { items, total: items.length, next_cursor: null, has_more: false, limit: 20 } }));
   await page.clock.setFixedTime(new Date('2026-09-09T08:00:00Z'));
-  items[0]!.event_time = '2026-09-06T02:00:00Z';
-  for (const width of [1280, 1440, 1920]) {
+  for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('/timeline');
-    await expect(page.getByTestId('timeline-item')).toHaveCount(2);
-    await expect(page.getByTestId('timeline-item').first()).toContainText('EPS 预期 $1.32');
+    const cards = page.getByTestId('timeline-item');
+    await expect(cards).toHaveCount(3);
+    await expect(page.getByTestId('timeline-columns')).toHaveCount(2);
+    const widths = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
+    expect(new Set(widths).size).toBe(1);
+    if (width >= 1280) expect(widths[0]).toBe(608);
+    await expect(cards.first()).toContainText('EPS 预期 $1.32');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const columns = page.getByTestId('timeline-columns').first();
-    const columnCount = '2';
+    const columnCount = width >= 768 ? '2' : '1';
     await expect(columns).toHaveCSS('column-count', columnCount);
     const wrappers = columns.locator(':scope > div');
     for (const wrapper of await wrappers.all()) {
       await expect(wrapper).toHaveCSS('break-inside', 'avoid');
       expect(await wrapper.evaluate(el => el.getClientRects().length)).toBe(1);
     }
-    expect(await page.getByTestId('timeline-item').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label'))))
+    expect(await cards.evaluateAll(nodes => nodes.map(card => card.getAttribute('aria-label'))))
       .toEqual(items.map(item => `查看${item.title}`));
     await page.screenshot({ path: `test-results/timeline-${width}.png`, fullPage: true });
   }

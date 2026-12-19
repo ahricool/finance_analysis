@@ -120,7 +120,7 @@ onBeforeUnmount(() => { requestId++; });
 
 <template>
   <div
-    class="page-shell w-full"
+    class="page-shell mx-auto w-[38rem] max-w-full md:w-[calc(2*38rem+0.75rem)]"
     data-testid="investment-timeline"
   >
     <PageHeader
@@ -238,8 +238,7 @@ onBeforeUnmount(() => { requestId++; });
           {{ dayHeading(group.key) }}
         </h2>
         <div
-          class="columns-1 gap-3"
-          :class="group.items.length > 1 && 'md:columns-2'"
+          class="columns-1 gap-3 md:columns-2"
           data-testid="timeline-columns"
         >
           <div
