@@ -421,11 +421,16 @@ class ContractCollector:
                 if self.dirty:
                     raise RuntimeError("Contract final flush incomplete")
             if stopping:
-                for result in results:
+                for task, result in zip([*tasks, warmup], results, strict=True):
+                    # A disconnect already observed by wait() started this cleanup.
+                    # Only new failures during shutdown should override cancellation.
+                    if task in done:
+                        continue
                     if isinstance(result, Exception) and not isinstance(result, UniverseChanged):
                         raise result
 
         stopping = False
+        done = set()
         try:
             done, _ = await asyncio.wait([*tasks, writer], return_when=asyncio.FIRST_COMPLETED)
             for task in done:

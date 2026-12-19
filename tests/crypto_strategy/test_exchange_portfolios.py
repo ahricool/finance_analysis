@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
@@ -1075,3 +1076,58 @@ async def test_detached_model_advances_and_retires_without_touching_simulation(d
         venue_model.retire(session, period)
         assert session.get(SimulationAccount, venue_model.key(period)) is None
         assert session.scalar(select(SimulationTrade)).strategy == preset
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_stopped_before_protect_can_reclaim_immediately_without_touching_manual_lots(db, env):
+    seed(db, "fa_corr_swing_12h_1x")
+    symbol = "BTCUSDT"
+    model = commands.model_state(env)
+    model["targets"][symbol]["stop_price"] = "95"
+    client = Exchange(500, 5)
+    client.held[symbol] = Decimal(3)
+    client.protect = AsyncMock(side_effect=lambda order: {**order, "algoId": "123"})
+    rules = [rule(symbol)]
+    rules[0]["filters"].append({"filterType": "PRICE_FILTER", "tickSize": ".01"})
+    stop = asyncio.Event()
+    leader = AsyncMock()
+    leader.renew.return_value = True
+    gate = execution.ExecutionGate(leader, stop)
+
+    async def protect():
+        return await execution.maintain_stop(env, client, gate, await client.view(), rules, model,
+                                             {symbol: Decimal(2)}, commands.active_commands(env), symbol)
+
+    async def stop_after_claim():
+        if commands.active_commands(env):
+            stop.set()
+        return True
+
+    leader.renew.side_effect = stop_after_claim
+    assert not await protect()
+    client.protect.assert_not_awaited()
+    assert not commands.active_commands(env)
+    leader.renew.side_effect = None
+    gate = execution.ExecutionGate(leader, asyncio.Event())
+    assert await protect()
+    client.protect.assert_awaited_once()
+    assert Decimal(client.protect.await_args.args[0]["quantity"]) == 2
+    assert commands.active_commands(env)[0]["status"] == "ACCEPTED"
+
+
+@pytest.mark.parametrize("action, before, after", [
+    ("LEVERAGE", "SENDING", "QUEUED"), ("STOP", "CANCELING", "WORKING"),
+    ("STOP", "UNKNOWN", "UNKNOWN"), ("MARKET", "ACCEPTED", "ACCEPTED"),
+    ("LIQUIDATE", "SENDING", None), ("MARKET", "SENDING", None),
+])
+def test_release_unsent_is_scoped_to_the_claim(db, action, before, after):
+    now = utc_now()
+    with db() as session:
+        session.add(ContractExecution(id="local", environment="paper", symbol="BTCUSDT", action=action,
+                                      status=before, payload={}, created_at=now, updated_at=now))
+    commands.release_unsent("live", "local")
+    assert commands.active_commands("paper")[0]["status"] == before
+    commands.release_unsent("paper", "local")
+    rows = commands.active_commands("paper")
+    assert [row["status"] for row in rows] == ([] if after is None else [after])

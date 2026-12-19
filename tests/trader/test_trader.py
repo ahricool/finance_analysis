@@ -255,3 +255,20 @@ async def test_cache_eviction_keeps_required_symbols_and_pending_tasks():
     pending["in_flight"].set_result(None)
     _discard_finished_symbols(pending, cache, ("active", "has_position"))
     assert set(cache) == set(pending) == {"active", "has_position"}
+
+
+def test_daemon_database_waits_respect_explicit_libpq_options(monkeypatch):
+    import os
+    from finance_analysis.core.shutdown import configure_daemon_database
+
+    monkeypatch.delenv("PGCONNECT_TIMEOUT", raising=False)
+    monkeypatch.delenv("PGOPTIONS", raising=False)
+    configure_daemon_database()
+    assert os.environ["PGCONNECT_TIMEOUT"] == "10"
+    assert "lock_timeout=30000" in os.environ["PGOPTIONS"]
+    assert "statement_timeout=120000" in os.environ["PGOPTIONS"]
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "7")
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=60000")
+    configure_daemon_database()
+    assert os.environ["PGCONNECT_TIMEOUT"] == "7"
+    assert os.environ["PGOPTIONS"] == "-c statement_timeout=60000"

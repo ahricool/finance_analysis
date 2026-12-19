@@ -7,7 +7,7 @@ import logging
 import uuid
 from typing import Any
 
-from redis.exceptions import WatchError
+from redis.exceptions import RedisError, ResponseError, WatchError
 
 from finance_analysis.core import shutdown
 from finance_analysis.integrations.market_data.realtime_state.keys import LEADER_LOCK_KEY
@@ -140,6 +140,10 @@ class ElectedRedis:
         raise AttributeError(name)
 
 
+class CacheWriteError(RedisError):
+    """A confirmed cache error. The caller handles it without losing the daemon lease."""
+
+
 class _Pipeline:
     """Buffer ordinary commands until WATCH. Extend existing bar CAS transactions
     with the same watch, without splitting their read/modify/write sequence.
@@ -174,13 +178,19 @@ class _Pipeline:
         if leader.fenced or not leader.acquired:
             raise RuntimeError("Redis write rejected: lease fenced")
 
+    async def _contention(self):
+        # A confirmed abort can be caused by our own EXPIRE or by a successor.
+        if not await self.leader.renew():
+            raise RuntimeError("Redis write rejected: ownership changed")
+        raise CacheWriteError("Redis write contention")
+
     async def watch(self, *keys):
         if self.deadline is None:
             raise RuntimeError("WATCH requires a pipeline context")
         self.attempts += 1
-        if self.attempts > 3:
-            raise RuntimeError("Redis watch contention")
         async with asyncio.timeout_at(self.deadline):
+            if self.attempts > 3:
+                await self._contention()
             await self._guard(self.watched, keys)
             self.reading = True
 
@@ -248,8 +258,8 @@ class _Pipeline:
                         if self.attempts:
                             raise  # repository replans under its total context deadline
                         if attempt == 2:
-                            raise RuntimeError("Redis write contention") from exc
-        except WatchError:
+                            await self._contention()
+        except (WatchError, CacheWriteError):
             raise
         except Exception:
             self.leader.fence()
@@ -263,4 +273,9 @@ class _Pipeline:
             raise TimeoutError("Redis transaction deadline elapsed before EXEC")
         for name, args, kwargs in commands:
             getattr(pipe, name)(*args, **kwargs)
-        return await pipe.execute()
+        try:
+            return await pipe.execute()
+        except ResponseError as exc:
+            # EXEC returned an explicit command error. Other commands may have
+            # succeeded, so never retry the batch here. Lease errors stay fatal.
+            raise CacheWriteError("Redis cache command failed") from exc

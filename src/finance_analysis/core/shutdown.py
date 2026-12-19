@@ -4,11 +4,18 @@ import contextvars
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import logging
+import os
 import time
 
 logger = logging.getLogger(__name__)
 IO_SECONDS = 5.0
 DRAIN_WARNING_SECONDS = 15.0
+
+
+def configure_daemon_database():
+    """Limit libpq waits in these two CLI processes only. Explicit settings take precedence."""
+    os.environ.setdefault("PGCONNECT_TIMEOUT", "10")
+    os.environ.setdefault("PGOPTIONS", "-c lock_timeout=30000 -c statement_timeout=120000")
 
 
 class ServiceExecutor(ThreadPoolExecutor):
@@ -113,12 +120,17 @@ class Shutdown:
         self.request()
         while True:
             await asyncio.sleep(DRAIN_WARNING_SECONDS)
-            self.failed = True
-            pending = sorted(t.get_name() for t in asyncio.all_tasks() if t is not asyncio.current_task())
-            logger.error("%s unresolved drain (native or in-flight work may still run) stage=%s elapsed=%.1fs "
-                         "native_pending=%s pending=%s",
-                         self.name, self.stage, time.monotonic() - self.started,
-                         len(self.executor.pending) if self.executor else "unknown", pending)
+            # Elapsed time alone does not determine the final exit status.
+            pending = []
+            for task in asyncio.all_tasks():
+                if task is asyncio.current_task():
+                    continue
+                frames = task.get_stack(limit=1)
+                location = f"{frames[0].f_code.co_name}:{frames[0].f_lineno}" if frames else "unknown"
+                pending.append(f"{task.get_name()}({task.cancelling()})@{location}")
+            logger.warning("%s unresolved drain stage=%s elapsed=%.1fs native_pending=%s tasks(cancelling)=%s",
+                           self.name, self.stage, time.monotonic() - self.started,
+                           len(self.executor.pending) if self.executor else "unknown", sorted(pending))
 
     async def step(self, stage, operation):
         self.stage = stage

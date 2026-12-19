@@ -208,6 +208,8 @@ async def liquidity_loop(redis, client):
                 try:
                     books = await client.market_get("/fapi/v1/ticker/bookTicker")
                 except Exception as exc:
+                    if asyncio.current_task().cancelling():
+                        raise
                     error_status(exc)
                     books = []
                 for item in books:
@@ -215,6 +217,8 @@ async def liquidity_loop(redis, client):
                         try:
                             await cache_fresh(redis, item["symbol"], "book", book_snapshot(item), 60)
                         except (KeyError, ValueError):
+                            if asyncio.current_task().cancelling():
+                                raise
                             continue
                 for symbol in sorted(symbols):
                     if await redis.get(key(symbol, "depth-demand")):
@@ -222,7 +226,11 @@ async def liquidity_loop(redis, client):
                             item = await client.market_get("/fapi/v1/depth", {"symbol": symbol, "limit": 10})
                             await cache_fresh(redis, symbol, "depth", depth_snapshot(item), 15)
                         except Exception as exc:
+                            if asyncio.current_task().cancelling():
+                                raise
                             error_status(exc)
         except Exception as exc:
+            if asyncio.current_task().cancelling():
+                raise
             error_status(exc)
         await asyncio.sleep(max(1, 5 - (time.monotonic() - tick)))

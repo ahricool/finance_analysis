@@ -60,6 +60,16 @@ async def _claim(leader, fn, *args, **kwargs):
     return await asyncio.to_thread(claim)
 
 
+async def _admit_claimed(leader, env, key):
+    """Last check before exchange I/O. A lost/ambiguous lease leaves the claim for reconciliation."""
+    if await leader.renew():
+        return True
+    # The gate short-circuits on stop. Verify ownership before undoing a local reservation.
+    if key and isinstance(leader, ExecutionGate) and await leader.leader.renew():
+        await asyncio.to_thread(commands.release_unsent, env, key)
+    return False
+
+
 def millis():
     return time.time_ns() // 1_000_000
 
@@ -236,7 +246,7 @@ async def manual_leverage(env, client, leader, row, symbols, current):
     if current.get(row["symbol"]) == row["payload"]["leverage"]:
         await asyncio.to_thread(commands.transition, env, row["id"], "CONFIRMED")
         return
-    if not await leader.renew():
+    if not await _admit_claimed(leader, env, row["id"]):
         return
     try:
         response = await client.set_leverage(row["symbol"], row["payload"]["leverage"])
@@ -285,7 +295,7 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
             if not await _claim(leader, commands.claim_stop_cancel, env, client_algo_id):
                 continue
             claimed_stop = True
-        if not await leader.renew():
+        if not await _admit_claimed(leader, env, client_algo_id if claimed_stop else None):
             return False
         try:
             await client.cancel_stop(str(algo_id))
@@ -360,7 +370,7 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
         key = await _claim(leader, commands.claim_liquidation_order, env, trigger_tag, symbol, leg, payload)
         if not key:
             continue
-        if not await leader.renew():
+        if not await _admit_claimed(leader, env, key):
             return False
         try:
             result = await client.submit({**order, "newClientOrderId": key})
@@ -610,7 +620,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             key = await _claim(leader, commands.claim_order, env, model, symbol, leg, payload)
             if not key:
                 continue
-            if not await leader.renew():
+            if not await _admit_claimed(leader, env, key):
                 return False
             try:
                 result = await client.submit({**order, "newClientOrderId": key})
@@ -721,7 +731,7 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
         if not need_replace:
             return False
         if await _claim(leader, commands.claim_stop_cancel, env, current["id"]):
-            if not await leader.renew():
+            if not await _admit_claimed(leader, env, current["id"]):
                 return False
             try:
                 await client.cancel_stop(current["payload"]["exchange_id"])
@@ -749,7 +759,7 @@ async def maintain_stop(env, client, leader, view, rules, model, owned, pending,
         key = await _claim(leader, commands.claim_order, env, model, symbol, leg, payload, protection=True)
         if not key:
             return False
-        if not await leader.renew():
+        if not await _admit_claimed(leader, env, key):
             return False
         try:
             result = await client.protect({**order, "clientAlgoId": key})

@@ -99,6 +99,23 @@ def transition(env, key, status, reason=None, result=None, *, expected=None):
             row.payload = {**row.payload, **result}
 
 
+def release_unsent(env, key):
+    """Undo only a fresh claim refused before exchange I/O. Never called by reconciliation."""
+    with scope(env) as session:
+        row = session.get(Command, key, with_for_update=True)
+        if not row or row.environment != env or row.payload.get("reconcile_only"):
+            return
+        if row.action == "STOP" and row.status == "CANCELING":
+            row.status, row.updated_at = "WORKING", utc_now()
+        elif row.status == "SENDING":
+            if row.action == "LEVERAGE":
+                row.status, row.updated_at = "QUEUED", utc_now()
+            elif row.action in ("MARKET", "STOP", "LIQUIDATE"):
+                # These claims inserted a new reservation. Keeping a terminal row
+                # would consume its deterministic ID or a protection retry.
+                session.delete(row)
+
+
 def allocation_targets(allocation, mode):
     if mode == "flexible" and "flexible_targets" in allocation:
         return allocation["flexible_targets"]

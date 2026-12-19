@@ -107,7 +107,7 @@ class GracefulShutdown(unittest.TestCase):
     def test_unresolved_native_work_never_releases_early(self):
         for role, case in (("trader", "native-db"), ("streamer", "native-sdk"), ("streamer", "native-reader")):
             with self.subTest(case=case):
-                trace, _ = self.scenario(case, role, 1)
+                trace, _ = self.scenario(case, role, int(case == "native-sdk"))
                 finished = "thread-finished" if role == "trader" else "native-returned"
                 self.assertLess(trace.index("renewed"), trace.index(finished))
                 self.assertLess(trace.index(finished), trace.index("released"))
@@ -156,7 +156,8 @@ class GracefulShutdown(unittest.TestCase):
     def test_stop_or_lost_token_during_claim(self):
         for case, code in (("claim", 0), ("lost", 1)):
             trace, ledger = self.scenario(case, code=code)
-            self.assertEqual(ledger, [["original-id", "SENDING"]])
+            self.assertEqual(ledger, [] if case == "claim" else [["original-id", "SENDING"]])
+            self.assertEqual(trace.count("unsent"), int(case == "claim"))
             self.assertNotIn("original-id", trace)
 
     def test_stop_during_leverage_protection_or_cancel_claim(self):
@@ -164,6 +165,7 @@ class GracefulShutdown(unittest.TestCase):
             with self.subTest(case=case):
                 trace, _ = self.scenario(case)
                 self.assertEqual(trace.count("claimed"), 1)
+                self.assertEqual(trace.count("unsent"), 1)
                 self.assertNotIn("unexpected-write", trace)
                 self.assertIn("boundary-finished", trace)
 

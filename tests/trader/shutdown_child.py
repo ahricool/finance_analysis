@@ -34,7 +34,7 @@ class WatchConflict(Exception):
 def fixtures():
     for name in ("httpx", "requests", "websockets"):
         fake(name)
-    fake("redis.exceptions", RedisError=ConnectionError, WatchError=WatchConflict)
+    fake("redis.exceptions", RedisError=ConnectionError, ResponseError=ValueError, WatchError=WatchConflict)
     package("config")
     package("database")
     package("integrations.market_data").MarketDataService = object
@@ -79,7 +79,7 @@ def fixtures():
     fake("finance_analysis.crypto_strategy.risk", risk_summary=lambda env: {"liquidating": True},
          non_zero_positions=lambda rows: rows)
     fake("finance_analysis.crypto_strategy.commands", PENDING=("SENDING", "UNKNOWN"),
-         active_commands=lambda env: [], claim_liquidation_order=claim, transition=transition)
+         active_commands=lambda env: [], claim_liquidation_order=claim, transition=transition, release_unsent=release_unsent)
     fake("finance_analysis.trader.fill_alerts", dispatch=dispatch)
 
 
@@ -107,6 +107,13 @@ def claim(env, tag, symbol, leg, payload):
     if case == "lost":
         redis.strings[service.leader.key] = "successor"
     return "original-id"
+
+
+def release_unsent(env, ident):
+    assert redis.strings[service.leader.key] == service.leader.token
+    assert ident == "original-id"
+    ledger.execute("delete from commands where id=? and state='SENDING'", (ident,))
+    trace.append("unsent")
 
 
 def transition(env, ident, status, *args, **kwargs):

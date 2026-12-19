@@ -23,8 +23,10 @@ def main():
     from finance_analysis.config import load_env
     from finance_analysis.core.logging import setup_backend_logging
     from finance_analysis.core.paths import ensure_data_directories
+    from finance_analysis.core.shutdown import configure_daemon_database
 
     load_env()
+    configure_daemon_database()
     ensure_data_directories()
     setup_backend_logging(service="trader", log_prefix="trader")
     try:
