@@ -539,7 +539,7 @@ const scheduleTable = useTableSort(() => scheduledItems.value, (row, key) => {
                   <TableRow
                     v-for="job in scheduleTable.sorted"
                     :key="job.jobId"
-                    class="cursor-pointer"
+                    class="h-12 cursor-pointer"
                     @click="scheduledDetail = job"
                   >
                     <TableCell class="max-w-[16rem] truncate font-medium">
@@ -769,7 +769,7 @@ const scheduleTable = useTableSort(() => scheduledItems.value, (row, key) => {
                     <TableRow
                       v-for="run in runs"
                       :key="run.taskId"
-                      class="cursor-pointer"
+                      class="h-12 cursor-pointer"
                       @click="openRunDetail(run)"
                     >
                       <TableCell class="max-w-[16rem] truncate font-medium">
