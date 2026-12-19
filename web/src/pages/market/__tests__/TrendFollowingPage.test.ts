@@ -1,12 +1,14 @@
 import { setFieldSelect } from '../../../../tests/helpers/fieldSelect';
 import { createPinia, setActivePinia } from 'pinia';
 import { useMarketStore } from '@/stores/marketStore';
+import StockDetailDialog from '@/components/stocks/StockDetailDialog.vue';
 import { asRankingSnapshot } from '@/utils/rankingFeatures';
 import { exportExcel } from '@/utils/excelExport';
 import { marketDataApi } from '@/api/marketData';
 import TrendFragilityHistoryChart from '@/components/trend-following/TrendFragilityHistoryChart.vue';
 import TrendRankHistoryChart from '@/components/trend-following/TrendRankHistoryChart.vue';
-import { flushPromises, mount } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrendMarket, TrendSnapshot, TrendRankingSnapshot, TrendRankingResponse } from '@/types/trendFollowing';
 import { trendIndicatorDescriptions } from '@/components/trend-following/indicatorDescriptions';
@@ -18,6 +20,8 @@ const apiMocks = vi.hoisted(() => ({
   eventStudySummary: vi.fn().mockResolvedValue(null), eventStudyEvents: vi.fn(), transitions: vi.fn(), breadthHistory: vi.fn(), ranking: vi.fn(), candidates: vi.fn(), dates: vi.fn(), detail: vi.fn(), detailHistory: vi.fn(), run: vi.fn(), previewRanking: vi.fn(), previewDetail: vi.fn(), snapshotStatus: vi.fn(), previewStatus: vi.fn(),
 }));
 vi.mock('@/api/trendFollowing', () => ({ trendFollowingApi: apiMocks }));
+// TrendOpportunities uses the shared client directly.
+vi.mock('@/api', () => ({ default: { get: vi.fn().mockResolvedValue({ data: { items: [] } }) } }));
 vi.mock('vue-echarts', () => ({ default: { props: ['option'], template: '<div data-testid="rank-chart" />' } }));
 vi.mock('@/api/marketData', () => ({ marketDataApi: { forwardReturns: vi.fn().mockResolvedValue({ items: [] }), dailyBars: vi.fn().mockResolvedValue({ items: [] }) } }));
 
@@ -29,6 +33,16 @@ vi.mock('@/components/app/AppDatePicker.vue', () => ({
     template: '<label>{{ label }}<input data-testid="trend-date-input" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" /></label>',
   },
 }));
+
+function unmountPage(wrapper: VueWrapper) {
+  // Vue Test Utils clears only the root event history. Child viewport events retain
+  // the table DOM and the whole page across mounts, including the 800-row fixtures.
+  for (const table of wrapper.findAllComponents(InstrumentTable)) {
+    const events = table.emitted('viewport');
+    if (events) events.length = 0;
+  }
+  wrapper.unmount();
+}
 
 function snapshot(market: TrendMarket = 'CN'): TrendSnapshot {
   return {
@@ -55,7 +69,7 @@ function snapshot(market: TrendMarket = 'CN'): TrendSnapshot {
       ma10: 108, ma20: 105, ma10Slope: 0.012, ma20Slope: 0.01, trendCandidate: true,
       rawWeightedSlope: 0.01, weightedSlopePercentile: 95, weightedR2: 0.92,
       return5D: 0.04, return10D: 0.08, return20D: 0.12,
-      return10DPercentile: 92, return20DPercentile: 90,
+      return10dPercentile: 92, return20dPercentile: 90,
       drawdown20D: -0.03, rs5D: 0.02, rs10D: 0.04, rs20D: 0.05,
       breakout10D: true, breakout20D: true, breakoutDistance: 0.01, volumeRatio: 1.5,
       distanceFromMa20: 0.04, priorCompression: true, compressionBreakout: true, trendResume: false,
@@ -141,7 +155,43 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.get('[data-testid="trend-analysis-controls"]').find('[data-testid="trend-run-latest"]').exists()).toBe(mode === 'official');
     expect(toolbar.find('[data-testid="trend-date-input"]').exists()).toBe(mode === 'official');
     expect(toolbar.find('[data-testid="trend-date-readonly"]').exists()).toBe(mode === 'preview');
-    wrapper.unmount();
+    unmountPage(wrapper);
+  });
+
+  it('waits for shared preview context before accepting a period change on entry and market switches', async () => {
+    mockPreview({ ...ranking('CN'), status: 'completed', tradeDate: '2026-09-10',
+      previewTime: '2026-09-10T06:00:00Z', snapshots: [snapshot()] });
+    const { routeLocationKey } = await import('vue-router');
+    const wrapper = mount(TrendFollowingPage, { global: {
+      plugins: [createPinia()], provide: { [routeLocationKey as symbol]: { query: {} } },
+    } });
+    const period20 = () => wrapper.get('[data-testid="trend-period"]').findAll('button')[1]!;
+    try {
+      expect(period20().attributes('disabled')).toBeDefined();
+      await flushPromises();
+      expect(wrapper.find('[data-testid="trend-date-readonly"]').exists()).toBe(true);
+      const us = { ...ranking('US'), status: 'completed', tradeDate: '2026-09-11',
+        previewTime: '2026-09-11T18:00:00Z', snapshots: [snapshot('US')] };
+      mockPreview(us);
+      let finish!: () => void;
+      apiMocks.previewStatus.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(us); }));
+      useMarketStore().market = 'US';
+      await flushPromises();
+      expect(wrapper.find('[data-testid="trend-date-input"]').exists()).toBe(true);
+      expect(period20().attributes('disabled')).toBeDefined();
+      await period20().trigger('click');
+      expect(apiMocks.previewStatus).toHaveBeenCalledTimes(2);
+      finish();
+      await flushPromises();
+      expect(wrapper.get('[data-testid="trend-date-readonly"]').text()).toContain('2026-09-11');
+      expect(period20().attributes('disabled')).toBeUndefined();
+      await period20().trigger('click');
+      await flushPromises();
+      expect(apiMocks.previewRanking).toHaveBeenLastCalledWith('US', 20);
+      expect(wrapper.get('[data-testid="research-mode-preview"]').attributes('disabled')).toBeUndefined();
+    } finally {
+      unmountPage(wrapper);
+    }
   });
 
   it('keeps the historical opportunity context mounted when only the trend period changes', async () => {
@@ -161,7 +211,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.getComponent({ name: 'TrendOpportunities' }).vm).toBe(instance);
     expect(opportunities.props()).toEqual(before);
     expect(wrapper.get('[data-testid="trend-date-input"]').element).toHaveProperty('value', '2026-08-27');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('keeps shared Preview and opportunities when a selected period has no Preview payload', async () => {
@@ -183,7 +233,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(opportunities.props()).toEqual(before);
     expect(wrapper.get('[data-testid="trend-date-readonly"]').text()).toContain('2026-09-10');
     expect(wrapper.get('[data-testid="research-mode-preview"]').attributes('disabled')).toBeUndefined();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('never requests removed tables even when their endpoints would time out', async () => {
@@ -203,7 +253,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.text()).not.toMatch(/历史策略研究|趋势状态变更|连接上游服务超时/);
     expect(wrapper.findAll('[data-testid="trend-row"]')).toHaveLength(1);
     expect(wrapper.find('[data-testid="trend-opportunities"]').exists()).toBe(true);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('selects a newer preview from metadata without downloading official ranking', async () => {
@@ -219,7 +269,64 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await flushPromises();
     expect(apiMocks.ranking).toHaveBeenCalledOnce();
     expect(wrapper.get('[data-testid="trend-date-input"]').element).toHaveProperty('value', '2026-08-28');
-    wrapper.unmount();
+    unmountPage(wrapper);
+  });
+
+  it.each(['success', 'failure'])('keeps preview visible after a superseded official %s', async outcome => {
+    mockPreview({ ...ranking('CN'), status: 'completed', tradeDate: '2026-09-10',
+      previewTime: '2026-09-10T06:00:00Z', snapshots: [{ ...snapshot(), tradeDate: '2026-09-10', name: '预演标的' }] });
+    let finish!: () => void;
+    apiMocks.ranking.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve(ranking('CN')) : reject(new Error('过期正式请求失败'));
+    }));
+    const wrapper = mount(TrendFollowingPage);
+    await flushPromises();
+    const switchMode = async (mode: string) => {
+      await wrapper.get(`[data-testid="research-mode-${mode}"]`).trigger('click');
+      await flushPromises();
+    };
+    expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('预演标的');
+    await switchMode('official');
+    expect(wrapper.find('[data-testid="trend-row"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="research-trade-date"]').text()).not.toContain('2026-09-10');
+    await switchMode('preview');
+    expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('预演标的');
+    finish();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('预演标的');
+    expect(wrapper.text()).not.toContain('过期正式请求失败');
+    expect(wrapper.get('[data-testid="research-trade-date"]').text()).toContain('2026-09-10');
+    await switchMode('official');
+    expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('平安银行');
+    await switchMode('preview');
+    await switchMode('official');
+    expect(apiMocks.ranking).toHaveBeenCalledTimes(2);
+    expect(apiMocks.previewRanking).toHaveBeenCalledOnce();
+    unmountPage(wrapper);
+  });
+
+  it('keeps the newest request loading when an earlier official request finishes', async () => {
+    mockPreview({ ...ranking('CN'), status: 'completed', tradeDate: '2026-09-10',
+      previewTime: '2026-09-10T06:00:00Z', snapshots: [snapshot()] });
+    const pending: (() => void)[] = [];
+    apiMocks.ranking.mockImplementation(() => new Promise(resolve => {
+      pending.push(() => resolve(ranking('CN')));
+    }));
+    const wrapper = mount(TrendFollowingPage);
+    await flushPromises();
+    for (const mode of ['official', 'preview', 'official']) {
+      await wrapper.get(`[data-testid="research-mode-${mode}"]`).trigger('click');
+      await flushPromises();
+    }
+    expect(pending).toHaveLength(2);
+    pending[0]!();
+    await flushPromises();
+    expect(wrapper.find('[data-slot="skeleton"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="trend-row"]').exists()).toBe(false);
+    pending[1]!();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('平安银行');
+    unmountPage(wrapper);
   });
 
   it('falls back to official loading if mode metadata fails without hiding usable data', async () => {
@@ -231,7 +338,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(apiMocks.ranking).toHaveBeenCalledOnce();
     expect(apiMocks.previewRanking).not.toHaveBeenCalled();
     expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('平安银行');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('shows preview when no official snapshot exists', async () => {
@@ -241,7 +348,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await flushPromises();
     expect(apiMocks.ranking).not.toHaveBeenCalled();
     expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('平安银行');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('switches complete strategy periods, ignores stale rankings, and carries the period into detail', async () => {
@@ -268,7 +375,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await wrapper.get('[data-testid="trend-row"]').get('[data-testid="row-research"]').trigger('click');
     await flushPromises();
     await vi.waitFor(() => expect(apiMocks.detail).toHaveBeenLastCalledWith('FORTY.US', 'CN', 60, '2026-08-28', 40));
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('renders all sections once with independent filters, search, sorting and shared drawer', async () => {
@@ -307,7 +414,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
       await flushPromises();
     }
     expect(apiMocks.detail).toHaveBeenCalledTimes(3);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it.each(['official', 'preview'] as const)('searches all snapshot stocks in Box/MR defaults in %s mode', async mode => {
@@ -348,7 +455,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
       expect(wrapper.get(`[data-testid="${kind}-search-scope"]`).text()).not.toContain('正在搜索');
       await search.setValue('');
     }
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('keeps explicit Box/MR state filters effective during search', async () => {
@@ -370,7 +477,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
       await filters.findAll('button').find(button => button.text() === defaultLabel)!.trigger('click');
       expect(wrapper.get(`[data-testid="${kind}-row"]`).attributes('data-code')).toBe('NONE.US');
     }
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('shows independent MR rows and keeps Preview out of Event Study', async () => {
@@ -390,7 +497,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(apiMocks.eventStudySummary).not.toHaveBeenCalled();
     expect(apiMocks.transitions).not.toHaveBeenCalled();
     expect(apiMocks.eventStudyEvents).not.toHaveBeenCalled();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('switches Box opportunities, sorts quality, filters forming, and reuses detail', async () => {
@@ -425,7 +532,28 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.get('[data-testid="box-row"]').text()).toContain('整理中');
     expect(wrapper.findAll('[data-testid="trend-row"]')).toHaveLength(6);
     expect(wrapper.findAll('th').some(th => th.text().includes('Alpha 排名'))).toBe(true);
-    wrapper.unmount();
+    unmountPage(wrapper);
+  });
+
+  it('sorts and exports the displayed distance above the box high, with missing values last', async () => {
+    const items = [.02, 0, null, -.01].map((distanceToBoxHighPct, i) => ({
+      ...rankingSnapshot(), code: `BOX${i}.US`, features: { boxState: 'BOX_READY', distanceToBoxHighPct },
+    }));
+    apiMocks.ranking.mockResolvedValueOnce({ ...ranking('CN'), items });
+    const wrapper = mount(TrendFollowingPage);
+    await flushPromises();
+    const header = wrapper.get('[data-testid="box-section"]').findAll('th button').find(b => b.text() === '距箱顶')!;
+    const distances = () => wrapper.findAll('[data-testid="box-row"]').map(row => row.get('[data-column="distanceToBoxHighPct"]').text());
+    await header.trigger('click');
+    expect(distances()).toEqual(['1.0%', '0.0%', '-2.0%', '—']);
+    await header.trigger('click');
+    expect(distances()).toEqual(['-2.0%', '0.0%', '1.0%', '—']);
+    await wrapper.get('[data-testid="box-export-excel"]').trigger('click');
+    await flushPromises();
+    const [, , columns, rows] = vi.mocked(exportExcel).mock.calls.at(-1)!;
+    const column = columns.findIndex(c => c.label === '距箱顶');
+    expect(rows.map(row => row[column])).toEqual([-.02, 0, .01, null]);
+    unmountPage(wrapper);
   });
 
   it('renders Box Preview through the same adapter and drawer with provisional volume', async () => {
@@ -445,7 +573,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await flushPromises();
     await vi.waitFor(() => expect(document.body.querySelector('[data-testid="trend-box-structure"]')?.textContent).toContain('88.0'));
     expect(apiMocks.detail).not.toHaveBeenCalled();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('keeps old snapshots usable and shows missing Box detail as dashes', async () => {
@@ -457,7 +585,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(section.textContent).toContain('—');
     expect(section.textContent).not.toContain('NaN');
     expect(wrapper.findAll('[data-testid="box-row"]')).toHaveLength(0);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it.each(['WATCHING', 'WEAKENING', 'BROKEN'] as const)('shows risk sizing independently of %s and NONE Entry', async state => {
@@ -471,7 +599,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     for (const text of ['建议仓位', '20.0%', '建议止损', '-5.0%', '止损价格', '23.75', '账户风险预算', '1.0%', 'ATR 主导', '当前无有效 Entry']) {
       expect(card.textContent).toContain(text);
     }
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it.each([null, undefined])('handles old or unavailable risk sizing: %s', async riskSizing => {
@@ -483,7 +611,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await wrapper.get('[data-testid="trend-row"]').get('[data-testid="row-research"]').trigger('click');
     await flushPromises();
     expect(document.body.querySelector('[data-testid="trend-risk-sizing"]')!.textContent).toContain('此快照暂无风险建议');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('exports loaded ranking values without requesting data and recovers from export failure', async () => {
@@ -502,7 +630,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await wrapper.get('[data-testid="trend-export-excel"]').trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-testid="trend-export-excel"]').attributes('disabled')).toBeUndefined();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it.each([true, false])('exports volume with provisional=%s without mislabeling intraday volume', async (provisional) => {
@@ -522,7 +650,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(volumeIndex).toBeGreaterThan(-1);
     expect(rows[0]![volumeIndex]).toBe(provisional ? null : 1.2);
     expect(rows[0]![versionIndex]).toBe('V3');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('keeps scoring groups separate from explain signals and blanks missing V3 qualities', async () => {
@@ -535,7 +663,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.get('[data-column="alphaTrendContribution"]').text()).toBe('—');
     expect(wrapper.get('[data-column="priorCompression"]').text()).toBe('是');
     expect(wrapper.get('[data-column="signedEfficiencyRatio10D"]').text()).toBe('—');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('shows entry timing, keeps Alpha default order and sorts Entry independently', async () => {
@@ -554,7 +682,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     const header = wrapper.findAll('button').find(button => button.text().includes('买点质量分'))!;
     await header.trigger('click');
     expect(wrapper.findAll('[data-testid="trend-row"]')[0]!.attributes('data-code')).toBe('B.US');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('shows em dashes for null ranking scalars and keeps them last in both sort directions', async () => {
@@ -587,7 +715,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(order()).toEqual(['HIGH.US', 'LOW.US', 'MISSING.US']);
     await click('相对强弱');
     expect(order()).toEqual(['LOW.US', 'HIGH.US', 'MISSING.US']);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('toggles the ranking chart with Enter and Space and retains row focus', async () => {
@@ -601,7 +729,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await row.trigger('keydown', { key: ' ' });
     expect(row.attributes('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(row.element);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it.each([
@@ -630,7 +758,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(first().text()).toContain(lowFirst);
     expect(wrapper.findAll('[data-testid="trend-row"]').map(row => row.text()).join()).not.toContain('MISSING');
     expect(apiMocks.detail).not.toHaveBeenCalled();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('shows V3 path explanation and contributions in the drawer', async () => {
@@ -653,7 +781,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(detail.textContent).toContain('95.0');
     expect(detail.textContent).toContain('1.06');
     expect(document.querySelector('[data-testid="trend-alpha-contributions"]')!.textContent).toContain('32.0 分');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('virtualizes the full ranking without pagination and sorts the whole result', async () => {
@@ -688,7 +816,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.findAll('[data-testid="trend-row"]')).toHaveLength(28);
     expect(wrapper.get('[data-testid="trend-ranking-count"]').text()).toContain('800 / 800');
     expect(apiMocks.ranking).toHaveBeenCalledTimes(1);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('filters by state on the full dataset before virtualization', async () => {
@@ -721,7 +849,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await click('趋势破坏');
     expect(wrapper.get('[data-testid="trend-ranking-count"]').text()).toContain('133 / 800');
     expect(wrapper.findAll('[data-testid="trend-row"]')[0]!.text()).toContain('STATE797');
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('requests only the selected historical date and preserves it for detail and refresh', async () => {
@@ -740,11 +868,11 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(apiMocks.candidates).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="trend-row"]').get('[data-testid="row-research"]').trigger('click');
     await flushPromises();
-    expect(apiMocks.detail).toHaveBeenLastCalledWith('000001.SZ', 'CN', 60, '2026-08-27', 10);
+    await vi.waitFor(() => expect(apiMocks.detail).toHaveBeenLastCalledWith('000001.SZ', 'CN', 60, '2026-08-27', 10));
     await wrapper.get('[data-testid="trend-refresh"]').trigger('click');
     await flushPromises();
     expect(apiMocks.ranking).toHaveBeenLastCalledWith('CN', '2026-08-27', 10);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('requests rankings without waiting for the dates response', async () => {
@@ -756,7 +884,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     resolveDates({ market: 'CN', latest: '2026-08-28', items: ['2026-08-28'] });
     await flushPromises();
     expect(wrapper.findAll('[data-testid="trend-row"]')).toHaveLength(1);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('sorts ranking locally in both directions and displays rank trends with nulls last', async () => {
@@ -800,6 +928,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(trends[0]!.text()).toContain('5D');
     expect(trends[2]!.text()).toContain('—');
     expect(apiMocks.ranking).toHaveBeenCalledTimes(1);
+    unmountPage(wrapper);
   });
 
   it('renders CN scope, regime, ranking, trend state in a compact desktop table', async () => {
@@ -821,6 +950,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.text()).toContain('脆弱性');
     expect(wrapper.find('[aria-label="查看 市场得分 说明"]').exists()).toBe(true);
     expect(wrapper.find('[aria-label="查看 Alpha 得分 说明"]').exists()).toBe(true);
+    unmountPage(wrapper);
   });
 
   it('renders market, lifecycle, transition and significant mover changes', async () => {
@@ -850,6 +980,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.get('[data-testid="trend-changes-scroll"]').classes()).toEqual(
       expect.arrayContaining(['max-h-[32rem]', 'overflow-y-auto']),
     );
+    unmountPage(wrapper);
   });
 
 
@@ -901,10 +1032,11 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     ]);
     expect(wrapper.text()).toContain('美股趋势池');
     expect(wrapper.text()).toContain('Apple');
+    unmountPage(wrapper);
   });
 
   it('opens a centered dialog with ranking chart, risk metrics and history', async () => {
-    mount(TrendFollowingPage, { attachTo: document.body });
+    const wrapper = mount(TrendFollowingPage, { attachTo: document.body });
     await flushPromises();
     (document.body.querySelector('[data-testid="trend-row"] [data-testid="row-research"]') as HTMLElement).click();
     await flushPromises();
@@ -921,9 +1053,11 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(document.body.textContent).toContain('Weighted slope 10D');
     expect(document.body.textContent).toContain('Return 2D / 5D / 10D');
     expect(document.body.textContent).toContain('5D / 10D Breakout');
+    expect(dialog.textContent).toContain('92.0 / 90.0');
     expect(document.body.textContent).not.toContain('55D');
     expect(dialog.textContent).not.toContain('60D');
     expect(document.body.querySelector('[data-testid="trend-history"]')).not.toBeNull();
+    unmountPage(wrapper);
   });
 
   it('runs latest data without sending the selected snapshot date', async () => {
@@ -932,6 +1066,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await wrapper.get('[data-testid="trend-run-latest"]').trigger('click');
     await flushPromises();
     expect(apiMocks.run).toHaveBeenCalledWith('CN', undefined, 10);
+    unmountPage(wrapper);
   });
 
   it('keeps every control in the snapshot action bar the same height', async () => {
@@ -943,6 +1078,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
       wrapper.get('[data-testid="trend-run-latest"]'),
     ];
     controls.forEach(control => expect(control.classes()).toContain('h-10'));
+    unmountPage(wrapper);
   });
 
   it('renders empty and error states', async () => {
@@ -950,7 +1086,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     const errored = mount(TrendFollowingPage);
     await flushPromises();
     expect(errored.text()).toContain('snapshot missing');
-    errored.unmount();
+    unmountPage(errored);
     apiMocks.ranking.mockResolvedValueOnce({ ...ranking('CN'), items: [], candidates: [] });
     apiMocks.candidates.mockResolvedValueOnce({ market: 'CN', tradeDate: '2026-08-28', summary: ranking('CN'), items: [] });
     const empty = mount(TrendFollowingPage);
@@ -958,6 +1094,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(empty.text()).toContain('暂无趋势快照');
     expect(empty.text()).not.toContain('暂无策略候选');
     expect(empty.text()).not.toContain('趋势观察');
+    unmountPage(empty);
   });
 
   it('uses preview snapshots for ranking without a separate observation table', async () => {
@@ -993,6 +1130,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await flushPromises();
     expect(apiMocks.candidates).not.toHaveBeenCalled();
     expect(wrapper.find('[data-testid="trend-run-latest"]').exists()).toBe(true);
+    unmountPage(wrapper);
   });
 
   it('keeps preview latest while loading official history for charts', async () => {
@@ -1045,7 +1183,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(chartHistory.map(row => row.isPreview)).toEqual([false, true]);
     expect(wrapper.getComponent(TrendFragilityHistoryChart).props('history')).toEqual(chartHistory);
     expect(dialog.querySelector('[data-testid="trend-history"]')?.textContent).not.toContain('2026-09-10');
-
+    unmountPage(wrapper);
   });
 
   it('shows lifecycle with age and keeps age sorting in the ranking table', async () => {
@@ -1071,6 +1209,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(order()).toEqual(['B.US', 'A.US', 'C.US', 'D.US']);
     await header!.trigger('click');
     expect(order()).toEqual(['C.US', 'A.US', 'B.US', 'D.US']);
+    unmountPage(wrapper);
   });
 
 
@@ -1099,7 +1238,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(apiMocks.previewStatus).toHaveBeenCalledTimes(3);
     expect(apiMocks.previewRanking).toHaveBeenCalledTimes(2);
     expect(apiMocks.breadthHistory).toHaveBeenCalledTimes(6);
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it.each(['failed', 'incomplete'])('shows %s Preview metadata without downloading rows', async (status) => {
@@ -1111,7 +1250,7 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     await flushPromises();
     expect(wrapper.get('[data-testid="research-preview-reason"]').text()).toContain('预演数据不完整');
     expect(apiMocks.previewRanking).not.toHaveBeenCalled();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
   it('keeps the ranking and candidates when the breadth request fails', async () => {
@@ -1124,7 +1263,32 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(wrapper.get('[data-testid="trend-breadth"]').text()).toContain('重试趋势广度');
     expect(wrapper.findAll('[data-testid="trend-row"]')).toHaveLength(1);
     expect(wrapper.text()).toContain('平安银行');
-    wrapper.unmount();
+    unmountPage(wrapper);
+  });
+
+  it('does not open the initial deep link after a preview and official round trip', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router');
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/source', component: TrendFollowingPage }] });
+    await router.push('/source?market=CN&symbol=000001.SZ&tradeDate=2026-08-28');
+    await router.isReady();
+    mockPreview({ ...ranking('CN'), status: 'completed', previewTime: '2026-08-28T06:00:00Z', snapshots: [snapshot()] });
+    let finish!: () => void;
+    apiMocks.ranking.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(ranking('CN')); }));
+    const wrapper = mount(TrendFollowingPage, { global: { plugins: [router, createPinia()], stubs: { StockDetailDialog: true } } });
+    try {
+      await flushPromises();
+      for (const mode of ['preview', 'official']) {
+        await wrapper.get(`[data-testid="research-mode-${mode}"]`).trigger('click');
+        await flushPromises();
+      }
+      expect(apiMocks.ranking).toHaveBeenCalledTimes(2);
+      finish();
+      await flushPromises();
+      expect(wrapper.getComponent(StockDetailDialog).props('stock')).toBeNull();
+      expect(wrapper.get('[data-testid="trend-row"]').text()).toContain('平安银行');
+    } finally {
+      unmountPage(wrapper);
+    }
   });
 
   it('opens a dated official source link without switching to Preview', async () => {
@@ -1137,60 +1301,56 @@ describe('TrendFollowingPage', { timeout: 30_000 }, () => {
     expect(apiMocks.ranking).toHaveBeenCalledWith('CN', '2026-08-28', 10);
     expect(apiMocks.detail).toHaveBeenCalledWith('000001.SZ', 'CN', 60, '2026-08-28', 10);
     expect(apiMocks.previewRanking).not.toHaveBeenCalled();
-    wrapper.unmount();
+    unmountPage(wrapper);
   });
 
-});
+  it.each(['strong', '.font-mono'])('opens market data from ranking identity %s and trend research from its shortcut', async target => {
+    const wrapper = mount(TrendFollowingPage, { attachTo: document.body });
+    await flushPromises();
+    await wrapper.get('[data-testid="trend-row"]').get(target).trigger('click');
+    await flushPromises();
+    await vi.dynamicImportSettled();
+    expect(document.body.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe('行情');
+    expect(apiMocks.detail).not.toHaveBeenCalled();
+    expect(marketDataApi.dailyBars).toHaveBeenCalled();
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    (dialog.querySelector('[data-slot="dialog-close"]') as HTMLElement).click();
+    await flushPromises();
+    await wrapper.get('[data-testid="trend-row"]').get('[data-testid="row-research"]').trigger('click');
+    await flushPromises();
+    expect(document.body.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe('趋势');
+    unmountPage(wrapper);
+  });
 
-
-it.each(['strong', '.font-mono'])('opens market data from ranking identity %s and trend research from its shortcut', async target => {
-  vi.clearAllMocks();
-  document.body.innerHTML = '';
-  const wrapper = mount(TrendFollowingPage, { attachTo: document.body });
-  await flushPromises();
-  await wrapper.get('[data-testid="trend-row"]').get(target).trigger('click');
-  await flushPromises();
-  await vi.dynamicImportSettled();
-  expect(document.body.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe('行情');
-  expect(apiMocks.detail).not.toHaveBeenCalled();
-  expect(marketDataApi.dailyBars).toHaveBeenCalled();
-  const dialog = document.body.querySelector('[role="dialog"]')!;
-  (dialog.querySelector('[data-slot="dialog-close"]') as HTMLElement).click();
-  await flushPromises();
-  await wrapper.get('[data-testid="trend-row"]').get('[data-testid="row-research"]').trigger('click');
-  await flushPromises();
-  expect(document.body.querySelector('[role="tab"][data-state="active"]')?.textContent).toBe('趋势');
-  wrapper.unmount();
-});
-
-it('keeps all Entry routes visible, sorts them independently and exports their status and reasons', async () => {
-  apiMocks.ranking.mockResolvedValueOnce({ ...ranking('CN'), items: [
-    { ...rankingSnapshot(), code: 'BOTH.US', name: '双重确认', rank: 1, entryType: 'BREAKOUT_AND_PULLBACK', entryScore: 88,
-      features: { entryVersion: 2, entryBreakoutScore: 88, entryBreakoutStatus: 'CONFIRMED', entryBreakoutReason: '突破确认',
-        entryMa5Score: 85, entryMa5Status: 'CONFIRMED', entryMa5Reason: '回踩收回' } },
-    { ...rankingSnapshot(), code: 'WAIT.US', name: '等待样本', rank: 2, entryType: 'NONE', entryScore: 92,
-      features: { entryVersion: 2, entryMa5Score: 92, entryMa5Status: 'PULLING_BACK', entryMa5Reason: '尚未收回支撑' } },
-  ] });
-  const wrapper = mount(TrendFollowingPage); await flushPromises();
-  expect(wrapper.get('[data-code="BOTH.US"] [data-column="entryType"]').text()).toContain('突破 + 回踩');
-  expect(wrapper.get('[data-code="BOTH.US"] [data-column="entryMa5Status"]').text()).toContain('回踩收回');
-  expect(wrapper.get('[data-code="WAIT.US"] [data-column="entryMa5Score"]').text()).toBe('92.0');
-  expect(wrapper.get('[data-code="WAIT.US"] [data-column="entryMa5Status"]').text()).toContain('回踩中');
-  const header = (text: string) => wrapper.findAll('th').find(th => th.text().includes(text))!.get('button');
-  await header('MA5 回踩质量').trigger('click');
-  expect(wrapper.findAll('[data-testid="trend-row"]')[0]!.attributes('data-code')).toBe('WAIT.US');
-  await header('MA5 回踩状态').trigger('click');
-  expect(wrapper.findAll('[data-testid="trend-row"]')[0]!.attributes('data-code')).toBe('BOTH.US');
-  await wrapper.get('[data-testid="trend-export-excel"]').trigger('click'); await flushPromises();
-  const [, , columns, rows] = vi.mocked(exportExcel).mock.calls.at(-1)!;
-  const scoreIndex = columns.findIndex(c => c.label === 'MA5 回踩质量');
-  const stateIndex = columns.findIndex(c => c.label === 'MA5 回踩状态');
-  const reasonIndex = columns.findIndex(c => c.label === 'MA5 回踩状态原因');
-  expect(rows[0]![scoreIndex]).toBe(85);
-  expect(rows[0]![stateIndex]).toBe('已确认');
-  expect(rows[0]![reasonIndex]).toBe('回踩收回');
-  expect(rows[1]![scoreIndex]).toBe(92);
-  expect(rows[1]![stateIndex]).toBe('回踩中');
-  expect(rows.every(row => row.length === columns.length)).toBe(true);
-  wrapper.unmount();
+  it('keeps all Entry routes visible, sorts them independently and exports their status and reasons', async () => {
+    apiMocks.ranking.mockResolvedValueOnce({ ...ranking('CN'), items: [
+      { ...rankingSnapshot(), code: 'BOTH.US', name: '双重确认', rank: 1, entryType: 'BREAKOUT_AND_PULLBACK', entryScore: 88,
+        features: { entryVersion: 2, entryBreakoutScore: 88, entryBreakoutStatus: 'CONFIRMED', entryBreakoutReason: '突破确认',
+          entryMa5Score: 85, entryMa5Status: 'CONFIRMED', entryMa5Reason: '回踩收回' } },
+      { ...rankingSnapshot(), code: 'WAIT.US', name: '等待样本', rank: 2, entryType: 'NONE', entryScore: 92,
+        features: { entryVersion: 2, entryMa5Score: 92, entryMa5Status: 'PULLING_BACK', entryMa5Reason: '尚未收回支撑' } },
+    ] });
+    const wrapper = mount(TrendFollowingPage); await flushPromises();
+    expect(wrapper.get('[data-code="BOTH.US"] [data-column="entryType"]').text()).toContain('突破 + 回踩');
+    expect(wrapper.get('[data-code="BOTH.US"] [data-column="entryMa5Status"]').text()).toContain('回踩收回');
+    expect(wrapper.get('[data-code="WAIT.US"] [data-column="entryMa5Score"]').text()).toBe('92.0');
+    expect(wrapper.get('[data-code="WAIT.US"] [data-column="entryMa5Status"]').text()).toContain('回踩中');
+    const header = (text: string) => wrapper.findAll('th').find(th => th.text().includes(text))!.get('button');
+    await header('MA5 回踩质量').trigger('click');
+    expect(wrapper.findAll('[data-testid="trend-row"]')[0]!.attributes('data-code')).toBe('WAIT.US');
+    await header('MA5 回踩状态').trigger('click');
+    expect(wrapper.findAll('[data-testid="trend-row"]')[0]!.attributes('data-code')).toBe('BOTH.US');
+    await wrapper.get('[data-testid="trend-export-excel"]').trigger('click'); await flushPromises();
+    const [, , columns, rows] = vi.mocked(exportExcel).mock.calls.at(-1)!;
+    const scoreIndex = columns.findIndex(c => c.label === 'MA5 回踩质量');
+    const stateIndex = columns.findIndex(c => c.label === 'MA5 回踩状态');
+    const reasonIndex = columns.findIndex(c => c.label === 'MA5 回踩状态原因');
+    expect(rows[0]![scoreIndex]).toBe(85);
+    expect(rows[0]![stateIndex]).toBe('已确认');
+    expect(rows[0]![reasonIndex]).toBe('回踩收回');
+    expect(rows[1]![scoreIndex]).toBe(92);
+    expect(rows[1]![stateIndex]).toBe('回踩中');
+    expect(rows.every(row => row.length === columns.length)).toBe(true);
+    unmountPage(wrapper);
+  });
 });

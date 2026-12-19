@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
+import FieldSelect from '@/components/forms/FieldSelect.vue';
+import { useTimezoneStore } from '@/stores/timezoneStore';
 import OptionsPanel from '../OptionsPanel.vue';
 import { optionsIntelligenceApi } from '@/api/optionsIntelligence';
 import { tasksApi } from '@/api/tasks';
@@ -7,6 +10,14 @@ vi.mock('@/api/optionsIntelligence', () => ({ optionsIntelligenceApi: { detail: 
 vi.mock('@/api/tasks', () => ({ tasksApi: { getTaskRunDetail: vi.fn() } }));
 const mock = vi.mocked(optionsIntelligenceApi.detail);
 const score = { value: null, method: 'initial_absolute_rules', confidence: 'low', evidenceCount: 0, reason: 'insufficient_protection_demand_evidence' };
+function contract(expiration: string, symbol: string, dataSource = 'yfinance') {
+  return { symbol, expiration, optionType: 'put', strike: 100, multiplier: 100, bid: 2, ask: 3,
+    bidSize: null, askSize: null, volume: 100, openInterest: 100, oiDate: null, iv: null,
+    delta: null, gamma: null, theta: null, vega: null, spread: 0.4, volumeOi: 1,
+    quoteStatus: 'quote_timestamp_unknown', quoteTimestamp: null, dataSource, feedType: 'delayed',
+    observedAt: '2026-10-07T18:00:00Z', notes: [], limitations: [], risk: score, volumePercentile: null, baselineDays: 0,
+    premiumEstimate: null, premiumVolume: null, events: [] };
+}
 const stubs = { OptionsCharts: true, OptionStrategyPanel: true, RouterLink: true };
 async function openData(wrapper: ReturnType<typeof mount>) {
   await wrapper.get('[data-testid="options-data-tab"]').trigger('mousedown', { button: 0, ctrlKey: false });
@@ -38,6 +49,50 @@ describe('OptionsPanel', () => {
     expect(mock).toHaveBeenCalledWith('AAPL.US', { view: 'official', tradeDate: undefined });
     wrapper.unmount();
   });
+  it.each([
+    ['exact_expiry', '实际30D到期日'],
+    ['total_variance_interpolation', '两侧期限总方差插值'],
+    [undefined, '计算方法未知'],
+  ])('labels the actual 30D IV calculation method %s', async (iv30dMethod, label) => {
+    mock.mockResolvedValueOnce({ symbol: 'AAPL.US', latest: { symbol: 'AAPL.US', status: 'ready',
+      scores: null, limitations: [], iv30D: 0.3, iv30dMethod, ivSource: [] },
+    dailyHistory: [], events: [], analyses: [], reason: null });
+    const wrapper = mount(OptionsPanel, { props: { symbol: 'AAPL.US' }, global: { stubs } });
+    await openData(wrapper);
+    expect(wrapper.text()).toContain(`标准30D IV来源 N/A · ${label}`);
+    wrapper.unmount();
+  });
+  it('shows benchmark identities and formats OI evidence times in the selected timezone', async () => {
+    const knownAt = '2026-10-07T18:00:00Z';
+    const evidence = { contractSymbol: 'AAPL261009P00100000', eventType: 'OI_BUILDUP_CONFIRMED',
+      value: 100, severity: 75, evidenceGrade: 'B', source: 'yfinance', feedType: 'delayed', dataTime: knownAt,
+      direction: 'oi_structure', explanation: '', confidence: 'medium', reference: { oiDate: '2026-10-07', knownAt } };
+    mock.mockResolvedValueOnce({ symbol: 'AAPL.US', latest: { symbol: 'AAPL.US', status: 'ready',
+      scores: null, limitations: [], events: [evidence] }, dailyHistory: [], analyses: [], reason: null,
+      events: [{ id: 1, symbol: 'AAPL.US', eventType: evidence.eventType, contractSymbol: evidence.contractSymbol,
+        tradeDate: '2026-10-07', occurredAt: knownAt, updatedAt: knownAt, dataSource: 'yfinance', feedType: 'delayed',
+        initialEvidence: evidence, latestEvidence: evidence, validation: {},
+        evaluation: { status: 'partial', benchmarks: { 'SPY.US': [{ days: 1, value: 0 }] } } }] });
+    const pinia = createPinia();
+    const timezone = useTimezoneStore(pinia);
+    const originalTimezone = timezone.displayTimezone;
+    timezone.setDisplayTimezone('Asia/Shanghai');
+    const wrapper = mount(OptionsPanel, { props: { symbol: 'AAPL.US' }, global: {
+      plugins: [pinia], stubs: { ...stubs, StockIdentity: true },
+    } });
+    await openData(wrapper);
+    expect(wrapper.get('stock-identity-stub').attributes('code')).toBe('SPY.US');
+    expect(wrapper.text()).toContain('1D 0.00%');
+    expect(wrapper.text()).toContain('OI 日期 2026-10-07');
+    expect(wrapper.text()).toContain('可知时间 2026/10/08 02:00');
+    timezone.setDisplayTimezone('America/New_York');
+    await flushPromises();
+    expect(wrapper.text()).toContain('可知时间 2026/10/07 14:00');
+    expect(wrapper.text()).not.toContain(knownAt);
+    timezone.setDisplayTimezone(originalTimezone);
+    await flushPromises();
+    wrapper.unmount();
+  });
   it('clears stale results when switching symbols', async () => {
     mock.mockResolvedValue({ symbol: 'AAPL.US', latest: null, dailyHistory: [], events: [], analyses: [], reason: '尚未采集 AAPL' });
     const wrapper = mount(OptionsPanel, { props: { symbol: 'AAPL.US' }, global: { stubs } });
@@ -49,15 +104,56 @@ describe('OptionsPanel', () => {
     expect(wrapper.text()).not.toContain('尚未采集 AAPL');
     wrapper.unmount();
   });
+  it('selects an available data source for each expiry and keeps a valid selection', async () => {
+    const early = contract('2026-10-09', 'AAPL261009P00100000', 'alpaca');
+    const shared = contract('2026-10-16', 'AAPL261016P00100000');
+    const last = contract('2026-10-23', 'AAPL261023P00100000');
+    mock.mockResolvedValueOnce({ symbol: 'AAPL.US', latest: { symbol: 'AAPL.US', status: 'ready', scores: null,
+      contracts: [last, shared, early, { ...shared, dataSource: 'alpaca' }], limitations: [] },
+    dailyHistory: [], events: [], analyses: [], reason: null });
+    const wrapper = mount(OptionsPanel, { props: { symbol: 'AAPL.US' }, global: { stubs } });
+    await openData(wrapper);
+    const field = (label: string) => wrapper.findAllComponents(FieldSelect).find(f => f.props('label') === label)!;
+    const source = () => field('数据来源（独立报价）').props('modelValue');
+    expect(source()).toBe('alpaca');
+    expect(wrapper.text()).toContain(early.symbol);
+    field('到期日').vm.$emit('update:modelValue', shared.expiration);
+    await flushPromises();
+    expect(source()).toBe('alpaca');
+    expect(wrapper.text()).toContain(shared.symbol);
+    field('到期日').vm.$emit('update:modelValue', last.expiration);
+    await flushPromises();
+    expect(source()).toBe('yfinance');
+    expect(wrapper.text()).toContain(last.symbol);
+    wrapper.unmount();
+  });
+  it('formats the observed time in the contract dialog and explains excluded premiums', async () => {
+    const row = { ...contract('2026-10-09', 'AAPL261009P00100000', 'alpaca'), quoteStatus: 'stale_quote',
+      quoteTimestamp: '2026-10-06T19:00:00Z', notes: ['premium_excluded_quote_outside_session_or_future'] };
+    mock.mockResolvedValueOnce({ symbol: 'AAPL.US', latest: { symbol: 'AAPL.US', status: 'ready',
+      scores: null, contracts: [row], limitations: [] }, dailyHistory: [], events: [], analyses: [], reason: null });
+    const pinia = createPinia();
+    const timezone = useTimezoneStore(pinia);
+    const originalTimezone = timezone.displayTimezone;
+    timezone.setDisplayTimezone('Asia/Shanghai');
+    const wrapper = mount(OptionsPanel, { props: { symbol: 'AAPL.US' }, global: { stubs, plugins: [pinia] } });
+    await openData(wrapper);
+    await wrapper.findAll('button').find(b => b.text().includes(row.symbol))!.trigger('click');
+    await flushPromises();
+    const dialog = () => document.body.querySelector('[role="dialog"]')?.textContent;
+    expect(dialog()).toContain('alpaca · 2026/10/08 02:00');
+    timezone.setDisplayTimezone('America/New_York');
+    await flushPromises();
+    expect(dialog()).toContain('alpaca · 2026/10/07 14:00');
+    expect(wrapper.text()).toContain('报价跨交易日或晚于计算时点，未用于估算权利金');
+    timezone.setDisplayTimezone(originalTimezone);
+    await flushPromises();
+    wrapper.unmount();
+  });
   it('moves expiry selection to the available chain after a refresh', async () => {
     const detail = (expiration: string, symbol: string) => ({ symbol: 'AAPL.US', latest: {
       symbol: 'AAPL.US', status: 'warming_up', scores: { bearishDemand: score, unusualActivity: score, liquidityRisk: score },
-      contracts: [{ symbol, expiration, optionType: 'put', strike: 100, multiplier: 100, bid: 2, ask: 3,
-        bidSize: null, askSize: null, volume: 100, openInterest: 100, oiDate: null, iv: null,
-        delta: null, gamma: null, theta: null, vega: null, spread: 0.4, volumeOi: 1,
-        quoteStatus: 'quote_timestamp_unknown', quoteTimestamp: null, dataSource: 'yfinance', feedType: 'delayed',
-        observedAt: '', notes: [], limitations: [], risk: score, volumePercentile: null, baselineDays: 0,
-        premiumEstimate: null, premiumVolume: null, events: [] }], limitations: [], events: [], termStructure: [], skewTerms: [],
+      contracts: [contract(expiration, symbol)], limitations: [], events: [], termStructure: [], skewTerms: [],
     }, dailyHistory: [], events: [], analyses: [], reason: null });
     mock.mockResolvedValueOnce(detail('2026-10-09', 'AAPL261009P00100000'))
       .mockResolvedValueOnce(detail('2026-10-16', 'AAPL261016P00100000'));

@@ -4,7 +4,7 @@ import InstrumentRow from '@/components/market-data/instrument-table/InstrumentR
 import FieldSelect from '@/components/forms/FieldSelect.vue';
 import { useMarket } from '@/composables/useMarket';
 import { formatRank } from '@/utils/rank';
-import { formatFixed, formatPercent } from '@/utils/number';
+import { formatFixed, formatPercent, isFiniteNumber } from '@/utils/number';
 import StockLink from '@/components/stocks/StockLink.vue';
 import StockDetailDialog from '@/components/stocks/StockDetailDialog.vue';
 import type { StockDetailContext } from '@/components/stocks/detail/types';
@@ -61,8 +61,9 @@ const candidates = ref<ETFMomentumSnapshot[]>([]);
 const exits = ref<ETFMomentumSnapshot[]>([]);
 const changes = ref<ETFRankingChanges | null>(null);
 const marketSnapshot = ref<ETFMarketRotationSnapshot | null>(null);
-const summary = ref({ tradeDate: '', universeSize: 0, dataReadyCount: 0, dataCoverage: 0,
+const emptySummary = () => ({ tradeDate: '', universeSize: 0, dataReadyCount: 0, dataCoverage: 0,
   rankableSize: 0, rankableCoverage: 0, generatedAt: null as string | null, warnings: [] as string[] });
+const summary = ref(emptySummary());
 const selectedDate = ref('');
 const availableDates = ref<string[]>([]);
 const loading = ref(true);
@@ -101,6 +102,7 @@ const previewInfo = computed(() => previewPayload.value ?? previewStatus.value);
 const officialLatest = shallowRef<ETFRankingResponse | null>(null);
 const officialSelected = shallowRef<ETFRankingResponse | null>(null);
 let generation = 0;
+let datesGeneration = 0;
 const rankHistoryRefreshKey = ref(0);
 
 const previewAvailable = computed(() => previewStatus.value != null);
@@ -159,7 +161,8 @@ const changeGroups = computed(() => [
   { labelKey: 'newCooling' as const, items: changes.value?.newCooling ?? [], variant: 'warning' as const, transition: 'state' as const },
 ]);
 const previewChangeGroups = computed(() => {
-  const diff = diffPreviewActionChanges(items.value, officialLatest.value?.items ?? []);
+  if (!officialLatest.value) return [];
+  const diff = diffPreviewActionChanges(items.value, officialLatest.value.items);
   return [
     { labelKey: 'newBuy' as const, items: diff.newBuys, variant: 'success' as const },
     { labelKey: 'newExit' as const, items: diff.newExits, variant: 'destructive' as const },
@@ -188,9 +191,9 @@ function actionVariant(action: ETFAction | null): 'default' | 'success' | 'warni
   if (action === 'EXIT') return 'destructive'; return 'outline';
 }
 function correlationText(item: ETFMomentumSnapshot) {
-  const value = item.diagnostics?.correlation as { status?: string; max_with_universe?: number | null } | undefined;
-  if (!value || value.status !== 'ready' || value.max_with_universe == null) return '相关性数据不足';
-  return `最高相关性 ${(value.max_with_universe * 100).toFixed(0)}%`;
+  const value = item.diagnostics?.correlation;
+  if (value?.status !== 'ready' || !isFiniteNumber(value.maxWithUniverse)) return '相关性数据不足';
+  return `最高相关性 ${formatPercent(value.maxWithUniverse, { digits: 0 })}`;
 }
 function changeTransition(change: ETFChange, transition: 'action' | 'state') {
   if (transition === 'action') return `${change.previousAction ?? 'NEW'} → ${change.currentAction}`;
@@ -206,13 +209,17 @@ function vsOfficial(item: ETFMomentumSnapshot) {
   const rankDelta = item.rank != null && baseline.rank != null ? baseline.rank - item.rank : null;
   return { scoreDelta, rankDelta, previousRank: baseline.rank };
 }
+function clearRanking() {
+  summary.value = emptySummary();
+  items.value = [];
+  candidates.value = [];
+  exits.value = [];
+  changes.value = null;
+  marketSnapshot.value = null;
+}
 function applyPreviewPayload(payload: ETFPreviewResponse | null) {
   if (!payload) {
-    items.value = [];
-    candidates.value = [];
-    exits.value = [];
-    changes.value = null;
-    marketSnapshot.value = null;
+    clearRanking();
     return;
   }
   summary.value = {
@@ -267,14 +274,22 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean } 
   const requestedMarket = market.value;
   const requestedDate = selectedDate.value || undefined;
   const autoSelectMode = options.autoSelectMode === true;
+  if (dataMode.value === 'official' && requestedDate && requestedDate !== summary.value.tradeDate) {
+    clearRanking();
+    loading.value = true;
+  }
   refreshing.value = !loading.value;
   error.value = null;
   const auxiliary = refreshDates || !availableDates.value.length;
   const refreshVisiblePreview = refreshDates && dataMode.value === 'preview';
   // Auxiliaries update independently; a slow/failed preview must not block official data.
-  if (auxiliary) void etfRotationApi.dates(requestedMarket).then(result => {
-    if (current === generation) availableDates.value = result.items;
-  }).catch(() => undefined);
+  if (auxiliary) {
+    // Dates belong to the market and remain valid across mode switches.
+    const datesRequest = ++datesGeneration;
+    void etfRotationApi.dates(requestedMarket).then(result => {
+      if (datesRequest === datesGeneration && requestedMarket === market.value) availableDates.value = result.items;
+    }).catch(() => undefined);
+  }
   const previewTask = auxiliary ? refreshPreviewStatus(refreshVisiblePreview) : Promise.resolve();
   try {
     const ranking = await etfRotationApi.ranking(requestedMarket, requestedDate);
@@ -304,11 +319,9 @@ async function load(refreshDates = false, options: { autoSelectMode?: boolean } 
       const parsed = getParsedApiError(reason);
       // No official snapshot yet — show empty ranking, not a hard error.
       error.value = parsed.status === 404 ? null : parsed;
-      items.value = [];
-      candidates.value = [];
-      exits.value = [];
-      changes.value = null;
       officialSelected.value = null;
+      if (dataMode.value === 'preview') await showPreview();
+      else clearRanking();
     }
   } finally {
     if (current === generation) {
@@ -321,12 +334,18 @@ function selectDataMode(mode: ResearchDataMode) {
   if (mode === dataMode.value) return;
   if (mode === 'preview' && !previewAvailable.value) return;
   modeChosenByUser.value = true;
+  // A mode switch supersedes any pending history request, including errors and loading flags.
+  generation++;
   dataMode.value = mode;
+  loading.value = false;
+  refreshing.value = false;
+  error.value = null;
+  clearRanking();
   if (mode === 'preview') {
     void showPreview();
     return;
   }
-  if (officialSelected.value) applyOfficialRanking(officialSelected.value);
+  if (officialSelected.value?.tradeDate === selectedDate.value) applyOfficialRanking(officialSelected.value);
   else void load(false, { autoSelectMode: false });
 }
 const detailInitialTab = ref<'overview' | 'etf'>('etf');
@@ -346,10 +365,9 @@ watch(market, () => {
   officialSelected.value = null;
   officialLatest.value = null;
   resetPreview();
-  items.value = [];
-  candidates.value = [];
-  exits.value = [];
-  changes.value = null;
+  clearRanking();
+  dataMode.value = 'official';
+  loading.value = true;
   availableDates.value = [];
   selected.value = null;
   modeChosenByUser.value = false;
@@ -364,8 +382,11 @@ onMounted(async () => {
   try { if (typeof route?.query?.tradeDate === 'string') date = parseDate(route.query.tradeDate).toString(); } catch { /* Ignore invalid links. */ }
   const entryMarket = market.value;
   if (date) { selectedDate.value = date; dataMode.value = 'official'; modeChosenByUser.value = true; }
-  await load(true, { autoSelectMode: !date });
-  if (!entryDisposed && symbol && date && market.value === entryMarket && selectedDate.value === date) {
+  const initialLoad = load(true, { autoSelectMode: !date });
+  const entryGeneration = generation;
+  await initialLoad;
+  if (entryDisposed || generation !== entryGeneration || dataMode.value !== 'official') return;
+  if (symbol && date && market.value === entryMarket && selectedDate.value === date) {
     await openDetail({ code: symbol });
   }
 });
@@ -604,7 +625,13 @@ onMounted(async () => {
         </CardHeader>
         <CardContent>
           <p
-            v-if="!previewHasChanges"
+            v-if="!officialLatest"
+            class="text-sm text-muted-foreground"
+          >
+            缺少正式收盘基线，暂不可比较
+          </p>
+          <p
+            v-else-if="!previewHasChanges"
             class="text-sm text-muted-foreground"
           >
             暂无相对上次正式收盘的新变化

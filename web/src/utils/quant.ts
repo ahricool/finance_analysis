@@ -1,4 +1,4 @@
-import { formatFixed, formatPercent as formatRatioPercent } from '@/utils/number';
+import { formatFixed, formatPercent as formatRatioPercent, isFiniteNumber } from '@/utils/number';
 export function formatScore(value: number | null | undefined, digits = 2): string {
   return formatFixed(value, { digits });
 }
@@ -40,8 +40,8 @@ export function isTrainableModelKey(value: string): value is TrainableModelKey {
 
 export function primaryMetricValue(modelKey: string, metrics: Record<string, unknown>): number | null {
   const key = modelKey === 'time_series_lgbm' ? 'rocAuc' : 'dailyRankIcMean';
-  const value = metrics[key] ?? metrics.rankIc;
-  return typeof value === 'number' ? value : null;
+  const value = metrics[key];
+  return isFiniteNumber(value) ? value : null;
 }
 
 export function secondaryMetricValue(modelKey: string, metrics: Record<string, unknown>): number | null {

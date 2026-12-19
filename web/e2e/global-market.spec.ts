@@ -110,7 +110,9 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(control).toHaveAttribute('data-state', 'checked');
     await expect(thumb).toHaveAttribute('data-state', 'checked');
     await expect.poll(async () => (await thumb.boundingBox())!.x).toBeGreaterThan(before!.x + 10);
-    const brand = await page.getByRole('button', { name: '今天', exact: true }).evaluate(el => getComputedStyle(el).backgroundColor);
+    const brand = await page.getByTestId('desktop-main-nav').locator('[aria-current="page"]')
+      .evaluate(el => getComputedStyle(el, '::after').backgroundColor);
+    expect(brand).not.toBe('rgba(0, 0, 0, 0)');
     await expect(control).toHaveCSS('background-color', brand);
     expect(await thumb.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(brand);
     await page.goto('/profile/info');

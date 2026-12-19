@@ -59,11 +59,17 @@ async function refresh() {
     const result = await liveTradeApi.snapshot();
     if (!stopped) { snapshot.value = result; control.value = result.control; failed.value = false; }
   } catch (err) {
-    if (!stopped) { error.value = getParsedApiError(err); failed.value = true; control.value = null; }
+    if (stopped) return;
+    error.value = getParsedApiError(err);
+    failed.value = true;
+    confirmingEnable.value = false;
+    const actual = await liveTradeApi.control().catch(() => null);
+    if (!stopped) control.value = actual;
   } finally { loading.value = false; }
 }
 async function changeControl(value: boolean) {
   if (updating.value || loading.value || control.value == null) return;
+  if (value && (!connected.value || control.value.liquidating)) return;
   updating.value = true;
   error.value = null;
   try {

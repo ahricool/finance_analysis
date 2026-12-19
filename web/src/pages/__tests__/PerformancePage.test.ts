@@ -43,6 +43,22 @@ describe('绩效分析', () => {
     expect(report.mock.calls[1][0].start).toMatch(/T0[45]:00/);
     wrapper.unmount();
   });
+  it.each([
+    ['paper', '各仓首次开仓权益'],
+    ['live', '各仓首次开仓权益'],
+    ['simulation', '参考本金'],
+    ['backtest', '参考本金'],
+  ])('explains the cost and contribution denominator for %s', async (environment, basis) => {
+    vi.spyOn(api, 'catalog').mockResolvedValue([strategy]);
+    vi.spyOn(api, 'report').mockResolvedValue({
+      ...result, environments: [environment], reports: [{ ...result.reports[0]!, environment, base: 1000, cost_drag: 0.01 }],
+    });
+    const wrapper = mount(PerformancePage, { global: { plugins: [createPinia()], stubs: { Curves: true } } });
+    await flushPromises(); await vi.advanceTimersByTimeAsync(250); await flushPromises();
+    expect(wrapper.text()).toContain(`逐笔成本按${basis}折算`);
+    expect(wrapper.text()).toContain(`收益贡献按${basis}逐笔折算后相加`);
+    wrapper.unmount();
+  });
   it('sorts the entire dataset first with null last both ways', async () => {
     const rows = [...Array.from({length:13},(_,i) => ({ pnl:i })),{pnl:null}];
     const wrapper = mount(PerformanceTable, {props:{rows,columns:{pnl:'收益'}}});

@@ -14,7 +14,7 @@ function row(overrides: Partial<IndustrySnapshot> = {}): IndustrySnapshot {
     tradeDate: '2026-09-16', industryCode: '881101.TI', industryName: '半导体', state: 'STRONG', close: 100,
     strengthRank: 1, strengthScore: 88, ret1D: 0.01, ret5D: 0.03, ret10D: 0.04, ret20D: 0.05,
     rs5D: 0.01, rs10D: 0.02, rs20D: 0.03, rankChange1D: 2, rankChange3D: 5, rankChange5D: null,
-    previous5DReturn: 0.01, momentumAcceleration5D: 0.02, accelerationPercentile: 80, turnoverRatio5D: 1.5,
+    previous5dReturn: 0.01, momentumAcceleration5D: 0.02, accelerationPercentile: 80, turnoverRatio5D: 1.5,
     upRatio: 0.7, aboveMa5Ratio: 0.8, aboveMa20Ratio: 0.9, equalWeightReturn: 0.01,
     constituentCount: 10, dailyValidCount: 10, ma5ValidCount: 10, aboveMa5Count: 8, ma20ValidCount: 10, aboveMa20Count: 9,
     upCount: 7, downCount: 2, flatCount: 1,

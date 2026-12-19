@@ -1,3 +1,4 @@
+import camelcaseKeys from 'camelcase-keys';
 import apiClient from './index';
 import { toCamelCase } from './utils';
 
@@ -36,7 +37,7 @@ export interface OptionMetrics {
   symbol: string; name?: string | null; status: string; tradeDate?: string; observedAt?: string; computedAt?: string;
   refreshStatus?: string; refreshReason?: string; failureSource?: string;
   underlyingPrice?: number | null; scores: OptionScores | null; evidenceGrade?: string; confidence?: string;
-  historyDays?: number; iv30D?: number | null; iv30DMethod?: string; ivPercentile?: number | null; ivSampleCount?: number;
+  historyDays?: number; iv30D?: number | null; iv30dMethod?: string | null; ivPercentile?: number | null; ivSampleCount?: number;
   volumeHistoryDays?: number; volatilityComparison?: string;
   ivSource?: string[]; rv20D?: number | null; ivRvRatio?: number | null; skew30D?: number | null; skewChange?: number | null;
   putCallVolumeRatio?: number | null; volumeSource?: string | null;
@@ -75,9 +76,11 @@ export const optionsIntelligenceApi = {
     return toCamelCase((await apiClient.get(base, { params: { view: selection?.view, trade_date: selection?.tradeDate } })).data);
   },
   async detail(symbol: string, selection?: OptionsSelection): Promise<OptionsDetail> {
-    return toCamelCase((await apiClient.get(`${base}/${encodeURIComponent(symbol)}`, { params: {
+    const { data } = await apiClient.get(`${base}/${encodeURIComponent(symbol)}`, { params: {
       view: selection?.view, trade_date: selection?.tradeDate,
-    } })).data);
+    } });
+    // Event benchmark keys are canonical US symbols, not field names.
+    return camelcaseKeys(data, { deep: true, exclude: [/\.US$/] }) as OptionsDetail;
   },
   async refresh(symbol: string, explain = false, selection?: OptionsSelection): Promise<{ taskId: string; status: string }> {
     return toCamelCase((await apiClient.post(`${base}/${encodeURIComponent(symbol)}/${explain ? 'explain' : 'refresh'}`,

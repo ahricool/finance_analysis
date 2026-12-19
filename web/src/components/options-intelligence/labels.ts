@@ -14,6 +14,7 @@ export const reasonLabels: Record<string, string> = {
   insufficient_protection_demand_evidence: '保护需求证据不足', valid_delta_bracket_unavailable: '有效 Delta 数据不足',
   oi_as_of_unknown: 'OI 数据日期未知，无法次日确认', volume_session_inferred: '成交量交易日结合最后成交日期推定',
   volume_session_unknown_or_stale: '成交量日期未知或属于其他交易日，未参与当日评分',
+  premium_excluded_quote_outside_session_or_future: '报价跨交易日或晚于计算时点，未用于估算权利金',
   multiplier_unverified_premium_unavailable: '合约乘数未确认，无法计算权利金',
   iv_timestamp_unknown: 'IV 时间未知，仅作低频链参考', indicative_modified_quotes_delayed_trades: 'Indicative 报价经过修改，成交延迟',
   greeks_unavailable: '当前数据源不提供 Greeks，25Δ Skew 无法计算', iv_unavailable: '当前数据源不提供 IV',

@@ -27,7 +27,7 @@ async function setup(page: Page) {
     else body={...summary,items:[],dates:[]};
     await route.fulfill({json:body});
   });
-  await page.goto('http://127.0.0.1:4173/research/trend-following');
+  await page.goto('/research/trend-following');
   await page.getByTestId('trend-opportunities').waitFor();
   await page.getByTestId('trend-opportunities').scrollIntoViewIfNeeded();
   return requested;

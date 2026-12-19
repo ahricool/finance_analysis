@@ -596,7 +596,7 @@ function badgeVariant(value: string | null): 'default' | 'success' | 'warning' |
               :label="periodText('Return Percentile 10D / 20D')"
               :description="descriptions.returnPercentile"
               wrap
-            /><strong class="block">{{ score(detail.latest.features.return10DPercentile) }} / {{ score(detail.latest.features.return20DPercentile) }}</strong>
+            /><strong class="block">{{ score(detail.latest.features.return10dPercentile) }} / {{ score(detail.latest.features.return20dPercentile) }}</strong>
           </div>
           <div>
             <IndicatorLabel

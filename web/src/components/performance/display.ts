@@ -5,6 +5,7 @@ export const environments: Record<string, string> = {
   all: '全部环境', simulation: '本地模拟', paper: 'Binance Demo', live: '真实交易', backtest: '历史回测',
 };
 const modes: Record<string, string> = { fixed: '固定', flexible: '灵活', unknown: '模式未知' };
+export const contributionBasis = (s: Series) => s.environment === 'paper' || s.environment === 'live' ? '各仓首次开仓权益' : '参考本金';
 export const version = (s: Series) => s.version === '未知' ? '版本未知' : s.version;
 export const label = (s: Series) => [environments[s.environment], s.mode === 'fixed' && s.environment === 'backtest' ? '固定 1×' : modes[s.mode], s.period ? '#' + s.period : ''].filter(Boolean).join(' · ');
 export const instrument = (t: Trade) => t.name ? t.symbol + ' - ' + t.name : t.symbol;
