@@ -38,7 +38,12 @@ def _ledger_number(value: Decimal | str | int | float, label: str, *, allow_zero
     if not number.is_finite() or number < 0 or (not allow_zero and not number) or number >= Decimal("1e20"):
         lower_bound = "大于或等于" if allow_zero else "大于"
         raise PortfolioError(f"{label}必须{lower_bound} 0 且小于 1e20")
-    if number != number.quantize(Decimal("1e-8")):
+    try:
+        fits_scale = number == number.quantize(Decimal("1e-8"))
+    except InvalidOperation:
+        # Rounding a 20-digit integer part up can exceed Decimal's 28-digit precision.
+        fits_scale = False
+    if not fits_scale:
         raise PortfolioError(f"{label}最多支持 8 位小数")
     return number if number else Decimal("0")
 

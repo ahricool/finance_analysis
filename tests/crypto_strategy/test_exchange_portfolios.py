@@ -823,6 +823,38 @@ async def test_open_position_confirms_new_setting_before_hold_add_or_trim(db, mo
     assert any(r["action"] == "LEVERAGE" and r["status"] == "CONFIRMED" for r in commands.recent(env))
 
 
+@pytest.mark.parametrize("side,stop", [(1, ".05"), (-1, "200.01")])
+def test_stop_trigger_respects_contract_price_bounds_after_rounding(side, stop):
+    contract = rule("BTCUSDT")
+    contract["filters"][1].update(minPrice=".1", maxPrice="200")
+    with pytest.raises(ValueError, match="价格范围"):
+        execution._rounded_stop_trigger(contract, stop, side)
+    assert execution._rounded_stop_trigger(contract, ".099", 1) == Decimal(".1")
+    assert execution._rounded_stop_trigger(contract, "200.001", -1) == Decimal("200")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+@pytest.mark.parametrize("side,stop", [(1, "99.999"), (-1, "100.001")])
+async def test_leverage_only_change_rechecks_rounded_stop_with_held_direction(db, env, side, stop):
+    symbol = "QQQUSDT"
+    stamp = seed(db, TRADFI, holdings=((symbol, side),))
+    client = Exchange(1000, 1)
+    assert await cycle(env, client)
+    with db() as session:
+        session.add(FuturesContract(symbol=symbol, category="ETF"))
+        commands.control(session, env).leverage_mode = "flexible"
+        session.get(SimulationAccount, TRADFI).allocation = {"revision": stamp + 1, "targets": {symbol: {
+            "weight": str(side * Decimal(".05")), "leverage": 2, "price": "100", "stop_price": stop}}}
+    client.leverage_brackets = AsyncMock(return_value={"symbol": symbol, "brackets": [
+        {"notionalFloor": 0, "notionalCap": 100000, "initialLeverage": 20}]})
+    assert not await cycle(env, client)
+    client.set_leverage.assert_not_awaited()
+    client.leverage_brackets.assert_not_awaited()
+    assert client.held[symbol] == side and len(client.orders) == 1
+    assert any(row["action"] == "CHECK" for row in commands.recent(env))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("env", ["paper", "live"])
 async def test_lower_leverage_trims_first_when_collateral_is_insufficient(db, monkeypatch, env):

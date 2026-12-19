@@ -72,6 +72,39 @@ def test_missing_previous_close_only_disables_daily_metrics():
     assert Decimal(result["unrealized_pnl_pct"]) == 30
 
 
+@pytest.mark.parametrize("trade,quantity", [("open", 100), ("add", 110), ("sell", 90)])
+def test_quote_before_latest_trade_day_only_hides_day_pnl(monkeypatch, trade, quantity):
+    service = _service()
+    account = next(a for a in service.ensure_accounts(3) if a["market"] == "CN")
+    first = service.buy(
+        3, account_id=account["id"], symbol="600519.SH", quantity=100, price=13,
+        executed_at=NOW if trade == "open" else NOW - timedelta(days=2),
+    )
+    if trade == "add":
+        service.buy(3, account_id=account["id"], symbol="600519.SH", quantity=10, price=13, executed_at=NOW)
+    elif trade == "sell":
+        service.sell(3, position_id=first["id"], quantity=10, price=13, executed_at=NOW)
+    monkeypatch.setattr(valuation, "utc_now", lambda: NOW)
+    old_quote = quote(quote_time=NOW - timedelta(days=1))
+    feed = SimpleNamespace(get_realtime_quotes=lambda symbols: SimpleNamespace(data={"600519.SH": old_quote}))
+    row = valuation.portfolio_summary(3, "CN", service=service, market_data=feed)["positions"][0]
+    assert row["day_pnl"] is None
+    assert row["quote_status"] == "delayed"
+    assert Decimal(row["change_amount"]) == 3
+    assert Decimal(row["market_value"]) == quantity * 13
+    assert Decimal(row["unrealized_pnl"]) == 0
+
+
+@pytest.mark.parametrize("trade_offset,expected", [(timedelta(days=-1), 30), (timedelta(minutes=15), 10)])
+def test_weekend_keeps_friday_pnl_including_same_new_york_day_trade_after_utc_midnight(trade_offset, expected):
+    friday = datetime(2026, 1, 16, 23, 50, tzinfo=timezone.utc)
+    trade_at = friday + trade_offset
+    item = {"market": "US", "quantity": Decimal(10), "average_cost": Decimal(12), "updated_at": trade_at}
+    buy = {"side": "BUY", "quantity": Decimal(10), "price": Decimal(12), "executed_at": trade_at}
+    result = valuation.position_valuation(item, quote(quote_time=friday), [buy], now=friday + timedelta(days=1))
+    assert Decimal(result["day_pnl"]) == expected
+
+
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "unavailable", 0])
 def test_nonfinite_price_and_previous_close_are_unavailable_independently(bad):
     item = {"market": "CN", "quantity": Decimal(100), "average_cost": Decimal(10)}
@@ -113,20 +146,33 @@ def test_evening_us_trade_counts_on_the_quote_day_after_utc_midnight(monkeypatch
     assert Decimal(row["day_pnl"]) == 10
 
 
-def test_slow_quote_fetch_keeps_fact_snapshot_time_for_client_ordering(monkeypatch):
+def test_generation_time_is_after_quote_fetch_and_before_slow_snapshot_read(monkeypatch):
     service = _service()
     account = next(a for a in service.ensure_accounts(3) if a["market"] == "CN")
     service.buy(
         3, account_id=account["id"], symbol="600519.SH", quantity=1, price=10, executed_at=NOW - timedelta(days=1)
     )
-    times = iter([NOW, NOW + timedelta(seconds=15)])
-    monkeypatch.setattr(valuation, "utc_now", lambda: next(times))
+    clock = NOW - timedelta(seconds=15)
+    read_snapshot = service.read_snapshot
+
+    def quotes(symbols):
+        nonlocal clock
+        clock = NOW
+        return SimpleNamespace(data={"600519.SH": quote()})
+
+    def slow_read(*args, **kwargs):
+        nonlocal clock
+        result = read_snapshot(*args, **kwargs)
+        clock += timedelta(seconds=91)
+        return result
+
+    monkeypatch.setattr(valuation, "utc_now", lambda: clock)
+    monkeypatch.setattr(service, "read_snapshot", slow_read)
     result = valuation.portfolio_summary(
         3,
         "CN",
         service=service,
-        market_data=SimpleNamespace(
-            get_realtime_quotes=lambda symbols: SimpleNamespace(data={"600519.SH": quote()}),
-        ),
+        market_data=SimpleNamespace(get_realtime_quotes=quotes),
     )
     assert result["generated_at"] == valuation.utc_isoformat(NOW)
+    assert result["positions"][0]["quote_status"] == "delayed"

@@ -36,8 +36,12 @@ def test_cash_replacement_and_removed_deposit_withdraw(client):
 
 def test_invalid_cash_and_account_rejected(client):
     http, account_id = client
-    for payload in [{"account_id": account_id, "amount": "-1"}, {"account_id": account_id, "amount": "NaN"},
-                    {"account_id": 999, "amount": "100"}]:
+    for payload in [
+        {"account_id": account_id, "amount": "-1"},
+        {"account_id": account_id, "amount": "NaN"},
+        {"account_id": account_id, "amount": "99999999999999999999.999999999"},
+        {"account_id": 999, "amount": "100"},
+    ]:
         assert http.patch("/holdings/cash", json={"operation_id": str(uuid4()), **payload}).status_code == 400
 
 
@@ -57,7 +61,10 @@ def test_trade_numbers_are_finite_positive_and_fit_storage_without_rounding(clie
     position = http.post("/holdings/buy", json={**buy, "operation_id": str(uuid4())}).json()
     sell = {"position_id": position["id"], "quantity": "1", "price": "4"}
     for route, payload in [("buy", buy), ("sell", sell)]:
-        for value in ("", "abc", "NaN", "sNaN", "Infinity", "0", "-1", "1e20", "1e-9", "2.000000001"):
+        for value in (
+            "", "abc", "NaN", "sNaN", "Infinity", "0", "-1", "1e20", "1e-9", "2.000000001",
+            "99999999999999999999.999999999",
+        ):
             response = http.post(f"/holdings/{route}", json={**payload, field: value, "operation_id": str(uuid4())})
             assert response.status_code == 400
             assert ("价格" if field == "price" else "数量") in response.json()["detail"]

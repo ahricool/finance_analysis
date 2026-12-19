@@ -32,13 +32,16 @@ def position_valuation(item, quote, operations, *, now):
     pnl = (price - cost) * qty if price is not None else None
     day_pnl = None
     if change is not None:
-        day_pnl = change * qty
         quote_day = market_trading_date(as_of, item["market"])
-        for op in operations:
-            when = coerce_aware_utc(op["executed_at"])
-            if when <= now and market_trading_date(when, item["market"]) == quote_day:
-                adjustment = op["quantity"] * (op["price"] - previous)
-                day_pnl += adjustment if op["side"] == "SELL" else -adjustment
+        # Buys and partial sales set updated_at to the latest execution time.
+        latest_trade = coerce_aware_utc(item.get("updated_at") or item.get("opened_at"))
+        if latest_trade is None or market_trading_date(latest_trade, item["market"]) <= quote_day:
+            day_pnl = change * qty
+            for op in operations:
+                when = coerce_aware_utc(op["executed_at"])
+                if when <= now and market_trading_date(when, item["market"]) == quote_day:
+                    adjustment = op["quantity"] * (op["price"] - previous)
+                    day_pnl += adjustment if op["side"] == "SELL" else -adjustment
     return {
         "current_price": _json_dec(price),
         "market_value": _json_dec(price * qty if price is not None else None),
@@ -80,15 +83,17 @@ def portfolio_summary(uid: int, market: str, *, service=None, market_data=None, 
             datetime.combine(min(quote_dates), time.min, zone).astimezone(UTC),
             datetime.combine(max(quote_dates) + timedelta(days=1), time.min, zone).astimezone(UTC),
         )
-    accounts, positions = service.read_snapshot(uid, market, operations_window=window)
+    # A slow read can finish after a newer one. Order snapshots by the start of the ledger read.
     snapshot_at = utc_now()
+    accounts, positions = service.read_snapshot(uid, market, operations_window=window)
+    valuation_at = utc_now()
     symbols = list(dict.fromkeys(item["symbol"] for item in positions))
     names = InstrumentRepository(service.repository.db).names_by_codes(symbols) if symbols else {}
     priced = [
         {
             **_position_payload(item),
             "name": names.get(item["symbol"]),
-            **position_valuation(item, quotes.get(item["symbol"]), item.get("operations", []), now=snapshot_at),
+            **position_valuation(item, quotes.get(item["symbol"]), item.get("operations", []), now=valuation_at),
         }
         for item in positions
     ]
@@ -108,6 +113,5 @@ def portfolio_summary(uid: int, market: str, *, service=None, market_data=None, 
         "gross_exposure": _json_dec(value / total) if total > 0 else None,
         "positions": priced,
         "missing_quote_count": sum(item["current_price"] is None for item in priced),
-        # Order account/position facts by read time, not by when a slow quote request finishes.
         "generated_at": utc_isoformat(snapshot_at),
     }

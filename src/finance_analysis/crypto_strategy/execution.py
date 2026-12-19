@@ -117,10 +117,11 @@ def bracket_leverage(response, symbol, ceiling, base_notional, held_notional):
     raise ValueError("当前仓位缺少可用的交易所杠杆档位")
 
 
-async def safe_target_leverage(client, target, symbol, level, weight, equity, price, actual, positions):
+async def safe_target_leverage(client, rule, target, symbol, level, weight, equity, price, actual, positions):
     if not target.get("flexible_eligible", True) or not target.get("stop_price"):
         raise ValueError("策略保护距离不支持加仓")
-    stop = D(target["stop_price"])
+    # A leverage-only update may have no market delta. Its stop must still be placeable.
+    stop = _rounded_stop_trigger(rule, target["stop_price"], weight)
     side = 1 if weight > 0 else -1
     ceiling = min(level, safety_ceiling(side * (price - stop) / price))
     if actual:
@@ -590,7 +591,9 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 continue
             if adjust and (not reducing or confirmed != leverage):
                 try:
-                    leverage = await safe_target_leverage(client, target, symbol, leverage, weight, equity, price, actual, latest)
+                    leverage = await safe_target_leverage(
+                        client, rule, target, symbol, leverage, weight, equity, price, actual, latest,
+                    )
                     if not hold_quantity:
                         delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, rebalance=rebalance)
                     adjust = confirmed != leverage
@@ -694,14 +697,21 @@ async def reconcile_stop(env, client, row, view):
 
 
 def _rounded_stop_trigger(rule, stop, actual):
-    tick = D(filters(rule)["PRICE_FILTER"]["tickSize"])
-    return (D(stop) / tick).to_integral_value(rounding=ROUND_CEILING if actual > 0 else ROUND_FLOOR) * tick
+    limits = filters(rule)["PRICE_FILTER"]
+    tick = D(limits["tickSize"])
+    low, high = D(limits.get("minPrice", 0)), D(limits.get("maxPrice", 0))
+    if not tick.is_finite() or tick <= 0:
+        raise ValueError("合约价格步长无效")
+    trigger = (D(stop) / tick).to_integral_value(rounding=ROUND_CEILING if actual > 0 else ROUND_FLOOR) * tick
+    if not trigger.is_finite() or trigger <= 0 or (low and trigger < low) or (high and trigger > high):
+        raise ValueError("策略止损价超出合约价格范围")
+    return trigger
 
 
 async def check_entry_stop(client, symbol, rule, stop, delta, price, actual, positions):
     """Validate the same tick-rounded MARK_PRICE trigger that protection will submit."""
     trigger = _rounded_stop_trigger(rule, stop, delta)
-    if trigger <= 0 or (price - trigger) * delta <= 0:
+    if not price.is_finite() or (price - trigger) * delta <= 0:
         raise ValueError("交易所报价已触及策略止损价")
     if actual:
         mark = D(active_position(positions, symbol)["markPrice"])
@@ -710,7 +720,7 @@ async def check_entry_stop(client, symbol, rule, stop, delta, price, actual, pos
         if premium.get("symbol") != symbol or abs(millis() - int(premium.get("time") or 0)) > 60_000:
             raise ValueError("等待同步最新标记价格")
         mark = D(premium["markPrice"])
-    if mark <= 0 or (mark - trigger) * delta <= 0:
+    if not mark.is_finite() or mark <= 0 or (mark - trigger) * delta <= 0:
         raise ValueError("标记价格已触及策略止损价")
 
 
