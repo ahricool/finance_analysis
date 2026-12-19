@@ -4,6 +4,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 from finance_analysis.interfaces.api.deps import require_admin, require_current_user
+from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
 from finance_analysis.interfaces.api.v1.schemas.intraday_confirmation import (
     Market,
     State,
@@ -13,9 +14,16 @@ from finance_analysis.interfaces.api.v1.schemas.intraday_confirmation import (
     RunRequest,
     AvailableDates,
 )
+from finance_analysis.intraday_confirmation.notification import alert_scope
 from finance_analysis.intraday_confirmation.service import ConfirmationService
 
+
+def confirmation_scope(market: Market):
+    return alert_scope(market)
+
+
 router = APIRouter()
+router.include_router(alert_routes(confirmation_scope, path="/alerts"))
 
 
 def get_service():

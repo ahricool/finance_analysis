@@ -47,6 +47,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
         if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
         if (url.pathname.endsWith('/classification')) return route.fulfill({ json: { code: '600001.SH', market: 'CN', memberships: { indices: [], industries: [] }, etf_proxies: [] } });
         if (url.pathname.endsWith('/intraday-confirmation/dates')) return route.fulfill({ json: { dates: ['2026-09-22'] } });
+        if (url.pathname.endsWith('/intraday-confirmation/alerts')) return route.fulfill({ json: { enabled: false, editable: false } });
         if (url.pathname.endsWith('/intraday-confirmation')) return route.fulfill({ json: raw });
         if (url.pathname.endsWith('/evaluations')) return route.fulfill({ json: { items: [] } });
         if (url.pathname.startsWith('/api/v1/confluence/')) {
@@ -58,6 +59,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       });
       await page.goto('/research/intraday-confirmation');
       await expect(page.getByTestId('intraday-confirmation-page')).toBeVisible();
+      await expect(page.getByRole('switch', { name: 'A 股盘中提醒' })).toBeDisabled();
       await expect(page.getByRole('table')).toContainText('高');
       await expect(page.getByRole('table')).toContainText('确认有效');
       await expect(page.locator('tbody tr').first().getByRole('cell').last()).toHaveText('');
@@ -97,6 +99,7 @@ test('pending directions and header sorting work across the complete snapshot be
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
     if (url.pathname.endsWith('/intraday-confirmation')) return route.fulfill({ json: fixture });
+    if (url.pathname.endsWith('/intraday-confirmation/alerts')) return route.fulfill({ json: { enabled: false, editable: false } });
     if (url.pathname.endsWith('/dates')) return route.fulfill({ json: { dates: [] } });
     return route.fulfill({ json: {} });
   });

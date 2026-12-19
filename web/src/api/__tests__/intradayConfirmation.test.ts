@@ -1,8 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import apiClient from '../index';
 import { intradayConfirmationApi as api } from '../intradayConfirmation';
-vi.mock('../index', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('../index', () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
 describe('intraday snapshot API', () => {
+  it('scopes shared alerts by market independently from snapshot filters', async () => {
+    const path = '/api/v1/intraday-confirmation/alerts';
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { enabled: false, editable: true } });
+    expect(await api.alerts('US')).toEqual({ enabled: false, editable: true });
+    expect(apiClient.get).toHaveBeenCalledWith(path, { params: { market: 'US' } });
+    vi.mocked(apiClient.put).mockResolvedValueOnce({ data: { enabled: true } });
+    expect(await api.setAlerts('CN', true)).toEqual({ enabled: true });
+    expect(apiClient.put).toHaveBeenCalledWith(path, { enabled: true }, { params: { market: 'CN' } });
+  });
   it('preserves null metrics and quote timestamps while converting window keys', async () => {
     vi.mocked(apiClient.get).mockResolvedValue({ data: { summary: { WAIT: 1, CONFIRMED: 0, FAILED: 0, total: 1 },
       items: [{ confirmation_score: null, available_score_weight: 0, chase_risk: 'UNKNOWN', metrics: { return_5m: .01, return_15m: null, quote_time: '2026-09-21T13:35:00Z' } }] } });

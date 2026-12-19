@@ -4,16 +4,16 @@ from copy import deepcopy
 from datetime import datetime
 
 from sqlalchemy import func, select, tuple_, update
-from finance_analysis.core.time import utc_now
+from finance_analysis.core.time import coerce_aware_utc, utc_now
 from finance_analysis.database.models.intraday_confirmation import IntradayConfirmationSnapshot as Snapshot
 from finance_analysis.database.models.intraday_confirmation import IntradayConfirmationEvaluation as Evaluation
-from finance_analysis.database.models.notification import Notification
+from finance_analysis.database.models.notification import Notification, TradeAlertPreference
 from finance_analysis.database.repositories.stock import InstrumentRepository
 from finance_analysis.stocks.reference_data.mapping import is_meaningful_stock_name
 from finance_analysis.database.models.stock import Instrument, StockDaily
 from finance_analysis.trend_following.preview_cache import json_ready
 from finance_analysis.intraday_confirmation.config import OBSERVATION_VERSIONS
-from finance_analysis.intraday_confirmation.notification import ALERT_ROUTE, ALERT_SEVERITY, render_alert
+from finance_analysis.intraday_confirmation.notification import ALERT_ROUTE, ALERT_SEVERITY, alert_scope, render_alert
 
 ANCHOR_FIELDS = (
     "first_confirmed_at",
@@ -193,6 +193,12 @@ class ConfirmationStore:
 
     @staticmethod
     def _create_alert(session, trading_session, previous, merged):
+        # Serialize with disable and exclude evidence generated before opt-in.
+        preference = session.get(TradeAlertPreference, alert_scope(trading_session.market), with_for_update=True)
+        evaluated_at = datetime.fromisoformat(merged["generated_at"])
+        if preference is None or evaluated_at < coerce_aware_utc(preference.enabled_at):
+            return None
+
         previous_by_code = {item["code"]: item for item in previous["items"]}
         # This map is copied from persisted evidence by merge_evidence, never from a caller's evaluation.
         recorded = merged.get("alert_notification_ids", {})
