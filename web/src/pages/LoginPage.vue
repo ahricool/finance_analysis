@@ -108,185 +108,184 @@ async function handleSubmit(e: Event) {
 </script>
 
 <template>
-  <main class="grid min-h-dvh grid-rows-[auto_1fr] bg-card lg:grid-rows-1 lg:grid-cols-[1.1fr_1fr]">
-    <div class="login-art relative isolate flex items-center overflow-hidden bg-slate-950 px-6 py-8 text-white sm:px-12 lg:items-start lg:p-[7vw]">
-      <div class="relative z-10">
+  <main class="login-page relative isolate flex min-h-dvh items-end justify-center px-4 pt-12 pb-[max(6dvh,1.5rem)] md:items-center md:justify-end md:px-[clamp(2rem,8vw,11rem)] md:py-10">
+    <div
+      class="login-scene pointer-events-none fixed inset-0 -z-10 overflow-hidden"
+      aria-hidden="true"
+      inert
+    >
+      <iframe
+        src="https://ahri.cool/"
+        title="梦桜庭院"
+        loading="lazy"
+        tabindex="-1"
+        referrerpolicy="no-referrer"
+        sandbox="allow-scripts allow-same-origin"
+      />
+    </div>
+    <section
+      aria-labelledby="login-title"
+      class="w-full max-w-[26rem] rounded-3xl border border-card/80 bg-card/95 p-6 text-card-foreground shadow-2xl shadow-slate-950/15 backdrop-blur-xl sm:p-10"
+    >
+      <div class="mb-6 flex items-center gap-3 text-xl font-semibold tracking-tight sm:mb-8">
         <img
           src="/flower.svg"
           alt=""
-          class="mb-4 size-11 rounded-xl bg-rose-50 p-1 lg:mb-8 lg:size-14"
+          class="size-9"
         />
-        <p class="text-3xl font-semibold tracking-tight lg:text-[clamp(2.25rem,3.7vw,4.5rem)] lg:leading-tight">
-          {{ APP_NAME }}
-        </p>
-        <p class="mt-2 text-sm tracking-widest text-slate-300 lg:mt-4 lg:text-lg">
-          多市场投资研究工作台
-        </p>
+        {{ APP_NAME }}
       </div>
-      <svg
-        viewBox="0 0 720 600"
-        preserveAspectRatio="none"
+      <div
         aria-hidden="true"
-        class="absolute inset-y-0 left-0 h-full w-full opacity-25 lg:inset-x-0 lg:top-auto lg:h-[64%] lg:opacity-100"
+        class="mb-4 flex gap-1.5"
       >
-        <defs>
-          <linearGradient id="spectrum">
-            <stop stop-color="#74d7ff" />
-            <stop
-              offset=".45"
-              stop-color="#a594ff"
-            />
-            <stop
-              offset="1"
-              stop-color="#ff93bb"
-            />
-          </linearGradient>
-        </defs>
-        <g
-          fill="none"
-          stroke="url(#spectrum)"
-          stroke-width="1.1"
-        >
-          <path
-            v-for="i in 55"
-            :key="i"
-            :opacity="1 - i / 64"
-            :d="`M-10 ${240 + 4*i} C180 ${440 - 8*i} 230 ${20 + 11*i} 420 ${200 + 3*i} S640 ${190 - 5*i} 740 ${70 + 7*i}`"
-          />
-        </g>
-      </svg>
-    </div>
-    <div class="flex items-start justify-center px-6 py-12 lg:items-center lg:px-12">
-      <div class="w-full max-w-sm">
-        <div
-          aria-hidden="true"
-          class="mb-6 flex gap-1.5"
-        >
-          <span class="h-1 w-8 rounded-full bg-brand" />
-          <span :class="['h-1 w-8 rounded-full', step === 'email' ? 'bg-secondary' : 'bg-brand']" />
-        </div>
-        <h1 class="text-2xl font-semibold tracking-tight sm:text-3xl">
-          {{ stepTitle }}
-        </h1>
-        <p class="mt-2 break-all text-sm text-muted-foreground">
-          {{ step === 'email' ? '输入邮箱以继续访问你的金融工作台。' : email }}
-        </p>
-        <form
-          class="mt-8 space-y-6 [&_input]:h-11"
-          @submit="handleSubmit"
-        >
-          <div class="space-y-5">
-            <FieldInput
-              v-if="step === 'email'"
-              id="email"
-              v-model="email"
-              type="email"
-              label="邮箱"
-              placeholder="请输入邮箱"
-              :disabled="isSubmitting"
-              autocomplete="email"
-              data-testid="login-email"
-              class="[&_input]:pr-10"
-            >
-              <template #trailing>
-                <Mail class="pointer-events-none mr-1 size-4 text-muted-foreground" />
-              </template>
-            </FieldInput>
-
-            <template v-if="step === 'password'">
-              <FieldInput
-                id="password"
-                v-model="password"
-                type="password"
-                allow-toggle-password
-                label="登录密码"
-                placeholder="请输入密码"
-                :disabled="isSubmitting"
-                autofocus
-                autocomplete="current-password"
-                data-testid="login-password"
-              />
-            </template>
-
-            <template v-if="step === 'setup'">
-              <FieldInput
-                id="password"
-                v-model="password"
-                type="password"
-                allow-toggle-password
-                label="设置密码"
-                placeholder="至少 6 位"
-                :disabled="isSubmitting"
-                autofocus
-                autocomplete="new-password"
-                data-testid="login-password"
-              />
-              <FieldInput
-                id="password-confirm"
-                v-model="passwordConfirm"
-                type="password"
-                allow-toggle-password
-                label="确认密码"
-                placeholder="再次输入密码"
-                :disabled="isSubmitting"
-                autocomplete="new-password"
-                data-testid="login-password-confirm"
-              />
-            </template>
-          </div>
-
-          <div v-if="setupSuccessMessage">
-            <SettingsAlert
-              title="设置成功"
-              :message="setupSuccessMessage"
-              variant="success"
-            />
-          </div>
-
-          <div v-if="error">
-            <SettingsAlert
-              title="验证未通过"
-              :message="isParsedApiError(error) ? error.message : String(error)"
-              variant="error"
-            />
-          </div>
-          <div class="space-y-2">
-            <LoadingButton
-              type="submit"
-              variant="brand"
-              size="lg"
-              class="h-11 w-full"
-              :disabled="isSubmitting"
-              :loading="isSubmitting"
-              :loading-text="loadingText"
-              data-testid="login-submit"
-            >
-              {{ submitLabel }} <ArrowRight class="size-4" />
-            </LoadingButton>
-
-            <Button
-              v-if="step !== 'email'"
-              type="button"
-              variant="ghost"
-              class="w-full"
-              :disabled="isSubmitting"
-              data-testid="login-back"
-              @click="resetToEmailStep"
-            >
-              使用其他邮箱
-            </Button>
-          </div>
-        </form>
+        <span class="h-1 w-8 rounded-full bg-brand" />
+        <span :class="['h-1 w-8 rounded-full', step === 'email' ? 'bg-secondary' : 'bg-brand']" />
       </div>
-    </div>
+      <h1
+        id="login-title"
+        class="text-2xl font-semibold tracking-tight sm:text-3xl"
+      >
+        {{ stepTitle }}
+      </h1>
+      <p class="mt-2 break-all text-sm text-muted-foreground">
+        {{ step === 'email' ? '输入邮箱以继续访问你的金融工作台。' : email }}
+      </p>
+      <form
+        class="mt-6 space-y-6 [&_input]:h-11 [&_input]:text-base"
+        @submit="handleSubmit"
+      >
+        <div class="space-y-5">
+          <FieldInput
+            v-if="step === 'email'"
+            id="email"
+            v-model="email"
+            type="email"
+            label="邮箱"
+            placeholder="请输入邮箱"
+            :disabled="isSubmitting"
+            autocomplete="email"
+            data-testid="login-email"
+            class="[&_input]:pr-10"
+          >
+            <template #trailing>
+              <Mail class="pointer-events-none mr-1 size-4 text-muted-foreground" />
+            </template>
+          </FieldInput>
+
+          <template v-if="step === 'password'">
+            <FieldInput
+              id="password"
+              v-model="password"
+              type="password"
+              allow-toggle-password
+              label="登录密码"
+              placeholder="请输入密码"
+              :disabled="isSubmitting"
+              autofocus
+              autocomplete="current-password"
+              data-testid="login-password"
+            />
+          </template>
+
+          <template v-if="step === 'setup'">
+            <FieldInput
+              id="password"
+              v-model="password"
+              type="password"
+              allow-toggle-password
+              label="设置密码"
+              placeholder="至少 6 位"
+              :disabled="isSubmitting"
+              autofocus
+              autocomplete="new-password"
+              data-testid="login-password"
+            />
+            <FieldInput
+              id="password-confirm"
+              v-model="passwordConfirm"
+              type="password"
+              allow-toggle-password
+              label="确认密码"
+              placeholder="再次输入密码"
+              :disabled="isSubmitting"
+              autocomplete="new-password"
+              data-testid="login-password-confirm"
+            />
+          </template>
+        </div>
+
+        <div v-if="setupSuccessMessage">
+          <SettingsAlert
+            title="设置成功"
+            :message="setupSuccessMessage"
+            variant="success"
+          />
+        </div>
+
+        <div v-if="error">
+          <SettingsAlert
+            title="验证未通过"
+            :message="isParsedApiError(error) ? error.message : String(error)"
+            variant="error"
+          />
+        </div>
+        <div class="space-y-2">
+          <LoadingButton
+            type="submit"
+            variant="brand"
+            size="lg"
+            class="h-11 w-full"
+            :disabled="isSubmitting"
+            :loading="isSubmitting"
+            :loading-text="loadingText"
+            data-testid="login-submit"
+          >
+            {{ submitLabel }} <ArrowRight class="size-4" />
+          </LoadingButton>
+
+          <Button
+            v-if="step !== 'email'"
+            type="button"
+            variant="ghost"
+            class="w-full"
+            :disabled="isSubmitting"
+            data-testid="login-back"
+            @click="resetToEmailStep"
+          >
+            使用其他邮箱
+          </Button>
+        </div>
+      </form>
+    </section>
   </main>
 </template>
 
 <style scoped>
-.login-art {
-  background-image:
-    radial-gradient(ellipse at 105% 65%, rgb(186 63 136 / 32%), transparent 44%),
-    radial-gradient(ellipse at 12% 75%, rgb(64 95 208 / 42%), transparent 58%),
-    linear-gradient(145deg, #162540, #0a1025 75%);
+.login-page {
+  background: linear-gradient(145deg, #dceced, #fff1f6 55%, #eae4ff);
+}
+
+.login-page:where(.dark *) {
+  background: linear-gradient(145deg, #162540, #282038 55%, #0a1025);
+}
+
+/* Crop the garden's own controls and leave the illustration beside the form. */
+.login-scene iframe {
+  position: absolute;
+  left: -35%;
+  width: calc(135% + 108px);
+  height: 100%;
+  border: 0;
+}
+
+@media (width < 48rem) {
+  .login-scene iframe {
+    top: -13%;
+    left: -100px;
+    width: calc(100% + 200px);
+    height: 80%;
+    mask-image: linear-gradient(black 79%, transparent);
+  }
 }
 </style>

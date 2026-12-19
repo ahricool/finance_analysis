@@ -20,6 +20,7 @@ for (const width of [1280, 1440, 1920]) {
       await page.addInitScript(() => {
         const original = CanvasRenderingContext2D.prototype.fillText;
         CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+          if (this.font.includes('LXGW WenKai Mono')) this.canvas.dataset.wenkai = 'true';
           if (text.startsWith('查看日 ')) {
             const transform = this.getTransform();
             // KLineCharts draws centered labels using a left-aligned fillText call.
@@ -85,6 +86,7 @@ for (const width of [1280, 1440, 1920]) {
       const rankingChart = page.getByTestId('etf-rank-history');
       await expect(rankingChart.locator('canvas')).toHaveCount(1);
       await rankingChart.scrollIntoViewIfNeeded();
+      await expect(rankingChart.locator('canvas')).toHaveAttribute('data-wenkai', 'true');
       const chartBox = await rankingChart.locator('canvas').boundingBox();
       expect(chartBox!.height).toBeGreaterThan(300);
       expect(await rankingChart.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -101,6 +103,7 @@ for (const width of [1280, 1440, 1920]) {
       const daily = page.getByRole('dialog').getByTestId('daily-kline-card');
       await daily.scrollIntoViewIfNeeded();
       await expect(daily.locator('canvas').first()).toBeVisible();
+      await expect(daily.locator('canvas[data-wenkai]').first()).toBeAttached();
       await expect(daily).toContainText('查看日 2026-08-28 · ↓ 图中标记 · 行情至 2026-09-26');
       await daily.screenshot({ path: testInfo.outputPath(`daily-kline-${theme}-${width}.png`) });
       await daily.getByRole('button', { name: '定位查看日' }).click();
