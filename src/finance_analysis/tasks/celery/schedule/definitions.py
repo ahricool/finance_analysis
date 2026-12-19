@@ -147,7 +147,9 @@ SCHEDULED_TASK_DEFINITIONS = (
             CronSchedule(minute="*/10", hour="19-23", day_of_week="mon-fri"),
             CronSchedule(minute="*/10", hour="22-23", day_of_week="mon-fri", timezone=US_TIMEZONE),
             CronSchedule(minute="*/10", hour="7-8"),
-            CronSchedule(minute="*/10", hour="7-8", timezone=US_TIMEZONE),
+            # Each run checks both markets. New York weekday mornings are already
+            # covered by Shanghai's 19:00–23:50 window in both EST and EDT.
+            CronSchedule(minute="*/10", hour="7-8", day_of_week="sat,sun", timezone=US_TIMEZONE),
         ),
         schedule_text="A股19:00–23:50、美股22:00–23:50每10分钟检查；各市场次晨07:00–08:50补算",
         timezone=SCHEDULE_TIMEZONE, queue=QUEUE_ANALYSIS, expires=600,
@@ -167,7 +169,6 @@ SCHEDULED_TASK_DEFINITIONS = (
         task_type="scheduled_intraday_confirmation_cn",
         celery_task_name=celery_task_name(JOB_INTRADAY_CONFIRMATION_CN),
         schedules=(
-            CronSchedule(minute="20,25", hour="9", day_of_week="mon-fri", timezone=SCHEDULE_TIMEZONE),
             CronSchedule(minute="*/5", hour="9-15", day_of_week="mon-fri", timezone=SCHEDULE_TIMEZONE),
         ),
         schedule_text="交易日当地09:20/09:25冻结，交易时段每5分钟确认",
@@ -179,7 +180,6 @@ SCHEDULED_TASK_DEFINITIONS = (
         task_type="scheduled_intraday_confirmation_us",
         celery_task_name=celery_task_name(JOB_INTRADAY_CONFIRMATION_US),
         schedules=(
-            CronSchedule(minute="20,25", hour="9", day_of_week="mon-fri", timezone=US_TIMEZONE),
             CronSchedule(minute="*/5", hour="9-16", day_of_week="mon-fri", timezone=US_TIMEZONE),
         ),
         schedule_text="交易日当地09:20/09:25冻结，交易时段每5分钟确认",
@@ -246,7 +246,7 @@ SCHEDULED_TASK_DEFINITIONS = (
     ScheduledTaskDefinition(
         job_id=JOB_INDUSTRY_STRENGTH_PREVIEW_CN,
         name="行业强度盘中预览 CN",
-        description="最新行业指数、沪深300及成分股行情构造临时日线，结果只写 Redis",
+        description="用最新行业指数、沪深300及成分股行情构造临时日线，结果写入 PostgreSQL 预览表",
         task_type="scheduled_industry_strength_preview_cn",
         celery_task_name=celery_task_name(JOB_INDUSTRY_STRENGTH_PREVIEW_CN),
         schedules=(
@@ -493,7 +493,7 @@ SCHEDULED_TASK_DEFINITIONS = (
     ScheduledTaskDefinition(
         job_id=JOB_TREND_FOLLOWING_CN,
         name="A股趋势跟踪",
-        description="沪深300、中证500、中证1000、中证2000趋势跟踪；DB 历史加中证2000只读远程尾部",
+        description="沪深300、中证500、中证1000、中证2000趋势跟踪，个股仅读数据库日线，基准可远程补齐近期数据",
         task_type="scheduled_trend_following_cn",
         celery_task_name=celery_task_name(JOB_TREND_FOLLOWING_CN),
         schedules=(CronSchedule(minute="40", hour="18", day_of_week="mon-fri"),),

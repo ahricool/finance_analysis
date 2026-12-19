@@ -1,423 +1,58 @@
-# -*- coding: utf-8 -*-
-"""
-===================================
-Finance Analysis - 通知服务单元测试
-===================================
+"""Notification routing and persistence with an offline Telegram transport."""
 
-职责：
-1. 验证通知服务的配置检测逻辑
-2. 验证通知服务的渠道检测逻辑
-3. 验证通知服务的消息发送逻辑
-
-TODO:
-1. 添加发送渠道以外的测试，如：
-    - 生成日报
-"""
-import json
-import os
-import sys
-import unittest
-from unittest import mock
-from typing import Optional
-
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-# Keep this test runnable when optional LLM/runtime deps are not installed.
-for optional_module in ("litellm", "json_repair"):
-    try:
-        __import__(optional_module)
-    except ModuleNotFoundError:
-        sys.modules[optional_module] = mock.MagicMock()
-
-from finance_analysis.notification.config import NotificationConfig
-from finance_analysis.reporting.config import ReportConfig
-from finance_analysis.notification.service import NotificationService, NotificationChannel
-from finance_analysis.notification.noise_control import reset_notification_noise_state
-import requests
-
-
-def _make_config(**overrides) -> NotificationConfig:
-    """Create a NotificationConfig overriding only notification-related fields."""
-    return NotificationConfig(**overrides)
-
-
-def _make_report_config(**overrides) -> ReportConfig:
-    """Create a ReportConfig overriding only report-related fields."""
-    return ReportConfig(**overrides)
-
-
-def _make_response(status_code: int, json: Optional[dict] = None) -> requests.Response:
-    response = requests.Response()
-    response.status_code = status_code
-    if json:
-        response.json = lambda: json
-    return response
-
-
-class TestNotificationServiceSendToMethods(unittest.TestCase):
-    """测试通知发送服务
-
-    测试设计：
-
-    测试按照渠道的字母顺序排列，在合适位置添加新的测试方法。
-    如果采用长消息分批发送，必须单独测试分批发送的逻辑，
-        e.g. test_send_to_discord_via_notification_service_with_bot_requires_chunking
-
-    1. 添加模拟配置：
-    使用 mock.patch 装饰器来模拟 get_config 函数，
-    使用 _make_config 函数添加配置，并返回 Config 实例。
-
-    2. 检查配置是否正确：
-    使用 assertIn 检查 NotificationChannel.xxxx 是否在
-    `NotificationService.get_available_channels()` 返回值中。
-
-    3. 模拟请求响应：
-    使用 mock.patch 装饰器来模拟 requests.post 函数，
-    使用 _make_response 函数模拟请求响应，并返回 Response 实例。
-    若使用其他函数模拟请求响应，则使用 mock.patch 装饰器来模拟该函数。
-
-    4. 使用 assertTrue 检查 send 的返回值。
-
-    5. 使用 assert_called_once 检查请求函数是否被调用一次。
-    测试分批发送时，使用 assertAlmostEqual(mock_post.call_count, ...) 检查请求函数被调用次数
-
-    """
-
-    def setUp(self):
-        reset_notification_noise_state()
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    def test_no_channels_service_unavailable_and_send_returns_false(self, mock_get_config):
-        mock_get_config.return_value = _make_config()
-
-        service = NotificationService()
-
-        self.assertFalse(service.is_available())
-        result = service.send("test content", message_type="research")
-        self.assertFalse(result.push_sent)
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_discord_via_notification_service_with_webhook(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(discord_webhook_url="https://discord.example/webhook")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(204)
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.DISCORD, service.get_available_channels())
-
-        ok = service.send("discord content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_discord_via_notification_service_with_bot(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(discord_bot_token="TOKEN", discord_main_channel_id="123")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200)
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.DISCORD, service.get_available_channels())
-
-        ok = service.send("discord content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-        
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_discord_via_notification_service_with_bot_requires_chunking(self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock):
-        cfg = _make_config(
-            discord_bot_token="TOKEN",
-            discord_main_channel_id="123",
-            discord_max_words=2000,
-        )
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200)
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.DISCORD, service.get_available_channels())
-
-        ok = service.send("A" * 6000, message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        self.assertAlmostEqual(mock_post.call_count, 4, delta=1)
-
-
-class TestNotificationServiceReportGeneration(unittest.TestCase):
-    """报告生成与选路相关测试。"""
-
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_feishu_via_notification_service(self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock):
-        cfg = _make_config(feishu_webhook_url="https://feishu.example")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"code": 0})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.FEISHU, service.get_available_channels())
-
-        ok = service.send("hello feishu", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-        
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_feishu_via_notification_service_requires_chunking(self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock):
-        cfg = _make_config(feishu_webhook_url="https://feishu.example", feishu_max_bytes=2000)
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"code": 0})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.FEISHU, service.get_available_channels())
-
-        ok = service.send("A" * 6000, message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        self.assertAlmostEqual(mock_post.call_count, 4, delta=1)
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_gotify_via_notification_service(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(gotify_url="https://gotify.example", gotify_token="secret-token")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200)
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.GOTIFY, service.get_available_channels())
-
-        ok = service.send("gotify content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-        self.assertEqual(mock_post.call_args.args[0], "https://gotify.example/message")
-        self.assertEqual(mock_post.call_args.kwargs["headers"]["X-Gotify-Key"], "secret-token")
-        self.assertEqual(mock_post.call_args.kwargs["json"]["message"], "gotify content")
-        self.assertEqual(
-            mock_post.call_args.kwargs["json"]["extras"]["client::display"]["contentType"],
-            "text/markdown",
-        )
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @unittest.skip("channel removed")
-    def test_gotify_without_token_is_not_available(self, mock_get_config: mock.MagicMock):
-        mock_get_config.return_value = _make_config(gotify_url="https://gotify.example")
-
-        service = NotificationService()
-
-        self.assertNotIn(NotificationChannel.GOTIFY, service.get_available_channels())
-        self.assertFalse(service.is_available())
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @unittest.skip("channel removed")
-    def test_gotify_blank_token_is_not_available(self, mock_get_config: mock.MagicMock):
-        mock_get_config.return_value = _make_config(
-            gotify_url="https://gotify.example",
-            gotify_token="   ",
-        )
-
-        service = NotificationService()
-
-        self.assertNotIn(NotificationChannel.GOTIFY, service.get_available_channels())
-        self.assertFalse(service.is_available())
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @unittest.skip("channel removed")
-    def test_gotify_message_endpoint_is_not_available(self, mock_get_config: mock.MagicMock):
-        mock_get_config.return_value = _make_config(
-            gotify_url="https://gotify.example/message",
-            gotify_token="secret-token",
-        )
-
-        service = NotificationService()
-
-        self.assertNotIn(NotificationChannel.GOTIFY, service.get_available_channels())
-        self.assertFalse(service.is_available())
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_gotify_does_not_trigger_markdown_to_image(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(
-            gotify_url="https://gotify.example",
-            gotify_token="secret-token",
-            markdown_to_image_channels=["gotify"],
-        )
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200)
-
-        service = NotificationService()
-        with mock.patch("finance_analysis.reporting.md2img.markdown_to_image", return_value=b"png") as mock_md2img:
-            ok = service.send("gotify content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_md2img.assert_not_called()
-        mock_post.assert_called_once()
-
-
-
-
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_pushover_via_notification_service(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(
-            pushover_user_key="USER",
-            pushover_api_token="TOKEN",
-        )
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"status": 1})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.PUSHOVER, service.get_available_channels())
-
-        ok = service.send("pushover content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_pushplus_via_notification_service(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(pushplus_token="TOKEN")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"code": 200})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.PUSHPLUS, service.get_available_channels())
-
-        ok = service.send("pushplus content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-    @mock.patch("finance_analysis.notification.senders.pushplus_sender.time.sleep")
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_pushplus_via_notification_service_requires_chunking(
-        self,
-        mock_post: mock.MagicMock,
-        mock_get_config: mock.MagicMock,
-        _mock_sleep: mock.MagicMock,
-    ):
-        cfg = _make_config(pushplus_token="TOKEN")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"code": 200})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.PUSHPLUS, service.get_available_channels())
-
-        ok = service.send("A" * 25000, message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        self.assertGreaterEqual(mock_post.call_count, 2)
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_slack_via_notification_service_with_webhook(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(slack_webhook_url="https://hooks.slack.com/services/T/B/xxx")
-        mock_get_config.return_value = cfg
-        resp = mock.MagicMock()
-        resp.status_code = 200
-        resp.text = "ok"
-        mock_post.return_value = resp
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.SLACK, service.get_available_channels())
-
-        ok = service.send("slack content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_slack_via_notification_service_with_bot(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(slack_bot_token="xoxb-test", slack_channel_id="C123")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"ok": True})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.SLACK, service.get_available_channels())
-
-        ok = service.send("slack bot content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    @unittest.skip("channel removed")
-    def test_send_to_serverchan3_via_notification_service(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(serverchan3_sendkey="SCTKEY")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"code": 0})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.SERVERCHAN3, service.get_available_channels())
-
-        ok = service.send("serverchan content", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-    @mock.patch("finance_analysis.notification.service.get_notification_config")
-    @mock.patch("requests.post")
-    def test_send_to_telegram_via_notification_service(
-        self, mock_post: mock.MagicMock, mock_get_config: mock.MagicMock
-    ):
-        cfg = _make_config(telegram_bot_token="TOKEN", telegram_chat_id="123")
-        mock_get_config.return_value = cfg
-        mock_post.return_value = _make_response(200, {"ok": True})
-
-        service = NotificationService()
-        self.assertIn(NotificationChannel.TELEGRAM, service.get_available_channels())
-
-        ok = service.send("hello telegram", message_type="research")
-
-        self.assertTrue(ok.push_sent)
-        mock_post.assert_called_once()
-
-if __name__ == "__main__":
-    unittest.main()
-
+from unittest.mock import Mock
 
 import pytest
+import requests
+
+from finance_analysis.notification.config import NotificationConfig
+from finance_analysis.notification.noise_control import reset_notification_noise_state
+from finance_analysis.notification.service import NotificationChannel, NotificationService
 
 
-@pytest.fixture(autouse=True)
-def isolate_notification_persistence(monkeypatch):
-    monkeypatch.setattr(NotificationService, "persist", lambda *args, **kwargs: 1)
+@pytest.fixture
+def delivery(monkeypatch):
+    reset_notification_noise_state()
+    persist = Mock(return_value=17)
+    post = Mock(spec=requests.post)
+    monkeypatch.setattr(NotificationService, "persist", persist)
+    monkeypatch.setattr(requests, "post", post)
+    yield persist, post
+    reset_notification_noise_state()
+
+
+@pytest.mark.parametrize("config", [
+    NotificationConfig(),
+    NotificationConfig(telegram_chat_id="123"),
+    NotificationConfig(telegram_bot_token="TOKEN"),
+])
+def test_incomplete_channel_still_persists_without_pushing(config, delivery):
+    persist, post = delivery
+    service = NotificationService(config=config)
+    assert not service.is_available()
+    result = service.send("test content", message_type="research")
+    persist.assert_called_once()
+    post.assert_not_called()
+    assert result.notification_id == 17
+    assert not result.push_attempted and not result.push_sent
+
+
+@pytest.mark.parametrize("ok", [True, False])
+def test_telegram_persists_first_and_checks_body_even_on_http_success(delivery, ok):
+    persist, post = delivery
+    service = NotificationService(config=NotificationConfig(telegram_bot_token="TOKEN", telegram_chat_id="123"))
+    assert service.get_available_channels() == [NotificationChannel.TELEGRAM]
+
+    def send(*args, **kwargs):
+        persist.assert_called_once()
+        response = requests.Response()
+        response.status_code = 200
+        response.json = Mock(return_value={"ok": ok})
+        return response
+
+    post.side_effect = send
+    result = service.send("hello telegram", message_type="research")
+    assert result.notification_id == 17 and result.push_attempted
+    assert result.push_sent is ok
+    assert result.channel_results == {"telegram": ok}
+    post.assert_called_once()

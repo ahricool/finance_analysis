@@ -56,6 +56,11 @@ def _duration_seconds(record: TaskRecord) -> Optional[float]:
     return max(0.0, (record.finished_at - record.started_at).total_seconds())
 
 
+def _visible_trigger_uid(record: TaskRecord, *, is_admin: bool) -> Optional[int]:
+    # Regular users can see only their own identity on a task they own.
+    return record.triggered_by_uid if is_admin or record.triggered_by_uid == record.uid else None
+
+
 def _safe_json_loads(value: Optional[str]) -> Any:
     if not value:
         return None
@@ -310,7 +315,11 @@ class TaskQueryService:
             started_from=started_from,
             started_to=started_to,
         )
-        users = self._load_users(record.uid for record in records)
+        users = self._load_users(
+            user_id
+            for record in records
+            for user_id in (record.uid, _visible_trigger_uid(record, is_admin=is_admin))
+        )
         return {
             "items": [self._record_payload(record, is_admin=is_admin, users=users, detail=False) for record in records],
             "total": total,
@@ -325,7 +334,7 @@ class TaskQueryService:
             return None
         if not is_admin and record.uid != current_uid:
             return None
-        users = self._load_users([record.uid, record.triggered_by_uid])
+        users = self._load_users([record.uid, _visible_trigger_uid(record, is_admin=is_admin)])
         return self._record_payload(record, is_admin=is_admin, users=users, detail=True)
 
     def _record_payload(
@@ -336,6 +345,7 @@ class TaskQueryService:
         users: Dict[int, Dict[str, str]],
         detail: bool,
     ) -> Dict[str, Any]:
+        trigger_uid = _visible_trigger_uid(record, is_admin=is_admin)
         payload = {
             "id": record.id,
             "task_id": record.task_id,
@@ -345,8 +355,8 @@ class TaskQueryService:
             "user": users.get(record.uid) if record.uid is not None else None,
             "source": record.source,
             "trigger_source": record.trigger_source,
-            "triggered_by_uid": record.triggered_by_uid,
-            "triggered_by_user": users.get(record.triggered_by_uid) if record.triggered_by_uid is not None else None,
+            "triggered_by_uid": trigger_uid,
+            "triggered_by_user": users.get(trigger_uid) if trigger_uid is not None else None,
             "status": record.status,
             "progress": record.progress,
             "message": record.message,

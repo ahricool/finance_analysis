@@ -8,10 +8,17 @@ import uuid
 from contextlib import AbstractContextManager
 from typing import Any, Dict, Optional
 
-from celery import Celery
-from celery.signals import beat_init
-from celery.signals import setup_logging as celery_setup_logging
-from celery.signals import before_task_publish, task_failure, task_postrun, task_prerun, worker_process_init
+from celery import Celery, states
+from celery.signals import (
+    beat_init,
+    before_task_publish,
+    setup_logging as celery_setup_logging,
+    task_failure,
+    task_postrun,
+    task_prerun,
+    task_revoked,
+    worker_process_init,
+)
 
 from finance_analysis.config import load_env
 from finance_analysis.database.config import get_database_config
@@ -73,6 +80,9 @@ def _start_task_file_logging(task_id: str, task: Any, **_: Any) -> None:
 @task_postrun.connect
 def _stop_task_file_logging(task_id: str, task: Any, state: str, **_: Any) -> None:
     if is_tracked_callable(task):
+        # Task.retry raises Reject on publish failure, bypassing Celery's task_failure signal.
+        if state == states.REJECTED and (retry := getattr(task.request, "_finance_retry", None)):
+            get_task_lifecycle_service().mark_retry_rejected(task_id, *retry)
         return
     task_name = getattr(task, "name", None) or "celery_task"
     resolved_task_id = _resolve_celery_task_id(task_id, task)
@@ -148,6 +158,21 @@ def _create_pending_task_record(
         payload=payload,
         message="任务已加入队列",
         retry_count=_safe_int(headers.get("retries")) or 0,
+    )
+
+
+@task_revoked.connect
+def _cancel_expired_task_record(request: Any = None, expired: bool = False, **_: Any) -> None:
+    # This signal runs in the worker parent before the task wrapper is entered.
+    # Use only the delivery's own ID, never a linked callback's parent/root ID.
+    if not expired or not getattr(request, "id", None):
+        return
+    headers = getattr(request, "headers", None) or {}
+    kwargs = getattr(request, "kwargs", None) or {}
+    if headers.get("_skip_task_record") or kwargs.get("_skip_task_record"):
+        return
+    get_task_lifecycle_service().mark_expired(
+        task_id=str(request.id), retry_count=_safe_int(getattr(request, "retries", 0)) or 0
     )
 
 

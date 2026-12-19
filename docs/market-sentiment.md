@@ -86,7 +86,7 @@
 
 `market_sentiment_cn` / `scheduled.market_sentiment_cn`：工作日19:20 Asia/Shanghai，`analysis` 队列。复用 `ScheduledTaskDefinition`、`track_task`、任务中心、日志和独立 advisory lock。执行检查实际交易日和收盘；日历不可用时拒绝计算。普通取数错误有最多3次任务重试、间隔600秒；Provider限流另按现有1/2/4秒退避。
 
-管理员可以在任务中心触发最新完整交易日，或页面提交以下 `/run`：
+任务中心不指定日期时与定时任务共用上海交易日和收盘检查，非交易日或未收盘会跳过。管理员可在页面向 `/run` 提交日期或补数范围。
 
 ```json
 {"trade_date": "2026-09-16"}

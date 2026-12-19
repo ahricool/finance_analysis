@@ -248,23 +248,48 @@ def test_cn_quant_runs_one_hour_after_cn_daily_sync_on_analysis_queue():
     }
 
 
+def _beat_runs(job_id, start, end):
+    # Beat publishes each entry separately. compute_next_run alone hides collisions.
+    runs = []
+    for entry in build_beat_schedule().values():
+        if entry["kwargs"]["scheduler_job_id"] != job_id:
+            continue
+        schedule = entry["schedule"]
+        stamp = start - timedelta(seconds=1)
+        while (stamp := next_run_for_crontab(schedule, schedule.tz_name, after=stamp)) < end:
+            runs.append(stamp)
+    return sorted(runs)
+
+
 def test_intraday_confirmation_beat_preserves_freeze_and_uses_five_minute_evaluations():
-    beat = build_beat_schedule()
-    for market, zone_name in (("cn", "Asia/Shanghai"), ("us", "America/New_York")):
+    for market, zone_name, close_hour in (("cn", "Asia/Shanghai", 15), ("us", "America/New_York", 16)):
         job_id = f"intraday_confirmation_{market}"
-        definition = get_scheduled_task_definition(job_id)
-        schedules = [
-            entry["schedule"] for entry in beat.values() if entry["kwargs"]["scheduler_job_id"] == job_id
-        ]
-        assert len(schedules) == 2
-        assert "每5分钟" in definition.schedule_text
-        zone = ZoneInfo(zone_name)
+        assert "每5分钟" in get_scheduled_task_definition(job_id).schedule_text
         for month, day in ((7, 1), (1, 5)):
-            now = datetime(2026, month, day, 9, 19, tzinfo=zone)
-            for hour, minute in ((9, 20), (9, 25), (9, 30), (9, 35), (9, 40), (9, 45), (9, 50)):
-                expected = datetime(2026, month, day, hour, minute, tzinfo=zone).astimezone(timezone.utc)
-                now = compute_next_run(schedules, zone_name, now=now)
-                assert now == expected
+            start = datetime(2026, month, day, tzinfo=ZoneInfo(zone_name))
+            # The 09:20/09:25 freeze slots and return refreshes outside trading hours all run once.
+            expected = [
+                (start + timedelta(minutes=minute)).astimezone(timezone.utc)
+                for minute in range(9 * 60, (close_hour + 1) * 60, 5)
+            ]
+            assert _beat_runs(job_id, start, start + timedelta(days=1)) == expected
+
+
+def test_stock_strategies_beat_runs_once_for_overlapping_evening_and_morning_slots():
+    shanghai, new_york = ZoneInfo("Asia/Shanghai"), ZoneInfo("America/New_York")
+    for month, monday in ((1, 5), (7, 6)):
+        start = datetime(2026, month, monday, tzinfo=shanghai)
+        expected = set()
+        for offset in range(7):
+            for zone, evening_hour in ((shanghai, 19), (new_york, 22)):
+                day = datetime(2026, month, monday + offset, tzinfo=zone)
+                hours = [7, 8]
+                if day.weekday() < 5:
+                    hours.extend(range(evening_hour, 24))
+                for hour in hours:
+                    for minute in range(0, 60, 10):
+                        expected.add(day.replace(hour=hour, minute=minute).astimezone(timezone.utc))
+        assert _beat_runs("stock_strategies", start, start + timedelta(days=7)) == sorted(expected)
 
 
 def test_trend_following_preview_schedules_use_market_timezones_and_dst():
