@@ -6,7 +6,8 @@
 - WebUI：`web/AGENTS.md`
 - 隔离 Qlib Worker：`qlib_worker/AGENTS.md`
 
-`README.md` 提供模块导航、本地开发和验证方式。
+**不要修改仓库根目录的 `README.md`。** 项目说明和操作指引请更新到 `docs/` 下的对应文档。
+
 专题细节见 `docs/market-streamer.md`、`docs/quant-research.md`、
 `docs/etf-rotation.md` 和 `docs/holdings-portfolio-risk.md`；其中时间表和迁移步骤可能落后，易变事实仍以代码为准。
 
