@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrackingStatus.vue';
 import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
@@ -186,36 +187,33 @@ onBeforeUnmount(() => { stopped = true; });
 
 <template>
   <div
-    class="space-y-5 py-6"
+    class="space-y-5"
     data-testid="contracts-page"
   >
-    <header class="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 class="text-3xl font-semibold tracking-tight">
-          合约行情
-        </h1>
-        <p class="mt-1 text-sm text-muted-foreground">
-          USDⓈ-M Perpetual · USDT 本位永续 · Binance
-        </p>
-      </div>
-      <span
-        class="rounded-md border px-3 py-1.5 text-xs text-muted-foreground"
-        role="status"
-      >{{ status }}</span>
-    </header>
+    <PageHeader
+      title="合约行情"
+      en="USDⓈ-M Perpetual · USDT 本位永续 · Binance"
+    >
+      <template #actions>
+        <span
+          class="rounded-md border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground"
+          role="status"
+        >{{ status }}</span>
+      </template>
+    </PageHeader>
 
     <AppApiErrorAlert
       v-if="error"
       :error="error"
       @dismiss="error = null"
     />
-    <section class="rounded-lg border">
+    <section class="surface-card">
       <div class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
         <div>
           <h2 class="font-semibold">
             合约列表 <span class="text-xs text-muted-foreground"> {{ rows.length }} 个</span>
           </h2>
-          <p class="text-xs text-muted-foreground">
+          <p class="mt-1 text-xs text-muted-foreground">
             点击行展开行情，点击名称查看标的详情。短线分析滚动使用最近 120 分钟的已闭合 K 线。
           </p>
         </div>

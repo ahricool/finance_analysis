@@ -89,6 +89,13 @@ function isNavItemActive(item: MainNavItem): boolean {
   return isDestinationActive(item) || (item.children?.some(isDestinationActive) ?? false);
 }
 
+function mainNavClass(item: MainNavItem) {
+  return [
+    'relative h-9 gap-1.5 px-2 transition-colors xl:px-3',
+    isNavItemActive(item) && 'bg-muted/80 font-semibold text-foreground after:absolute after:inset-x-2 after:-bottom-2.5 after:h-0.5 after:rounded-full after:bg-brand [&>svg:first-child]:text-brand',
+  ];
+}
+
 const initials = computed(() =>
   (currentUser.value?.username || currentUser.value?.email || 'U').slice(0, 1).toUpperCase(),
 );
@@ -120,7 +127,7 @@ watch(
 
 <template>
   <div class="flex min-h-screen flex-col overflow-x-clip bg-background text-foreground">
-    <header class="sticky top-0 z-40 border-b border-border/80 bg-background/95 shadow-sm backdrop-blur-md supports-[backdrop-filter]:bg-background/80">
+    <header class="app-bar sticky top-0 z-40 border-b border-white/10 bg-slate-900 text-foreground shadow-sm">
       <div
         class="mx-auto flex h-14 w-full max-w-[1500px] items-center gap-2 px-4 sm:px-6"
         data-testid="shell-header-content"
@@ -134,14 +141,14 @@ watch(
           data-testid="mobile-nav-trigger"
           @click="mobileNavOpen = true"
         >
-          <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-brand/15">
+          <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-rose-50">
             <img
               src="/flower.svg"
               alt=""
               class="size-7"
             />
           </span>
-          <span class="truncate text-sm font-semibold tracking-tight">{{ APP_NAME }}</span>
+          <span class="truncate text-[15px] font-semibold tracking-tight">{{ APP_NAME }}</span>
         </button>
 
         <RouterLink
@@ -149,18 +156,18 @@ watch(
           class="hidden min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:flex"
           aria-label="回到动态"
         >
-          <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-brand/15">
+          <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-rose-50">
             <img
               src="/flower.svg"
               alt=""
               class="size-7"
             />
           </span>
-          <span class="truncate text-sm font-semibold tracking-tight">{{ APP_NAME }}</span>
+          <span class="truncate text-[15px] font-semibold tracking-tight">{{ APP_NAME }}</span>
         </RouterLink>
 
         <nav
-          class="hidden min-w-0 flex-1 items-center lg:flex xl:ml-4 xl:gap-1"
+          class="hidden min-w-0 flex-1 items-center text-muted-foreground lg:ml-2 lg:flex xl:ml-6 xl:gap-1"
           aria-label="主导航"
           data-testid="desktop-main-nav"
         >
@@ -178,17 +185,18 @@ watch(
                   size="sm"
                   :aria-label="item.label"
                   :aria-current="isNavItemActive(item) ? 'page' : undefined"
-                  :class="[
-                    'relative transition-colors',
-                    isNavItemActive(item) && 'bg-muted/80 text-foreground shadow-xs after:absolute after:inset-x-2 after:-bottom-[9px] after:h-0.5 after:rounded-full after:bg-brand',
-                  ]"
+                  :class="mainNavClass(item)"
                 >
-                  <component :is="item.icon" />{{ item.label }}<ChevronDown class="size-3.5 opacity-60" />
+                  <component
+                    :is="item.icon"
+                    class="hidden min-[1152px]:block"
+                  />{{ item.label }}<ChevronDown class="size-3.5 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="start"
-                class="w-48"
+                :side-offset="12"
+                class="w-52"
               >
                 <DropdownMenuItem
                   v-for="child in item.children"
@@ -198,7 +206,7 @@ watch(
                   <RouterLink
                     :to="child.to"
                     :aria-current="isDestinationActive(child) ? 'page' : undefined"
-                    :class="isDestinationActive(child) && 'bg-accent'"
+                    :class="isDestinationActive(child) && 'bg-brand/10 font-semibold text-brand'"
                   >
                     <component :is="child.icon" />{{ child.label }}
                   </RouterLink>
@@ -215,12 +223,12 @@ watch(
                 :to="item.to"
                 :aria-label="item.label"
                 :aria-current="isNavItemActive(item) ? 'page' : undefined"
-                :class="[
-                  'relative transition-colors',
-                  isNavItemActive(item) && 'bg-muted/80 text-foreground shadow-xs after:absolute after:inset-x-2 after:-bottom-[9px] after:h-0.5 after:rounded-full after:bg-brand',
-                ]"
+                :class="mainNavClass(item)"
               >
-                <component :is="item.icon" />{{ item.label }}
+                <component
+                  :is="item.icon"
+                  class="hidden min-[1152px]:block"
+                />{{ item.label }}
               </RouterLink>
             </Button>
           </template>
@@ -239,13 +247,13 @@ watch(
                 aria-label="打开用户菜单"
                 class="rounded-full"
               >
-                <Avatar class="size-8 border">
+                <Avatar class="size-8 border border-white/20">
                   <AvatarImage
                     v-if="currentUser.avatarUrl"
                     :src="currentUser.avatarUrl"
                     alt=""
                   />
-                  <AvatarFallback class="bg-brand/15 text-foreground">
+                  <AvatarFallback class="bg-muted text-foreground">
                     <User class="size-4" /><span class="sr-only">{{ initials }}</span>
                   </AvatarFallback>
                 </Avatar>
@@ -342,14 +350,14 @@ watch(
       >
         <SheetHeader class="h-14 shrink-0 justify-center border-b px-4 py-0 text-left">
           <SheetTitle class="flex min-w-0 items-center gap-2">
-            <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md bg-brand/15">
+            <span class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-rose-50">
               <img
                 src="/flower.svg"
                 alt=""
                 class="size-7"
               />
             </span>
-            <span class="truncate text-sm font-semibold tracking-tight">{{ APP_NAME }}</span>
+            <span class="truncate text-[15px] font-semibold tracking-tight">{{ APP_NAME }}</span>
           </SheetTitle>
         </SheetHeader>
         <nav
@@ -385,7 +393,7 @@ watch(
                     <RouterLink
                       :to="child.to"
                       class="flex items-center gap-2 rounded-md px-3 py-2.5 text-sm transition-colors hover:bg-muted"
-                      :class="isDestinationActive(child) && 'bg-muted font-medium text-foreground'"
+                      :class="isDestinationActive(child) && 'bg-brand/10 font-semibold text-brand'"
                       :aria-current="isDestinationActive(child) ? 'page' : undefined"
                     >
                       <component
@@ -400,7 +408,7 @@ watch(
                 v-else
                 :to="item.to"
                 class="flex items-center gap-2 rounded-md px-3 py-2.5 text-sm font-semibold transition-colors hover:bg-muted"
-                :class="isNavItemActive(item) && 'bg-muted text-foreground'"
+                :class="isNavItemActive(item) && 'bg-brand/10 text-brand'"
                 :aria-current="isNavItemActive(item) ? 'page' : undefined"
               >
                 <component
@@ -440,3 +448,19 @@ watch(
     />
   </div>
 </template>
+
+<style scoped>
+/* Keep the navigation contrast constant across themes. Menus render outside the bar. */
+.app-bar {
+  --foreground: 0 0% 100%;
+  --muted: 218 28% 24%;
+  --muted-foreground: 215 28% 82%;
+  --input: 216 18% 49%;
+  --ring: 338 100% 78%;
+  --background: 0 0% 100%;
+}
+
+.app-bar nav {
+  --brand: var(--ring);
+}
+</style>

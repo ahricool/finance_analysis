@@ -4,7 +4,7 @@ import type { HTMLAttributes } from 'vue'; import { cn } from '@/utils/cn'; cons
 <template>
   <tr
     data-slot="table-row"
-    :class="cn('border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', props.class)"
+    :class="cn('border-b border-border/75 transition-colors hover:bg-muted/70 data-[state=selected]:bg-accent', props.class)"
   >
     <slot />
   </tr>

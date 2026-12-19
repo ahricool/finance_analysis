@@ -48,7 +48,7 @@ const counts = computed(() => props.etf ? [
     <div
       v-for="row in rows"
       :key="row.code"
-      class="flex justify-between gap-2 py-1.5 text-sm"
+      class="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 py-2 text-sm"
     >
       <StockLink
         :code="row.code"

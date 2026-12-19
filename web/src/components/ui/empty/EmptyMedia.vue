@@ -6,7 +6,7 @@ const props = withDefaults(defineProps<{ class?: HTMLAttributes['class']; varian
 <template>
   <div
     data-slot="empty-media"
-    :class="cn('mb-2 flex shrink-0 items-center justify-center [&_svg]:shrink-0', variant === 'icon' && 'size-10 rounded-lg bg-muted text-foreground [&_svg]:size-6', props.class)"
+    :class="cn('mb-2 flex shrink-0 items-center justify-center [&_svg]:shrink-0', variant === 'icon' && 'size-12 rounded-xl bg-brand/10 text-brand [&_svg]:size-6', props.class)"
   >
     <slot />
   </div>

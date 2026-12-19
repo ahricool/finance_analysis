@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { loadBacktests, type HistoricalStrategy } from '@/api/cryptoStrategy';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
@@ -38,23 +39,21 @@ onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <main class="space-y-5 py-6">
-    <header class="flex flex-wrap items-end justify-between gap-3 border-b pb-5">
-      <div>
-        <h1 class="text-3xl font-semibold tracking-tight">
-          Strategy
-        </h1>
-        <p class="mt-2 text-sm text-muted-foreground">
-          合约策略 · 历史回测表现
+  <div class="space-y-5">
+    <PageHeader
+      title="合约策略"
+      en="Strategy"
+      description="查看各套合约策略的历史回测表现。"
+    >
+      <template #actions>
+        <p
+          v-if="presets.length"
+          class="text-xs text-muted-foreground"
+        >
+          {{ presets.length }} 套策略
         </p>
-      </div>
-      <p
-        v-if="presets.length"
-        class="text-xs text-muted-foreground"
-      >
-        {{ presets.length }} 套策略
-      </p>
-    </header>
+      </template>
+    </PageHeader>
     <AppApiErrorAlert
       v-if="error"
       :error="error"
@@ -163,5 +162,5 @@ onBeforeUnmount(() => controller.abort());
         </template>
       </DialogContent>
     </Dialog>
-  </main>
+  </div>
 </template>

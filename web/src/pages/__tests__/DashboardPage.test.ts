@@ -113,6 +113,24 @@ describe('public market dashboard', () => {
     const { wrapper } = await render();
     const regime = wrapper.get('[aria-label="市场环境"]');
     for (const text of ['0.0', '趋势 0', '宽度 —', '风险 —']) expect(regime.text()).toContain(text);
+    expect(regime.findAll('circle[stroke-dasharray="0 100"]')).toHaveLength(2);
+    expect(regime.findAll('span[style*="width: 0%"]')).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it('does not draw a score or distribution when the score is missing and all counts are zero', async () => {
+    get.mockImplementation(async (path, config) => {
+      const result = response(path, config);
+      if (!path.includes('trend-following')) return result;
+      return { data: { ...result.data, market_score: null,
+        features: { lifecycle_counts: { IGNITION: 0, BROKEN: 0 }, high_fragility_count: null } } };
+    });
+    const { wrapper } = await render();
+    expect(wrapper.get('[aria-label="市场环境"]').find('circle[stroke-dasharray]').exists()).toBe(false);
+    const structure = wrapper.get('[aria-label="Market Structure"]');
+    expect(structure.text()).toContain('高脆弱趋势数—');
+    expect(structure.text()).toContain('点火0');
+    expect(structure.find('[style*="flex-grow"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

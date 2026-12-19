@@ -38,7 +38,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { MoreHorizontal } from 'lucide-vue-next';
+import { MoreHorizontal, RefreshCcw, Wallet, ChartPie, Landmark, Banknote } from 'lucide-vue-next';
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { createOperationId } from '@/utils/operationId';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -89,6 +89,12 @@ onBeforeUnmount(() => {
   stopped = true;
   listRequest++; formRequest++;
 });
+const balances = computed(() => [
+  { label: '总资产', value: fmt(totalAsset.value), icon: Wallet, testId: 'total-asset' },
+  { label: '现金', value: fmt(cash.value), icon: Banknote, testId: 'cash' },
+  { label: '持仓市值', value: fmt(marketValue.value), icon: Landmark },
+  { label: '总仓位', value: exposure.value ? `${(Number(exposure.value) * 100).toFixed(1)}%` : '-', icon: ChartPie },
+]);
 const account = computed(() => accounts.value[0] || null);
 
 onMounted(() => {
@@ -258,11 +264,35 @@ function closeDetail() {
 <template>
   <div class="space-y-6">
     <PageHeader
-      variant="section"
       title="投资组合"
       en="Portfolio"
-      description="管理实际持仓与账户现金，查看资产分布、持仓盈亏和调仓建议。"
-    />
+      description="管理持仓与账户现金，查看资产分布、持仓盈亏和交易记录。"
+    >
+      <template #actions>
+        <Button
+          variant="outline"
+          :disabled="loading"
+          @click="load"
+        >
+          <RefreshCcw />刷新
+        </Button>
+        <Button
+          data-testid="action-cash"
+          :disabled="!account || loading || !!error"
+          @click="openForm('cash')"
+        >
+          修改现金
+        </Button>
+        <Button
+          variant="outline"
+          data-testid="action-buy"
+          :disabled="!account || loading || !!error"
+          @click="openForm('buy')"
+        >
+          买入
+        </Button>
+      </template>
+    </PageHeader>
 
     <ApiErrorAlert
       v-if="error"
@@ -277,81 +307,33 @@ function closeDetail() {
       重试持仓
     </Button>
 
-    <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Card>
-        <CardHeader>
-          <CardDescription>
-            <IndicatorHelpLabel
-              scope="holdings"
-              label="总资产"
-              compact
-            />
-          </CardDescription><CardTitle data-testid="total-asset">
-            {{ fmt(totalAsset) }}
-          </CardTitle>
-        </CardHeader>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardDescription>
-            <IndicatorHelpLabel
-              scope="holdings"
-              label="现金"
-              compact
-            />
-          </CardDescription><CardTitle data-testid="cash">
-            {{ fmt(cash) }}
-          </CardTitle>
-        </CardHeader>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardDescription>
-            <IndicatorHelpLabel
-              scope="holdings"
-              label="持仓市值"
-              compact
-            />
-          </CardDescription><CardTitle>{{ fmt(marketValue) }}</CardTitle>
-        </CardHeader>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardDescription>
-            <IndicatorHelpLabel
-              scope="holdings"
-              label="总仓位"
-              compact
-            />
-          </CardDescription><CardTitle>{{ exposure ? `${(Number(exposure) * 100).toFixed(1)}%` : '-' }}</CardTitle>
-        </CardHeader>
-      </Card>
+    <div class="grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border shadow-panel lg:grid-cols-4">
+      <div
+        v-for="item in balances"
+        :key="item.label"
+        class="min-w-0 bg-card p-3 sm:p-5"
+      >
+        <div class="mb-2 flex items-center justify-between text-sm text-muted-foreground">
+          <IndicatorHelpLabel
+            scope="holdings"
+            :label="item.label"
+            compact
+          />
+          <component
+            :is="item.icon"
+            class="size-4"
+            aria-hidden="true"
+          />
+        </div>
+        <p
+          :data-testid="item.testId"
+          class="text-lg font-semibold tracking-tight break-all tabular-nums sm:text-xl xl:text-2xl"
+        >
+          {{ item.value }}
+        </p>
+      </div>
     </div>
 
-    <div class="flex flex-wrap gap-2">
-      <Button
-        variant="outline"
-        :disabled="loading"
-        @click="load"
-      >
-        刷新
-      </Button>
-      <Button
-        data-testid="action-cash"
-        :disabled="!account || loading || !!error"
-        @click="openForm('cash')"
-      >
-        修改现金
-      </Button>
-      <Button
-        variant="outline"
-        data-testid="action-buy"
-        :disabled="!account || loading || !!error"
-        @click="openForm('buy')"
-      >
-        买入
-      </Button>
-    </div>
     <div class="flex flex-wrap items-center gap-2">
       <RealtimeStatus :status="realtimeStatus" />
       <span class="self-center text-xs text-muted-foreground">
@@ -386,7 +368,7 @@ function closeDetail() {
               <SortableTableHeader
                 v-for="column in columns"
                 :key="column.key"
-                :class="column.key === 'symbol' ? 'sticky left-0 z-10 bg-muted px-2' : 'px-2'"
+                :class="column.key === 'symbol' ? 'instrument-column px-2' : 'px-2'"
                 :label="column.label"
                 scope="holdings"
                 :active="sortKey === column.key"
@@ -410,7 +392,7 @@ function closeDetail() {
                 data-testid="position-row"
                 class="cursor-pointer"
               >
-                <TableCell class="sticky left-0 z-10 bg-background">
+                <TableCell class="instrument-column">
                   <StockLink
                     :code="row.symbol"
                     :name="row.name"

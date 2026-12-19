@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageHeader from '@/components/layout/PageHeader.vue';
 import OpportunityTrackingStatus from '@/components/market-data/OpportunityTrackingStatus.vue';
 import { useOpportunityTracking } from '@/composables/useOpportunityTracking';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
@@ -45,6 +46,7 @@ import { calculateIntradayDirection, intradayDirectionSortValue } from '@/utils/
 import { Eye, Heart, MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-vue-next';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 
+const selectedTagClass = 'border-brand/30 bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand';
 const { states: trackingStates, unavailable: trackingUnavailable } = useOpportunityTracking();
 
 type TagFilter = 'ALL' | 'UNGROUPED' | number;
@@ -406,25 +408,18 @@ onMounted(() => {
 
 <template>
   <div class="w-full">
-    <!-- Header -->
-    <div class="mb-6 flex items-center justify-between gap-3">
-      <div>
-        <h2 class="text-lg font-semibold tracking-tight text-foreground">
-          自选股
-        </h2>
-        <p class="mt-1 text-sm text-muted-foreground">
-          跟踪关注标的的实时行情，查看价格走势与股票详情。
-        </p>
-      </div>
-      <Button
-        variant="default"
-        size="sm"
-        @click="openCreate"
-      >
-        <Plus />
-        添加
-      </Button>
-    </div>
+    <PageHeader
+      class="mb-5"
+      title="自选股"
+      en="Watchlist"
+      description="跟踪关注标的的实时行情，查看价格走势与股票详情。"
+    >
+      <template #actions>
+        <Button @click="openCreate">
+          <Plus />添加
+        </Button>
+      </template>
+    </PageHeader>
 
     <!-- Error -->
     <ApiErrorAlert
@@ -434,6 +429,51 @@ onMounted(() => {
     />
 
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div
+        class="flex min-w-0 flex-wrap items-center gap-2"
+        role="group"
+        aria-label="分组筛选"
+        data-testid="tag-filters"
+      >
+        <Button
+          variant="outline"
+          size="sm"
+          :class="selectedTag === 'ALL' && selectedTagClass"
+          :aria-pressed="selectedTag === 'ALL'"
+          @click="selectedTag = 'ALL'"
+        >
+          全部
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          :class="selectedTag === 'UNGROUPED' && selectedTagClass"
+          :aria-pressed="selectedTag === 'UNGROUPED'"
+          @click="selectedTag = 'UNGROUPED'"
+        >
+          未分组
+        </Button>
+        <Button
+          v-for="tag in tags"
+          :key="tag.id"
+          variant="outline"
+          size="sm"
+          class="h-auto max-w-full whitespace-normal py-1.5"
+          :class="selectedTag === tag.id && selectedTagClass"
+          :aria-pressed="selectedTag === tag.id"
+          @click="selectedTag = tag.id"
+        >
+          <span class="break-all">{{ tag.name }}</span>
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="text-muted-foreground"
+          @click="showTagManager = true"
+        >
+          管理标签
+        </Button>
+      </div>
       <div class="flex items-center gap-3">
         <RealtimeStatus :status="realtimeStatus" />
         <p
@@ -444,52 +484,6 @@ onMounted(() => {
         </p>
       </div>
     </div>
-    <div
-      class="mb-4 flex flex-wrap items-center gap-2"
-      role="group"
-      aria-label="分组筛选"
-      data-testid="tag-filters"
-    >
-      <Button
-        variant="outline"
-        size="sm"
-        :class="selectedTag === 'ALL' && 'bg-muted'"
-        :aria-pressed="selectedTag === 'ALL'"
-        @click="selectedTag = 'ALL'"
-      >
-        全部
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        :class="selectedTag === 'UNGROUPED' && 'bg-muted'"
-        :aria-pressed="selectedTag === 'UNGROUPED'"
-        @click="selectedTag = 'UNGROUPED'"
-      >
-        未分组
-      </Button>
-      <Button
-        v-for="tag in tags"
-        :key="tag.id"
-        variant="outline"
-        size="sm"
-        class="h-auto max-w-full whitespace-normal py-1.5"
-        :class="selectedTag === tag.id && 'bg-muted'"
-        :aria-pressed="selectedTag === tag.id"
-        @click="selectedTag = tag.id"
-      >
-        <span class="break-all">{{ tag.name }}</span>
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="text-muted-foreground"
-        @click="showTagManager = true"
-      >
-        管理标签
-      </Button>
-    </div>
-
     <div
       v-if="loading"
       class="space-y-2"
@@ -513,8 +507,9 @@ onMounted(() => {
       </Button>
     </Empty>
     <template v-else>
-      <Card class="block">
-        <CardHeader><CardTitle>自选股列表</CardTitle><CardDescription>点击股票名称查看详情，点击行展开 K 线；次要操作收纳在行菜单中。</CardDescription></CardHeader><CardContent>
+      <Card class="gap-4 pb-0">
+        <CardHeader><CardTitle>自选股列表</CardTitle><CardDescription>点击股票名称查看详情，点击行展开 K 线；次要操作收纳在行菜单中。</CardDescription></CardHeader>
+        <CardContent class="border-t px-0">
           <InstrumentTable
             :key="selectedMarket + String(selectedTag)"
             freeze-favorite

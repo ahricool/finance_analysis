@@ -3,16 +3,17 @@ import { formatRank } from '@/utils/rank';
 import StockLink from '@/components/stocks/StockLink.vue';
 import { computed } from 'vue';
 import { RouterLink } from 'vue-router';
-import { ArrowUpRight } from 'lucide-vue-next';
+import { Activity, ArrowUpRight, Clock3, Layers3, Repeat2 } from 'lucide-vue-next';
 import { useMarketDashboard } from '@/composables/useMarketDashboard';
 import { useCurrentTime } from '@/composables/useCurrentTime';
 import MarketStructureCard from '@/components/dashboard/MarketStructureCard.vue';
 import DashboardState from '@/components/dashboard/DashboardState.vue';
 import StrategyChanges from '@/components/dashboard/StrategyChanges.vue';
-import { feedSummary, regimeTone, upcomingEvents } from '@/components/dashboard/dashboardFormat';
+import { feedSummary, upcomingEvents } from '@/components/dashboard/dashboardFormat';
 import BilingualLabel from '@/components/app/BilingualLabel.vue';
-import { metricHint } from '@/utils/metricHints';
-import BilingualEnum from '@/components/app/BilingualEnum.vue';
+import PageHeader from '@/components/layout/PageHeader.vue';
+import MarketRegime from '@/components/dashboard/MarketRegime.vue';
+import TrendDistribution from '@/components/dashboard/TrendDistribution.vue';
 import { importanceNames, kindLabel, marketLabel, sessionLabel } from '@/components/timeline/timelineFormat';
 import { formatDateTimeInDisplayTimezone, getDisplayTimezone } from '@/utils/format';
 import { formatScore } from '@/utils/quant';
@@ -24,40 +25,44 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
 
 <template>
   <div
-    class="space-y-7 py-6"
+    class="page-shell"
     data-testid="market-dashboard"
   >
-    <header class="flex items-end justify-between gap-4">
-      <div class="min-w-0">
-        <h1 class="text-3xl font-semibold tracking-tight">
-          市场动态
-        </h1>
-        <p class="mt-1 text-xs font-normal tracking-wide text-muted-foreground sm:text-sm">
-          Market Intelligence
-        </p>
-        <p class="mt-1.5 text-sm text-muted-foreground">
-          市场状态、重要事件与策略变化的实时概览
-        </p>
-      </div>
-      <div class="shrink-0 text-right text-xs leading-6 text-muted-foreground">
-        <p>{{ getDisplayTimezone() === 'Asia/Shanghai' ? '北京时间' : '美东时间' }}</p>
-        <time class="tabular-nums">{{ formatDateTimeInDisplayTimezone(now.toISOString()) }}</time>
-      </div>
-    </header>
-
-    <section
-      aria-label="Market Structure"
-      class="overflow-hidden rounded-xl border border-border/80 bg-card shadow-xs transition-shadow hover:shadow-sm"
+    <PageHeader
+      title="市场动态"
+      en="Market Intelligence"
+      description="查看 A 股与美股的市场状态、重要事件和策略变化。"
     >
-      <h2 class="border-b border-border/70 bg-muted/30 px-6 py-3.5 text-sm font-semibold tracking-wide">
-        <BilingualLabel label="marketStructure" />
+      <template #actions>
+        <div class="flex items-center gap-2 text-xs text-muted-foreground">
+          <Clock3 class="size-4" />
+          {{ getDisplayTimezone() === 'Asia/Shanghai' ? '北京时间' : '美东时间' }}
+          <time class="font-medium text-foreground">{{ formatDateTimeInDisplayTimezone(now.toISOString()) }}</time>
+        </div>
+      </template>
+    </PageHeader>
+
+    <section aria-label="Market Structure">
+      <h2 class="mb-3 flex items-center gap-2 font-semibold">
+        <Layers3 class="size-4.5 text-muted-foreground" />
+        <BilingualLabel
+          label="marketStructure"
+          inline
+        />
       </h2>
-      <div class="grid grid-cols-1 divide-y md:grid-cols-2 md:divide-x md:divide-y-0">
+      <div class="grid gap-4 md:grid-cols-2">
         <div
           v-for="entry in markets"
           :key="entry.market"
-          class="p-6"
+          class="surface-card p-4 sm:p-5"
         >
+          <div class="mb-4 flex items-center justify-between gap-2">
+            <h3 class="flex items-center gap-2 font-semibold">
+              {{ marketLabel(entry.market) }}
+              <span class="rounded bg-secondary px-1.5 py-0.5 text-[11px] font-semibold text-secondary-foreground">{{ entry.market }}</span>
+            </h3>
+            <time class="text-xs text-muted-foreground">{{ entry.structure.data?.tradeDate }}</time>
+          </div>
           <DashboardState
             :state="entry.structure"
             :empty="!entry.structure.data"
@@ -69,160 +74,124 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
               :snapshot="entry.structure.data"
             />
           </DashboardState>
-          <div
+          <TrendDistribution
             v-if="entry.trend.data?.features?.lifecycleCounts"
-            class="mt-4 border-t pt-3 text-xs text-muted-foreground"
+            :counts="entry.trend.data.features.lifecycleCounts"
+            :date="entry.trend.data.tradeDate"
+            :fragile="entry.trend.data.features.highFragilityCount"
+          />
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="市场环境">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 class="flex items-center gap-2 font-semibold">
+          <Activity class="size-4.5 text-muted-foreground" />
+          <BilingualLabel
+            label="marketRegimeSection"
+            inline
+          />
+        </h2>
+        <span class="text-xs text-muted-foreground">趋势跟踪 · 最新交易日</span>
+      </div>
+      <div class="grid gap-4 md:grid-cols-2">
+        <div
+          v-for="entry in markets"
+          :key="entry.market"
+          class="surface-card p-4 sm:p-5"
+        >
+          <div class="mb-3 flex items-center justify-between gap-2">
+            <h3 class="font-semibold">
+              {{ marketLabel(entry.market) }}
+            </h3>
+            <span
+              v-if="entry.trend.data"
+              class="text-xs tabular-nums text-muted-foreground"
+            >数据日期 {{ entry.trend.data.tradeDate }}</span>
+          </div>
+          <DashboardState
+            :state="entry.trend"
+            :empty="!entry.trend.data"
+            @retry="entry.trend.refresh"
           >
-            <p class="mb-2">
-              趋势概览 · {{ entry.trend.data.tradeDate }}
-            </p>
-            <div class="flex flex-wrap gap-x-4 gap-y-2">
-              <span
-                v-for="(count, stage) in entry.trend.data.features.lifecycleCounts"
-                :key="stage"
-                class="inline-flex items-baseline gap-1"
-              >
-                <BilingualEnum
-                  :value="String(stage)"
-                  size="inline"
-                />
-                <strong class="text-foreground">{{ count }}</strong>
-              </span>
-            </div>
-            <p class="mt-2 inline-flex flex-wrap items-baseline gap-1">
-              <BilingualLabel
-                label="highFragilityTrends"
-                :description="metricHint('trend', 'highFragilityTrends')"
-                compact
+            <MarketRegime
+              v-if="entry.trend.data"
+              :trend="entry.trend.data"
+            />
+          </DashboardState>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="策略变化">
+      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 class="flex items-center gap-2 font-semibold">
+          <Repeat2 class="size-4.5 text-muted-foreground" />
+          <BilingualLabel
+            label="strategyChanges"
+            inline
+          />
+        </h2>
+        <p class="text-xs text-muted-foreground">
+          <BilingualLabel
+            label="whatsChanged"
+            inline
+          /> · 最新交易日与前一交易日对比
+        </p>
+      </div>
+      <div class="grid gap-4 md:grid-cols-2">
+        <div
+          v-for="entry in markets"
+          :key="entry.market"
+          class="surface-card space-y-4 p-4 sm:p-5"
+        >
+          <div>
+            <RouterLink
+              :to="{ path: '/research/etf-rotation', query: { market: entry.market } }"
+              class="mb-3 flex items-center justify-between text-sm font-semibold hover:text-brand"
+            >
+              {{ marketLabel(entry.market) }} · ETF 动量轮动 <ArrowUpRight class="size-4" />
+            </RouterLink>
+            <DashboardState
+              :state="entry.etf"
+              :empty="!entry.etf.data"
+              @retry="entry.etf.refresh"
+            >
+              <StrategyChanges
+                :etf="entry.etf.data"
+                :market="entry.market"
               />
-              <span>{{ entry.trend.data.features.highFragilityCount ?? '—' }}</span>
-            </p>
+            </DashboardState>
+          </div>
+          <div class="border-t pt-4">
+            <RouterLink
+              :to="{ path: '/research/trend-following', query: { market: entry.market } }"
+              class="mb-3 flex items-center justify-between text-sm font-semibold hover:text-brand"
+            >
+              {{ marketLabel(entry.market) }} · 趋势跟踪 <ArrowUpRight class="size-4" />
+            </RouterLink>
+            <DashboardState
+              :state="entry.trend"
+              :empty="!entry.trend.data"
+              @retry="entry.trend.refresh"
+            >
+              <StrategyChanges
+                :trend="entry.trend.data"
+                :market="entry.market"
+              />
+            </DashboardState>
           </div>
         </div>
       </div>
     </section>
 
-    <section
-      class="rounded-xl border bg-muted/20"
-      aria-label="市场环境"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-6">
-        <h2 class="text-sm font-semibold">
-          <BilingualLabel label="marketRegimeSection" />
-        </h2>
-        <span class="text-xs text-muted-foreground">趋势跟踪 · 最新交易日</span>
-      </div>
-      <div class="grid grid-cols-1 divide-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-        <div
-          v-for="entry in markets"
-          :key="entry.market"
-          class="min-w-0 px-4 py-5 sm:px-7"
-        >
-          <DashboardState
-            :state="entry.trend"
-            :empty="!entry.trend.data"
-            @retry="entry.trend.refresh"
-          >
-            <div class="mb-4 flex flex-wrap justify-between gap-2 text-sm">
-              <strong>{{ marketLabel(entry.market) }}</strong><span class="text-xs tabular-nums text-muted-foreground">数据日期 {{ entry.trend.data?.tradeDate }}</span>
-            </div>
-            <div class="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end sm:gap-4">
-              <BilingualEnum
-                :value="entry.trend.data?.marketRegime"
-                size="large"
-                :class="regimeTone(entry.trend.data?.marketRegime)"
-              />
-              <div class="min-w-0 sm:text-right">
-                <p class="text-4xl font-light leading-none tracking-tight tabular-nums sm:text-5xl">
-                  {{ formatScore(entry.trend.data?.marketScore, 1) }}
-                </p>
-                <p class="mt-2 text-[10px] text-muted-foreground">
-                  <BilingualLabel
-                    label="marketScore"
-                    :description="metricHint('trend', 'marketScore')"
-                    compact
-                  /> / 100
-                </p>
-              </div>
-            </div>
-            <div class="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
-              <span
-                v-for="(label, key) in { trend: '趋势', breadth: '宽度', risk: '风险' }"
-                :key="key"
-              >
-                {{ label }} <strong class="ml-1 text-foreground">{{ formatScore(entry.trend.data?.scoreBreakdown?.[key], 0) }}</strong>
-              </span>
-            </div>
-          </DashboardState>
-        </div>
-      </div>
-    </section>
-
-    <section
-      aria-label="策略变化"
-      class="rounded-xl bg-muted/25 px-5 py-4"
-    >
-      <div class="flex items-center justify-between gap-3">
-        <h2 class="text-lg font-semibold">
-          <BilingualLabel label="strategyChanges" />
-        </h2>
-      </div>
-      <p class="mt-1 text-xs text-muted-foreground">
-        <BilingualLabel
-          label="whatsChanged"
-          inline
-        /> · 最新交易日与前一交易日对比
-      </p>
-      <div
-        v-for="entry in markets"
-        :key="entry.market"
-        class="mt-5 space-y-5"
-      >
-        <div class="border-t pt-4">
-          <RouterLink
-            :to="{ path: '/research/etf-rotation', query: { market: entry.market } }"
-            class="mb-3 flex items-center justify-between text-sm font-semibold"
-          >
-            {{ marketLabel(entry.market) }} · ETF 动量轮动 <ArrowUpRight class="size-4" />
-          </RouterLink>
-          <DashboardState
-            :state="entry.etf"
-            :empty="!entry.etf.data"
-            @retry="entry.etf.refresh"
-          >
-            <StrategyChanges
-              :etf="entry.etf.data"
-              :market="entry.market"
-            />
-          </DashboardState>
-        </div>
-        <div class="border-t pt-4">
-          <RouterLink
-            :to="{ path: '/research/trend-following', query: { market: entry.market } }"
-            class="mb-3 flex items-center justify-between text-sm font-semibold"
-          >
-            {{ marketLabel(entry.market) }} · 趋势跟踪 <ArrowUpRight class="size-4" />
-          </RouterLink>
-          <DashboardState
-            :state="entry.trend"
-            :empty="!entry.trend.data"
-            @retry="entry.trend.refresh"
-          >
-            <StrategyChanges
-              :trend="entry.trend.data"
-              :market="entry.market"
-            />
-          </DashboardState>
-        </div>
-      </div>
-    </section>
-
-    <div class="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+    <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
       <section
         aria-label="Latest"
-        class="min-w-0"
+        class="surface-card p-4 sm:p-5"
       >
-        <div class="mb-3 flex items-baseline justify-between gap-3 border-b pb-3">
+        <div class="mb-3 flex flex-wrap items-baseline justify-between gap-3 border-b pb-3">
           <h2 class="text-lg font-semibold">
             <BilingualLabel
               zh="最新动态"
@@ -281,7 +250,7 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
         </DashboardState>
         <RouterLink
           to="/timeline"
-          class="mt-4 inline-flex items-center gap-1 text-sm font-medium"
+          class="mt-4 inline-flex items-center gap-1 text-sm font-medium text-brand hover:underline"
         >
           查看全部动态 <ArrowUpRight class="size-4" />
         </RouterLink>
@@ -289,9 +258,9 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
 
       <section
         aria-label="What's Next"
-        class="min-w-0 border-t pt-5"
+        class="surface-card p-4 sm:p-5"
       >
-        <div class="flex items-baseline justify-between gap-3">
+        <div class="flex flex-wrap items-baseline justify-between gap-3">
           <h2 class="text-lg font-semibold">
             <BilingualLabel
               zh="接下来"
@@ -328,7 +297,7 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
         </DashboardState>
         <RouterLink
           to="/timeline"
-          class="mt-4 inline-flex items-center gap-1 text-sm font-medium"
+          class="mt-4 inline-flex items-center gap-1 text-sm font-medium text-brand hover:underline"
         >
           查看事件时间线 <ArrowUpRight class="size-4" />
         </RouterLink>
@@ -337,7 +306,7 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
 
     <section
       aria-label="Model Pulse"
-      class="min-w-0 border-t pt-5"
+      class="surface-card p-4 sm:p-5"
     >
       <h2 class="text-lg font-semibold">
         <BilingualLabel
@@ -349,7 +318,7 @@ const nextEvents = computed(() => upcomingEvents(upcoming.data?.items ?? [], now
         <div
           v-for="entry in markets"
           :key="entry.market"
-          class="pr-5 last:pl-5 last:pr-0"
+          class="min-w-0 py-4 first:pt-0 last:pb-0 md:py-0 md:first:pr-5 md:last:pl-5"
         >
           <RouterLink
             :to="{ path: '/research/quant', query: { market: entry.market } }"
