@@ -267,6 +267,11 @@ def test_rejected_autoretry_only_finishes_its_own_attempt(task_repository, deliv
         assert row.status == "failed" and row.finished_at
         assert "未能确认投递" in row.error and "internal transport" not in row.error
         notify.assert_called_once()
+        # If only the acknowledgement was lost, the matching later attempt can finish normally.
+        resumed = task_repository.update_status(task_id=task_id, status="processing", retry_count=1)
+        assert resumed.status == "processing" and not (resumed.finished_at or resumed.result or resumed.error)
+        done = task_repository.update_status(task_id=task_id, status="completed", finished_at=utc_now())
+        assert done.status == "completed" and done.finished_at and done.error is None
     else:
         assert row.status == ("processing" if delivery == "started" else "completed")
         notify.assert_not_called()

@@ -1,11 +1,16 @@
 # 数据库迁移
 
-主应用使用 Alembic 管理 PostgreSQL 结构。给本地环境配置独立的 `DATABASE_URL`，在仓库根目录运行以下命令。前三条查看状态，最后一条会修改选中的数据库。
+主应用使用 Alembic 管理 PostgreSQL 结构。在仓库根目录查看迁移脚本的 head 与版本历史可运行以下命令。
 
 ```bash
 uv run alembic heads
-uv run alembic current
 uv run alembic history
+```
+
+以下命令会连接目标库，先确认 `DATABASE_URL` 指向独立的本地数据库。即使只执行 `current`，本项目的在线迁移入口也会初始化完全空的数据库。已有库执行 `current` 查询当前版本，执行 `upgrade head` 应用待执行的迁移。
+
+```bash
+uv run alembic current
 uv run alembic upgrade head
 ```
 

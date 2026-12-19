@@ -747,6 +747,41 @@ def test_incremental_scale_change_upgrades_only_affected_symbol_to_full_refresh(
     assert set(service.stock_repository.histories[symbol.id]) == set(full_days)
 
 
+@pytest.mark.parametrize("target_stored", [True, False])
+def test_empty_automatic_full_refresh_fails_without_overwriting_history(monkeypatch, target_stored):
+    from finance_analysis.tasks.celery.jobs.market_data_sync import service as module
+
+    monkeypatch.setattr(module, "sleep", lambda _: None)
+    symbol = SimpleNamespace(id=1, code="600000.SH")
+    days = [date(2026, 6, day) for day in range(1, 6)]
+    windows = {symbol.code: days[1:]}
+    original = {day: {"date": day, "close": 12.0} for day in (days if target_stored else days[:-1])}
+    starts = []
+
+    def fetch(codes, start, end, **kwargs):
+        starts.append(start)
+        if start == days[0]:
+            return BatchBarResult(missing_symbols=codes)
+        return BatchBarResult(
+            data={symbol.code: [_bar_on(symbol.code, "tickflow", day) for day in windows[symbol.code]]},
+            providers_used={symbol.code: "tickflow"},
+        )
+
+    service = _batch_sync_service(SimpleNamespace(get_daily_bars=fetch))
+    repo = _DailyUpsertRepository({1: {day: row["close"] for day, row in original.items()}}, {1: original})
+    repo.daily_ids_on_date = lambda ids, day: {i for i in ids if day in repo.histories[i]}
+    service.stock_repository = repo
+    results = service._sync_daily_batch_groups([symbol], windows, full_days=days)
+    assert results[symbol.code].status == "failed"
+    service._retry_missing_daily([symbol], days[-1], windows, days, results)
+    result = results[symbol.code]
+    assert starts == [days[1], days[0]] + ([] if target_stored else [days[0]])
+    assert result.automatic_full_refresh and result.status == "failed"
+    assert "full_fetch_failed: empty_response" in result.reason
+    assert repo.upserted_symbol_ids == repo.replaced_symbol_ids == []
+    assert repo.histories[symbol.id] == original
+
+
 def test_incremental_ordinary_price_correction_does_not_trigger_full_refresh():
     symbol = SimpleNamespace(id=1, code="AAPL.US")
     incremental_days = [date(2025, 1, day) for day in (2, 3, 6, 7)]

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -13,6 +14,10 @@ from sqlalchemy.orm import Session
 from finance_analysis.database.session import DatabaseManager
 from finance_analysis.database.models.task import TaskRecord
 from finance_analysis.core.time import utc_now
+
+
+def _unconfirmed_retry_result(attempt: int) -> str:
+    return json.dumps({"unconfirmed_retry": attempt})
 
 
 class TaskRecordRepository:
@@ -151,7 +156,10 @@ class TaskRecordRepository:
                         (TaskRecord.status == "retrying") & (TaskRecord.retry_count == retry_count + 1),
                     ),
                 )
-                .values(status="failed", progress=100, message=message, error=message, finished_at=now, updated_at=now)
+                .values(
+                    status="failed", progress=100, message=message, error=message,
+                    result=_unconfirmed_retry_result(retry_count + 1), finished_at=now, updated_at=now,
+                )
             )
             return result.rowcount == 1
 
@@ -236,6 +244,14 @@ class TaskRecordRepository:
                         triggered_by_uid=triggered_by_uid,
                     )
 
+            # A broker can accept the retry but lose the acknowledgement. Its actual
+            # delivery supersedes only the matching unconfirmed publication.
+            if (
+                status == "processing" and record.status == "failed" and retry_count
+                and record.result == _unconfirmed_retry_result(retry_count)
+            ):
+                record.status = status
+                record.result = record.error = record.finished_at = None
             self._apply_metadata(
                 record,
                 task_type=task_type,

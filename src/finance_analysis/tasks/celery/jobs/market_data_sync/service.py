@@ -498,6 +498,13 @@ class MarketDataSyncService:
                 return DailyResult("failed", reason=f"full_fetch_failed: {failure}", fallback_reasons=[failure])
             bars = routed.data.get(symbol.code, [])
             if not bars:
+                # Incremental sync only replaces history after a detected adjustment change, including retries.
+                if replace_history and self.sync_mode == "incremental":
+                    return DailyResult(
+                        "failed",
+                        reason="full_fetch_failed: empty_response after adjustment change",
+                        fallback_reasons=fallback_reasons,
+                    )
                 failure = routed.failed_symbols.get(symbol.code)
                 return DailyResult(
                     "failed" if failure else "success",

@@ -1,6 +1,6 @@
 """Daily chart API contract using the real service/router and offline repositories."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -278,6 +278,39 @@ def test_intraday_overlay_fetches_remote_quote_and_falls_back(realtime_api, code
     assert providers["longbridge"].fetch_quotes.call_count == (1 if failure else 0)
     providers["yfinance" if primary == "fuyao" else "fuyao"].fetch_quotes.assert_not_called()
     stocks.upsert_daily.assert_not_called()
+
+
+@pytest.mark.parametrize("clock_skew,accepted", [(0, True), (5, True), (6, False)])
+def test_slow_fallback_checks_quote_against_receipt_time(realtime_api, monkeypatch, clock_skew, accepted):
+    client, _, daily, providers = realtime_api
+    code = "AAPL.US"
+    daily.fetch_daily_bars.return_value = BatchBarResult(data={code: [bar(code)]})
+    clock = Mock(return_value=market_data.utc_now())
+    monkeypatch.setattr(market_data, "utc_now", clock)
+
+    def fallback(request):
+        clock.return_value += timedelta(seconds=8)
+        return realtime_quote(code, "longbridge", quote_time=clock.return_value + timedelta(seconds=clock_skew))
+
+    providers["longbridge"].fetch_quotes.side_effect = fallback
+    response = client.get(f"/api/v1/market-data/daily-bars/{code}")
+    assert response.status_code == 200
+    providers["yfinance"].fetch_quotes.assert_called_once()
+    providers["longbridge"].fetch_quotes.assert_called_once()
+    expected = ["2026-09-18", "2026-09-21"] if accepted else ["2026-09-18"]
+    assert [row["trade_date"] for row in response.json()["items"]] == expected
+
+
+def test_historical_overlay_with_explicit_now_keeps_quote_cutoff(realtime_api):
+    _, _, _, providers = realtime_api
+    code = "AAPL.US"
+    as_of = datetime(2026, 9, 21, 14, tzinfo=timezone.utc)
+    providers["yfinance"].fetch_quotes.return_value = realtime_quote(
+        code, "yfinance", quote_time=as_of + timedelta(seconds=6)
+    )
+    service = market_data.MarketDataService()
+    assert service.get_intraday_daily_bar(code, as_of.date(), as_of.date(), now=as_of) is None
+    providers["longbridge"].fetch_quotes.assert_called_once()
 
 
 @pytest.mark.parametrize(
