@@ -9,7 +9,7 @@
 2. 按市场时区取“今日”日期，避免服务器 UTC 导致日期错误
 3. 支持 per-stock 过滤：只分析当日开市市场的股票
 
-依赖：exchange-calendars（可选，不可用时 fail-open）
+A 股使用 pandas-market-calendars 的 SSE，港美股使用 exchange-calendars。
 """
 
 import logging
@@ -30,8 +30,8 @@ except ImportError:
         "Run: pip install exchange-calendars"
     )
 
-# Market -> exchange code (exchange-calendars)
-MARKET_EXCHANGE = {"cn": "XSHG", "hk": "XHKG", "us": "XNYS"}
+# Market -> calendar identifier
+MARKET_EXCHANGE = {"cn": "SSE", "hk": "XHKG", "us": "XNYS"}
 
 # Market -> IANA timezone for "today"
 MARKET_TIMEZONE = {
@@ -39,6 +39,18 @@ MARKET_TIMEZONE = {
     "hk": "Asia/Hong_Kong",
     "us": "America/New_York",
 }
+
+
+def get_exchange_calendar(market: str):
+    """Select the market calendar without changing either library's global registry."""
+    if not _XCALS_AVAILABLE:
+        raise ValueError("calendar_unavailable")
+    exchange = MARKET_EXCHANGE[market.lower()]
+    if exchange == "SSE":
+        from .sse_calendar import shanghai_calendar
+
+        return shanghai_calendar()
+    return xcals.get_calendar(exchange)
 
 
 def get_market_for_stock(code: str) -> Optional[str]:
@@ -65,7 +77,7 @@ def is_market_open(market: str, check_date: date) -> bool:
     """
     Check if the given market is open on the given date.
 
-    Fail-open: returns True if exchange-calendars unavailable or date out of range.
+    Dates outside the published SSE holiday years cannot be treated as open.
 
     Args:
         market: 'cn' | 'hk' | 'us'
@@ -80,8 +92,11 @@ def is_market_open(market: str, check_date: date) -> bool:
     if not ex:
         return True
     try:
-        cal = xcals.get_calendar(ex)
+        cal = get_exchange_calendar(market)
         session = datetime(check_date.year, check_date.month, check_date.day)
+        if market == "cn" and not cal.first_session <= session <= cal.last_session:
+            logger.warning("Date outside the known SSE calendar: %s", session.date())
+            return False
         return cal.is_session(session)
     except Exception as e:
         logger.warning("trading_calendar.is_market_open fail-open: %s", e)
@@ -137,7 +152,7 @@ def get_effective_trading_date(
         return fallback_date
 
     try:
-        cal = xcals.get_calendar(ex)
+        cal = get_exchange_calendar(market)
         local_date = market_now.date()
 
         if not cal.is_session(local_date):
@@ -169,9 +184,8 @@ def get_market_session_close(
     """
     Return the market-local session close time for ``check_date``.
 
-    The primary source is ``exchange-calendars`` so holiday calendars and US
-    daylight saving time are handled by the exchange definition.  If the
-    optional calendar dependency is unavailable or out of range, fall back to
+    The shared calendar accounts for holidays and US daylight saving time.
+    If the optional calendar dependency is unavailable or out of range, fall back to
     the conventional 16:00 local close for the requested market.
     """
     tz_name = MARKET_TIMEZONE.get(market or "")
@@ -186,7 +200,7 @@ def get_market_session_close(
     if not ex or not tz_name:
         return fallback_close
     try:
-        cal = xcals.get_calendar(ex)
+        cal = get_exchange_calendar(market)
         if not cal.is_session(check_date):
             return fallback_close
         session = cal.date_to_session(check_date, direction="previous")
@@ -213,7 +227,7 @@ def get_market_session_bounds(market: str, check_date: date) -> tuple[datetime, 
     )
     if not _XCALS_AVAILABLE:
         return fallback
-    cal = xcals.get_calendar(MARKET_EXCHANGE[market])
+    cal = get_exchange_calendar(market)
     if not cal.is_session(check_date):
         raise ValueError(f"{check_date} is not a {market} trading session")
     session = cal.date_to_session(check_date, direction="none")
@@ -233,7 +247,7 @@ def get_trading_days_between(market: str, start_date: date, end_date: date) -> l
             for offset in range((end_date - start_date).days + 1)
             if (start_date + timedelta(days=offset)).weekday() < 5
         ]
-    cal = xcals.get_calendar(MARKET_EXCHANGE[market])
+    cal = get_exchange_calendar(market)
     return [stamp.date() for stamp in cal.sessions_in_range(start_date, end_date)]
 
 
@@ -241,7 +255,7 @@ def get_upcoming_trading_days(market: str, after: date, count: int) -> list[date
     """Return up to count known exchange sessions strictly after the given date."""
     if count <= 0 or not _XCALS_AVAILABLE:
         return []
-    sessions = xcals.get_calendar(MARKET_EXCHANGE[market]).sessions
+    sessions = get_exchange_calendar(market).sessions
     start = sessions.searchsorted(datetime.combine(after, time.min), side="right")
     return [stamp.date() for stamp in sessions[start:start + count]]
 
@@ -263,7 +277,7 @@ def get_completed_trading_days(
                 days.append(cursor)
             cursor -= timedelta(days=1)
         return sorted(days)
-    cal = xcals.get_calendar(MARKET_EXCHANGE[market])
+    cal = get_exchange_calendar(market)
     session = cal.date_to_session(end, direction="previous")
     if count == 1:
         return [session.date()]

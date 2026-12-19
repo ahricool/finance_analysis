@@ -57,7 +57,7 @@ def with_returns(store, market, day, rows, now):
         if not positive(adjusted_entry):
             continue
         for n in HORIZONS:
-            if row[f"return_{n}d"] is not None:
+            if n > len(closed) or row[f"return_{n}d"] is not None:
                 continue
             target, close = plan[n - 1]
             window = [base, *[bars.get((row["code"], d)) for d, _ in plan[:n]]]

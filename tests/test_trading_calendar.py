@@ -2,7 +2,6 @@
 """Regression tests for effective trading date resolution."""
 
 from datetime import date, datetime, time, timezone
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -60,9 +59,8 @@ class EffectiveTradingDateTestCase(unittest.TestCase):
 
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", True), patch.object(
             trading_calendar,
-            "xcals",
-            SimpleNamespace(get_calendar=lambda _ex: fake_calendar),
-            create=True,
+            "get_exchange_calendar",
+            return_value=fake_calendar,
         ):
             result = trading_calendar.get_effective_trading_date("cn", current_time=current_time)
 
@@ -78,9 +76,8 @@ class EffectiveTradingDateTestCase(unittest.TestCase):
 
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", True), patch.object(
             trading_calendar,
-            "xcals",
-            SimpleNamespace(get_calendar=lambda _ex: fake_calendar),
-            create=True,
+            "get_exchange_calendar",
+            return_value=fake_calendar,
         ):
             result = trading_calendar.get_effective_trading_date("cn", current_time=current_time)
 
@@ -103,9 +100,8 @@ class EffectiveTradingDateTestCase(unittest.TestCase):
 
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", True), patch.object(
             trading_calendar,
-            "xcals",
-            SimpleNamespace(get_calendar=lambda _ex: fake_calendar),
-            create=True,
+            "get_exchange_calendar",
+            return_value=fake_calendar,
         ):
             result = trading_calendar.get_effective_trading_date("us", current_time=current_time)
 
@@ -128,9 +124,8 @@ class EffectiveTradingDateTestCase(unittest.TestCase):
 
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", True), patch.object(
             trading_calendar,
-            "xcals",
-            SimpleNamespace(get_calendar=lambda _ex: fake_calendar),
-            create=True,
+            "get_exchange_calendar",
+            return_value=fake_calendar,
         ):
             result = trading_calendar.get_effective_trading_date("us", current_time=current_time)
 
@@ -146,9 +141,8 @@ class EffectiveTradingDateTestCase(unittest.TestCase):
 
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", True), patch.object(
             trading_calendar,
-            "xcals",
-            SimpleNamespace(get_calendar=lambda _ex: fake_calendar),
-            create=True,
+            "get_exchange_calendar",
+            return_value=fake_calendar,
         ):
             result = trading_calendar.get_effective_trading_date("us", current_time=current_time)
 
@@ -159,9 +153,8 @@ class EffectiveTradingDateTestCase(unittest.TestCase):
 
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", True), patch.object(
             trading_calendar,
-            "xcals",
-            SimpleNamespace(get_calendar=lambda _ex: (_ for _ in ()).throw(RuntimeError("boom"))),
-            create=True,
+            "get_exchange_calendar",
+            side_effect=RuntimeError("boom"),
         ):
             result = trading_calendar.get_effective_trading_date("hk", current_time=current_time)
 

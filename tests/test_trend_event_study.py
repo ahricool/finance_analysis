@@ -497,3 +497,20 @@ def test_opportunity_lookups_isolate_instruments_and_ignore_retired_periods():
     coverage = repo.event_study_coverage(DAY, DAY)
     assert sum(r['snapshot_count'] for r in coverage) == 2
     assert sum(r['OP_MA5_V1'] for r in coverage) == 2
+
+
+@pytest.mark.parametrize("available", [0, 5, 10])
+def test_short_calendar_preserves_known_horizons(available):
+    from finance_analysis.interfaces.api.v1.schemas.trend_following import StudyEvent
+
+    plan = following_sessions("US", DAY, available)
+    result = evaluate_event(derive_events([row()])[0], plan, data(plan), "SPY.US", NOW)
+    event = StudyEvent.model_validate(result)
+    for point in event.horizons:
+        if point.days <= available:
+            assert point.status == "available"
+            assert point.value == pytest.approx(point.days / 100)
+        else:
+            assert point.target_date is point.value is point.excess_return is None
+            assert point.status == point.benchmark_status == point.next_open_status == "pending"
+    assert event.excursion_status == "pending"

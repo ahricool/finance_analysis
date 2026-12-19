@@ -312,7 +312,7 @@ class StudyHorizon(BaseModel):
     next_open_mae: float | None = None
     next_open_return: float | None = None
     days: int
-    target_date: date
+    target_date: date | None
     status: EvaluationStatus
     value: float | None
     benchmark_status: EvaluationStatus

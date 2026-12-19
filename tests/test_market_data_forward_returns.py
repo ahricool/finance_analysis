@@ -93,3 +93,55 @@ def test_twentieth_session_close_is_available_only_after_exchange_close():
     after = forward_returns(service, ['AAPL.US'], 'US', date(2026, 9, 18), now=close)
     assert before['items'][0]['forward_return_20d'] is None
     assert after['items'][0]['forward_return_20d'] == pytest.approx(.25)
+
+
+def test_cn_year_boundary_and_matured_targets_only():
+    service = Mock()
+    service.get_daily_bars.return_value = SimpleNamespace(data={
+        "510300.SH": [bar("2026-12-18"), bar("2027-01-04", 110), bar("2027-01-18", 125)],
+    })
+    args = (service, ["510300.SH"], "CN", date(2026, 12, 18))
+    pending = forward_returns(*args, now=datetime(2026, 12, 19, tzinfo=timezone.utc))
+    service.get_daily_bars.assert_not_called()
+    assert all(v is None for k, v in pending["items"][0].items() if k != "code")
+    row = forward_returns(*args, now=datetime(2027, 1, 18, 6, 59, tzinfo=timezone.utc))["items"][0]
+    assert row["forward_return_10d"] == pytest.approx(.1)
+    assert row["forward_return_20d"] is None
+    assert service.get_daily_bars.call_args.args[2] == date(2027, 1, 4)
+    row = forward_returns(*args, now=datetime(2027, 1, 18, 7, tzinfo=timezone.utc))["items"][0]
+    assert row["forward_return_20d"] == pytest.approx(.25)
+
+
+def test_api_keeps_mature_returns_at_calendar_limit(monkeypatch):
+    from finance_analysis.market_review import trading_calendar
+    from finance_analysis.market_review.sse_calendar import ShanghaiCalendar
+
+    # Reproduce the former 2026 cutoff even after the holiday table is extended.
+    cal = ShanghaiCalendar(start="2026-01-01", end="2026-12-31")
+    monkeypatch.setattr(trading_calendar, "get_exchange_calendar", lambda market: cal)
+    monkeypatch.setattr("finance_analysis.integrations.market_data.forward_returns.utc_now",
+                        lambda: datetime(2027, 1, 31, tzinfo=timezone.utc))
+    service = Mock()
+    service.get_daily_bars.return_value = SimpleNamespace(data={
+        "510300.SH": [bar("2026-12-18"), bar("2026-12-23", 105), bar("2026-12-25", 99)],
+    })
+    monkeypatch.setattr(market_data, "MarketDataService", lambda: service)
+    app = FastAPI()
+    app.include_router(market_data.router)
+    client = TestClient(app)
+    body = {"market": "CN", "symbols": ["510300.SH"], "trade_date": "2026-12-18"}
+    response = client.post("/forward-returns", json=body)
+    assert response.status_code == 200
+    assert response.json()["items"] == [{
+        "code": "510300.SH", "forward_return_3d": pytest.approx(.05), "forward_return_5d": pytest.approx(-.01),
+        "forward_return_10d": None, "forward_return_20d": None,
+    }]
+    service.get_daily_bars.assert_called_once_with(
+        ["510300.SH"], date(2026, 12, 18), date(2026, 12, 25), adjustment="forward", source_policy="db_only",
+    )
+    service.reset_mock()
+    for day in ("2026-12-31", "2027-01-04"):
+        response = client.post("/forward-returns", json={**body, "trade_date": day})
+        assert response.status_code == 200
+        assert all(v is None for k, v in response.json()["items"][0].items() if k != "code")
+    service.get_daily_bars.assert_not_called()

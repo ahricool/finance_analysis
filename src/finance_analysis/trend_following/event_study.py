@@ -121,13 +121,23 @@ def derive_events(rows):
 def evaluate_event(event, plan, bars, benchmark, now):
     day, code = event["trade_date"], event["code"]
     base, benchmark_base = bars.get((code, day)), bars.get((benchmark, day))
-    next_bar = bars.get((code, plan[0][0]))
+    next_bar = bars.get((code, plan[0][0])) if plan else None
     next_open = next_bar.get("open") if next_bar else None
     next_open = next_open if next_open and next_open > 0 else None
-    benchmark_next = bars.get((benchmark, plan[0][0]))
+    benchmark_next = bars.get((benchmark, plan[0][0])) if plan else None
     benchmark_open = benchmark_next.get("open") if benchmark_next else None
     horizons = []
     for horizon in HORIZONS:
+        if horizon > len(plan):
+            horizons.append({
+                "days": horizon, "target_date": None,
+                "status": "pending", "value": None,
+                "benchmark_status": "pending", "benchmark_return": None,
+                "excess_status": "pending", "excess_return": None,
+                "next_open_status": "pending", "next_open_return": None, "next_open_excess_return": None,
+                "mfe": None, "mae": None, "next_open_mfe": None, "next_open_mae": None,
+            })
+            continue
         target_day, close = plan[horizon - 1]
         stock_target, benchmark_target = bars.get((code, target_day)), bars.get((benchmark, target_day))
         state = (

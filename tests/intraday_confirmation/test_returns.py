@@ -161,3 +161,12 @@ def test_persisted_realized_ratios_survive_later_missing_or_mixed_data():
     assert len(evidence["inputs"]) == 11 and evidence["target_date"] == plan[-1][0]
     assert evidence["adjustment_generation"] == CONFIRMED.isoformat()
     assert source == realized
+
+
+def test_known_short_returns_survive_calendar_end(monkeypatch):
+    plan, bars = bars_for()
+    monkeypatch.setattr("finance_analysis.intraday_confirmation.returns.following_sessions", lambda *_: plan[:5])
+    result = with_returns(Store(bars), "US", DAY, [row()], plan[-1][1])[0]
+    assert result["return_3d"] == pytest.approx(113 / 110 - 1)
+    assert result["return_5d"] == pytest.approx(115 / 110 - 1)
+    assert result["return_10d"] is None

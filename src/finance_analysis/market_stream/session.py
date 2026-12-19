@@ -4,11 +4,11 @@ from datetime import time, timedelta
 from functools import lru_cache
 
 from finance_analysis.market_stream.config import market_spec, market_trading_date
-from finance_analysis.market_review.trading_calendar import MARKET_EXCHANGE, xcals
+from finance_analysis.market_review import trading_calendar
 
 
 def get_calendar(market):
-    return xcals.get_calendar(MARKET_EXCHANGE[market.lower()])
+    return trading_calendar.get_exchange_calendar(market)
 
 
 @lru_cache(maxsize=512)

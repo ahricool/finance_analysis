@@ -5,16 +5,19 @@ from finance_analysis.market_review import trading_calendar as calendar
 
 
 def exchange_calendar(market):
-    if not calendar._XCALS_AVAILABLE:
-        raise ValueError("calendar_unavailable")
-    return calendar.xcals.get_calendar(calendar.MARKET_EXCHANGE[market.lower()])
+    return calendar.get_exchange_calendar(market)
 
 
 def following_sessions(market, day, count):
+    """Return up to count known sessions after the exact anchor, never extrapolating."""
     cal = exchange_calendar(market)
+    if not cal.first_session.date() <= day <= cal.last_session.date():
+        return []
     session = cal.date_to_session(day, direction="none")
     result = []
     for _ in range(count):
+        if session == cal.last_session:
+            break
         session = cal.next_session(session)
         result.append((session.date(), cal.session_close(session).to_pydatetime()))
     return result

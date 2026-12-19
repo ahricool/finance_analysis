@@ -56,7 +56,7 @@ for (const width of [1280, 1440, 1920]) {
           body = { market: 'CN', tradeDate: snapshot.tradeDate, universeSize: 1, dataReadyCount: 1,
             dataCoverage: 1, rankableSize: 1, rankableCoverage: 1, warnings: [], marketSnapshot: null, items: [snapshot] };
         } else if (pathname.endsWith('/market-data/forward-returns')) {
-          body = { items: [{ code: snapshot.code, forward_return_3d: .03, forward_return_5d: -.02, forward_return_10d: null }] };
+          body = { items: [{ code: snapshot.code, forward_return_3d: .03, forward_return_5d: -.02, forward_return_10d: null, forward_return_20d: null }] };
         } else if (pathname.endsWith('/market-data/daily-bars/510300.SH')) {
           expect(new URL(route.request().url()).searchParams.get('end_date')).toBeNull();
           body = { symbol: snapshot.code, market: 'CN', interval: '1d', adjustment: 'forward', source: 'database',
@@ -93,6 +93,7 @@ for (const width of [1280, 1440, 1920]) {
       await expect(row.locator('[data-column="forwardReturn3D"]')).toHaveText('+3.00%');
       await expect(row.locator('[data-column="forwardReturn5D"]')).toHaveText('-2.00%');
       await expect(row.locator('[data-column="forwardReturn10D"]')).toHaveText('—');
+      await expect(row.locator('[data-column="forwardReturn20D"]')).toHaveText('—');
       await row.getByTestId('row-research').click();
       const dialog = page.getByTestId('etf-detail-modal');
       await expect(dialog).toBeVisible();
@@ -170,4 +171,36 @@ test('ETF history labels preview and a history error leaves the table usable', a
   await page.getByTestId('etf-rotation-refresh').click();
   await expect(chart.getByRole('button', { name: '重试排名历史' })).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: snapshot.code })).toBeVisible();
+});
+
+test('ETF ranking keeps rows on a returns outage and retries without a network diagnosis', async ({ page }) => {
+  const message = '未来收益率暂时不可用，请稍后重试';
+  let unavailable = true;
+  await page.route('**/api/v1/**', async route => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.endsWith('/auth/status')) {
+      return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user' } } });
+    }
+    if (pathname.endsWith('/preview/status')) return route.fulfill({ status: 404, json: {} });
+    if (pathname.endsWith('/ranking')) {
+      return route.fulfill({ json: { market: 'CN', tradeDate: snapshot.tradeDate, items: [snapshot], warnings: [] } });
+    }
+    if (pathname.endsWith('/market-data/forward-returns')) {
+      if (unavailable) return route.fulfill({ status: 503, json: { error: 'http_error', message, detail: null } });
+      return route.fulfill({ json: { items: [{ code: snapshot.code, forward_return_3d: .03,
+        forward_return_5d: null, forward_return_10d: null, forward_return_20d: null }] } });
+    }
+    return route.fulfill({ json: { market: 'CN', items: [], dates: [], series: [] } });
+  });
+  await page.goto('/research/etf-rotation?market=CN');
+  const row = page.getByTestId('etf-ranking-row');
+  await row.scrollIntoViewIfNeeded();
+  await expect(page.getByText(message, { exact: true })).toBeVisible();
+  await expect(page.getByText('服务端无法访问外部依赖')).toHaveCount(0);
+  await expect(row).toContainText(snapshot.name);
+  unavailable = false;
+  await page.getByRole('button', { name: '重试收益率' }).click();
+  await expect(row.locator('[data-column="forwardReturn3D"]')).toHaveText('+3.00%');
+  await expect(row.locator('[data-column="forwardReturn20D"]')).toHaveText('—');
+  await expect(page.getByText(message)).toHaveCount(0);
 });

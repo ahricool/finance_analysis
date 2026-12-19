@@ -12,21 +12,23 @@ HORIZONS = (3, 5, 10, 20)
 def forward_returns(service, symbols: list[str], market: str, trade_date: date, *, now=None) -> dict:
     now = now or utc_now()
     plan = following_sessions(market, trade_date, max(HORIZONS))
-    targets = {step: plan[step - 1] for step in HORIZONS}
-    matured = [day for day, close in targets.values() if close <= now]
+    matured = {
+        step: day for step, (day, close) in enumerate(plan, 1)
+        if step in HORIZONS and close <= now
+    }
     data = {}
     if matured:
         data = service.get_daily_bars(
-            symbols, trade_date, max(matured), adjustment="forward", source_policy="db_only"
+            symbols, trade_date, max(matured.values()), adjustment="forward", source_policy="db_only"
         ).data
     items = []
     for code in symbols:
         bars = {bar.trade_date: bar for bar in data.get(code, [])}
         base = bars.get(trade_date)
-        values = {}
-        for horizon, (day, close) in targets.items():
+        values = {f"forward_return_{step}d": None for step in HORIZONS}
+        for horizon, day in matured.items():
             target = bars.get(day)
-            valid = close <= now and all(
+            valid = all(
                 bar is not None and isfinite(bar.close) and bar.close > 0 and bar.volume > 0
                 for bar in (base, target)
             )

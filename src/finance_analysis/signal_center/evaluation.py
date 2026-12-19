@@ -20,7 +20,7 @@ def session_plan(signal):
     if completed is None or completed.tzinfo is None:
         raise ValueError("missing_completion_time")
     market = signal["market"].lower()
-    cal = calendar.xcals.get_calendar(calendar.MARKET_EXCHANGE[market])
+    cal = calendar.get_exchange_calendar(market)
     local_day = calendar.get_market_now(market, completed).date()
     session = cal.date_to_session(max(day + timedelta(days=1), local_day), direction="next")
     # A delayed retry may finish after the next open. That open was not available to the user.

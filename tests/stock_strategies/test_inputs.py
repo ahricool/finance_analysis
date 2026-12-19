@@ -62,8 +62,10 @@ def test_bulk_db_window_bounded_shared_features_and_older_anchor_bridge():
 
 
 def test_cn_settlement_near_calendar_end_uses_the_next_known_session(monkeypatch):
-    calendar = trading_calendar.xcals.get_calendar("XSHG", start="2025-01-01", end="2026-12-31")
-    monkeypatch.setattr(trading_calendar, "xcals", SimpleNamespace(get_calendar={"XSHG": calendar}.__getitem__))
+    from finance_analysis.market_review.sse_calendar import ShanghaiCalendar
+
+    calendar = ShanghaiCalendar(start="2025-01-01", end="2026-12-31")
+    monkeypatch.setattr(trading_calendar, "get_exchange_calendar", lambda market: calendar)
     repo = Repository(market="cn")
     loader = InputLoader(repository=repo, resolver=SimpleNamespace())
     frozen = dict(stocks=["600519.SH"], etfs=["510300.SH"], breadth=["600519.SH"], instruments={}, hash="frozen")

@@ -604,6 +604,7 @@ dependencies = [
     { name = "numpy" },
     { name = "openai" },
     { name = "pandas" },
+    { name = "pandas-market-calendars" },
     { name = "paramiko" },
     { name = "pglast" },
     { name = "pillow" },
@@ -651,6 +652,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "openai", specifier = ">=1.0.0" },
     { name = "pandas", specifier = ">=2.2.0" },
+    { name = "pandas-market-calendars", specifier = ">=5.7.2,<6" },
     { name = "paramiko", specifier = ">=3.5,<5" },
     { name = "pglast", specifier = ">=7,<8" },
     { name = "pillow", specifier = ">=11.0.0" },
@@ -1442,6 +1444,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/44/23/78d645adc35d94d1ac4f2a3c4112ab6f5b8999f4898b8cdf01252f8df4a9/pandas-2.3.3-cp313-cp313t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:900f47d8f20860de523a1ac881c4c36d65efcb2eb850e6948140fa781736e110", size = 12121912, upload-time = "2025-09-29T23:23:05.042Z" },
     { url = "https://files.pythonhosted.org/packages/53/da/d10013df5e6aaef6b425aa0c32e1fc1f3e431e4bcabd420517dceadce354/pandas-2.3.3-cp313-cp313t-musllinux_1_2_aarch64.whl", hash = "sha256:a45c765238e2ed7d7c608fc5bc4a6f88b642f2f01e70c0c23d2224dd21829d86", size = 12712160, upload-time = "2025-09-29T23:23:28.57Z" },
     { url = "https://files.pythonhosted.org/packages/bd/17/e756653095a083d8a37cbd816cb87148debcfcd920129b25f99dd8d04271/pandas-2.3.3-cp313-cp313t-musllinux_1_2_x86_64.whl", hash = "sha256:c4fc4c21971a1a9f4bdb4c73978c7f7256caa3e62b323f70d6cb80db583350bc", size = 13199233, upload-time = "2025-09-29T23:24:24.876Z" },
+]
+
+[[package]]
+name = "pandas-market-calendars"
+version = "5.7.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "exchange-calendars" },
+    { name = "pandas" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/75/35/be057f17ee3f04762b1d8c270df83683edf4691e3875220fc7ef94340129/pandas_market_calendars-5.7.2.tar.gz", hash = "sha256:bd0d44d463272e66107889ed2d5ae5c2d3a8fff3619efed61bd1a6a79789ee0d", size = 222118, upload-time = "2026-12-14T12:16:09.125Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/ff/e808802bad514abe2ec57fed8e3d7fc032b68dd5eb53a3be1bff0b590340/pandas_market_calendars-5.7.2-py3-none-any.whl", hash = "sha256:4cdd47c40d336c18389f609250387b1956fb21ed5a4a8c11250825a63adc03c6", size = 159481, upload-time = "2026-12-14T12:16:07.802Z" },
 ]
 
 [[package]]
