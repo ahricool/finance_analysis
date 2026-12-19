@@ -12,7 +12,7 @@ CORR_SWING = "fa_corr_swing_12h_1x"
 TURTLE = "turtle_border_pyramid_1x"
 DUAL_ALPHA_BETA = "fa_dual_alpha_beta_1x"
 
-TRADFI = "soxl_us_open_micro_flag_1x"
+TRADFI = "tradfi_trend_recovery_4h_1x"
 RESEARCH_ROUND = "2026-12-11-codex-fa-1to20x-refactor/v3"
 _METRICS = json.loads(Path(__file__).with_name("research_v2.json").read_text())
 

@@ -42,7 +42,7 @@ HTTP 202 表示杠杆调整命令已持久化、等待 Trader 执行；交易所
 
 ## 自动策略
 
-[2026-12-19 三市场复核](https://data.ahri.cool/research/2026-12-19-fa-three-markets/) 后，公开模拟、回测列表和 Paper / Live 新选择仅开放宏观双引擎 `fa_dual_alpha_beta_1x` 和 TradFi `soxl_us_open_micro_flag_1x`。保留原声明池、信号、止损、仓位和杠杆参数。TradFi 的历史键名保留，实际使用声明的十个合约。
+[2026-12-19 三市场复核](https://data.ahri.cool/research/2026-12-19-fa-three-markets/) 后，公开模拟、回测列表和 Paper / Live 新选择仅开放宏观双引擎 `fa_dual_alpha_beta_1x` 和 TradFi `tradfi_trend_recovery_4h_1x`。保留原声明池、信号、止损、仓位和杠杆参数。TradFi 每 4 小时检查声明池中的十个合约，历史记录与当前策略使用同一个标识。
 
 M02 与海龟待验证。若已有账户开启其中一套，Trader 继续更新该模型与独立账本，仍可按原规则开仓、加仓、减仓和退出。不会自动关停、平仓或换仓。该模型不再推送模拟成交提醒。只要仍有未结束的执行期就会更新内部模型，避免 Paper 关闭开关后失去减仓和保护单依据。两个环境都不再选用它时停止推进。已关闭的账户需通过原有空仓、挂单和风控校验切换到可选策略，才能重新开启。账户执行期和切换历史继续保留。
 

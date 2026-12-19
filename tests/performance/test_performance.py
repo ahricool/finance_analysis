@@ -468,7 +468,7 @@ def test_exchange_missing_opening_equity_never_uses_transfer_contaminated_period
 def test_current_performance_roster_excludes_unreviewed_versions(db):
     assert {(item["market"], item["key"]) for item in service.catalog()} == {
         ("US", "regression_dd20"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
-        ("contract", DUAL_ALPHA_BETA), ("contract", "soxl_us_open_micro_flag_1x"),
+        ("contract", DUAL_ALPHA_BETA), ("contract", "tradfi_trend_recovery_4h_1x"),
     }
     for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "fa_corr_swing_12h_1x")):
         with pytest.raises(ValueError, match="策略或市场不存在"):
