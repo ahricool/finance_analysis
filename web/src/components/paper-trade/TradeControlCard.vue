@@ -7,7 +7,8 @@ import StrategySelect from './StrategySelect.vue';
 
 defineProps<{ environment: Environment; heading: string; enabled: boolean; disabled: boolean; status: string }>();
 defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
-const pendingStrategy = ref(false);
+const selector = ref<InstanceType<typeof StrategySelect>>();
+defineExpose({ refresh: () => selector.value?.refresh() });
 </script>
 
 <template>
@@ -24,7 +25,7 @@ const pendingStrategy = ref(false);
         :aria-label="heading"
         :data-testid="environment + '-trading-switch'"
         :model-value="enabled"
-        :disabled="disabled || (!enabled && pendingStrategy)"
+        :disabled="disabled || (!enabled && !selector?.canEnable)"
         @update:model-value="$emit('change', $event)"
       />
     </div>
@@ -37,8 +38,8 @@ const pendingStrategy = ref(false);
       {{ status }}
     </p>
     <StrategySelect
+      ref="selector"
       :environment="environment"
-      @pending-changed="pendingStrategy = $event"
       @changed="$emit('strategyChanged')"
     />
     <details class="mt-auto border-t pt-3 text-xs text-muted-foreground">

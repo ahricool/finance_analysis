@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from finance_analysis.core.time import coerce_aware_utc, utc_now
 from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG, DUAL_ALPHA_BETA
 from finance_analysis.database.repositories import performance as repo
-from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, INITIAL_CAPITAL
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, INITIAL_CAPITAL, definition
 from finance_analysis.stocks.display import stock_label
 from . import backtest, exchange
 from .metrics import Trade, UNKNOWN, calculate
@@ -139,9 +139,13 @@ def simulated(db, key, start, end, symbol, warnings):
 
 
 def stocks(db, key, market, start, end, symbol, warnings):
-    for version, days in repo.stock(db, key, market, start, end):
+    spec = definition(key, market, ACTIVE_STRATEGIES)
+    if spec is None:
+        raise ValueError("策略或市场不存在")
+    days = repo.stock(db, key, market, start, end, version=spec.version)
+    if days:
         last = datetime.combine(days[-1][0] + timedelta(days=1), time(), ZoneInfo(ZONES[market])).astimezone(UTC)
-        yield from stock_version(days, version, market, start, min(end, last), symbol, warnings)
+        yield from stock_version(days, spec.version, market, start, min(end, last), symbol, warnings)
 
 
 def stock_version(days, version, market, start, end, symbol, warnings):

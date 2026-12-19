@@ -273,22 +273,25 @@ def test_stock_cross_window_adjustment(db, market):
             pnl=10 * i,
             reasons=["规则"],
         )
-        db.add(
-            StockStrategyDay(
-                strategy_key=spec.key,
-                market=market,
-                version=spec.version,
-                trade_date=start.date() + timedelta(days=5 * i),
-                nav=100,
-                daily_return=0,
-                total_return=0,
-                drawdown=0,
-                max_drawdown=0,
-                exposure=0,
-                payload={"fills": [fill]},
+        # Same key, separate historical account. Only the reviewed version belongs in performance.
+        for version in (("1", "2") if market == "US" else ("1",)):
+            db.add(
+                StockStrategyDay(
+                    strategy_key=spec.key,
+                    market=market,
+                    version=version,
+                    trade_date=start.date() + timedelta(days=5 * i),
+                    nav=100,
+                    daily_return=0,
+                    total_return=0,
+                    drawdown=0,
+                    max_drawdown=0,
+                    exposure=0,
+                    payload={"fills": [fill]},
+                )
             )
-        )
     r = service.report(db, market=market, key=spec.key, start=start + timedelta(days=1), end=end)
+    assert [row["version"] for row in r["reports"]] == [spec.version]
     t = r["reports"][0]["trades"][0]
     assert t["entry"] == 50 and t["pnl"] == 10 and t["name"] == "测试证券"
 

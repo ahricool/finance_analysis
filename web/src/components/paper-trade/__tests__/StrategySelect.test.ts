@@ -57,3 +57,32 @@ it('prevents restarting a pending period without ever blocking the off switch', 
   expect(wrapper.text()).not.toContain('当前策略待验证');
   wrapper.unmount();
 });
+
+it('blocks enabling on a slow or failed catalog and discards a stale refresh response', async () => {
+  const item: Strategy = {
+    key: 'Dual', name: 'Dual', selectable: true, description: '', backtest: null, paper: null, live: null, periods: [],
+  };
+  const active = { selected: { paper: 'Dual', live: null }, interval_seconds: 5, items: [item] };
+  let finish!: (value: typeof active) => void;
+  const delayed = new Promise<typeof active>(resolve => { finish = resolve; });
+  vi.mocked(loadCatalog).mockReturnValueOnce(delayed)
+    .mockRejectedValueOnce(new Error('catalog unavailable'))
+    .mockResolvedValueOnce(active);
+  const wrapper = mount(TradeControlCard, {
+    props: { environment: 'paper', heading: '自动交易', enabled: false, disabled: false, status: '' },
+    global: { stubs: { FieldSelect: true, AppApiErrorAlert: true } },
+  });
+  const toggle = wrapper.get('[data-testid="paper-trading-switch"]');
+  expect(toggle.attributes('disabled')).toBeDefined();
+  await wrapper.vm.refresh();
+  finish(active);
+  await flushPromises();
+  expect(toggle.attributes('disabled')).toBeDefined();
+  await wrapper.setProps({ enabled: true });
+  expect(toggle.attributes('disabled')).toBeUndefined();
+  await wrapper.setProps({ enabled: false });
+  await wrapper.vm.refresh();
+  await flushPromises();
+  expect(toggle.attributes('disabled')).toBeUndefined();
+  wrapper.unmount();
+});

@@ -164,26 +164,24 @@ def exchange(db, env, key, start, end, symbol):
             yield period, commands, records, cursor
 
 
-def stock(db, key, market, start, end):
-    filters = [Day.market == market, Day.strategy_key == key]
+def stock(db, key, market, start, end, *, version):
+    scope = [Day.market == market, Day.strategy_key == key, Day.version == version]
     first = start.date() - timedelta(days=1)
     last = end.date() + timedelta(days=1)
-    versions = db.scalars(select(Day.version).where(*filters, Day.trade_date.between(first, last)).distinct()).all()
-    for version in versions:
-        scope = [*filters, Day.version == version]
-        # Include carry-in positions. The previous empty book is a safe replay boundary.
-        flat = db.scalar(
-            select(Day.trade_date)
-            .where(*scope, Day.trade_date < first, Day.payload["positions"].as_string() == "{}")
-            .order_by(Day.trade_date.desc())
-            .limit(1)
-        )
-        q = select(Day.trade_date, Day.payload["fills"], Day.payload["positions"]).where(*scope, Day.trade_date <= last)
-        if flat is not None:
-            q = q.where(Day.trade_date > flat)
-        days = db.execute(q.order_by(Day.trade_date)).all()
-        if days:
-            yield version, days
+    in_window = select(Day.trade_date).where(*scope, Day.trade_date.between(first, last))
+    if db.scalar(in_window.limit(1)) is None:
+        return []
+    # Include carry-in positions. The previous empty book is a safe replay boundary.
+    flat = db.scalar(
+        select(Day.trade_date)
+        .where(*scope, Day.trade_date < first, Day.payload["positions"].as_string() == "{}")
+        .order_by(Day.trade_date.desc())
+        .limit(1)
+    )
+    q = select(Day.trade_date, Day.payload["fills"], Day.payload["positions"]).where(*scope, Day.trade_date <= last)
+    if flat is not None:
+        q = q.where(Day.trade_date > flat)
+    return db.execute(q.order_by(Day.trade_date)).all()
 
 
 def options(db, start, end, symbol):

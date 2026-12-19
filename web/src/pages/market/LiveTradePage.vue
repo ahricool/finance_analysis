@@ -46,7 +46,9 @@ const accountValues = computed(() => [
   ['未实现盈亏', account.value.totalUnrealizedProfit], ['已同步交易净收益', snapshot.value?.realized_net],
 ]);
 const periods = ref<InstanceType<typeof StrategyPeriods>>();
-function refreshPage() {
+const tradeCard = ref<InstanceType<typeof TradeControlCard>>();
+function refreshPage(refreshCatalog = false) {
+  if (refreshCatalog) void tradeCard.value?.refresh();
   void periods.value?.refresh();
   void refresh();
 }
@@ -116,7 +118,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
           <Button
             variant="outline"
             :disabled="loading || updating"
-            @click="refreshPage"
+            @click="refreshPage(true)"
           >
             刷新
           </Button>
@@ -131,6 +133,7 @@ onBeforeUnmount(() => { stopped = true; clearInterval(timer); });
     />
     <div class="grid items-stretch gap-4 lg:grid-cols-[minmax(16rem,0.8fr)_minmax(0,2fr)]">
       <TradeControlCard
+        ref="tradeCard"
         environment="live"
         heading="自动交易"
         :enabled="control?.enabled ?? false"

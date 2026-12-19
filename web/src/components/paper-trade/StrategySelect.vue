@@ -1,25 +1,36 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import FieldSelect from '@/components/forms/FieldSelect.vue';
 import { loadCatalog, selectStrategy, type Catalog, type Environment } from '@/api/cryptoStrategy';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 
 const props = defineProps<{ environment: Environment }>();
-const emit = defineEmits<{ changed: []; pendingChanged: [pending: boolean] }>();
+const emit = defineEmits<{ changed: [] }>();
 const catalog = ref<Catalog>();
 const current = computed(() => catalog.value?.selected[props.environment]);
 const options = computed(() => (catalog.value?.items ?? [])
   .filter(item => item.selectable || item.key === current.value)
   .map(item => ({ value: item.key, label: item.name, disabled: !item.selectable })));
 const pending = computed(() => options.value.some(item => item.disabled));
-watch(pending, value => emit('pendingChanged', value));
 const busy = ref(false);
 const error = ref<ParsedApiError | null>(null);
+const canEnable = computed(() => Boolean(catalog.value && !busy.value && !error.value
+  && (!current.value || options.value.some(item => item.value === current.value && !item.disabled))));
+let generation = 0;
 async function load() {
-  try { catalog.value = await loadCatalog(); error.value = null; }
-  catch (e) { error.value = getParsedApiError(e); }
+  const request = ++generation;
+  catalog.value = undefined;
+  try {
+    const result = await loadCatalog();
+    if (request !== generation) return;
+    catalog.value = result;
+    error.value = null;
+  } catch (e) {
+    if (request === generation) error.value = getParsedApiError(e);
+  }
 }
+defineExpose({ canEnable, refresh: load });
 async function change(value: string) {
   if (busy.value || !options.value.some(item => item.value === value && !item.disabled)) return;
   busy.value = true;
