@@ -19,6 +19,7 @@ dependencies = [
     "numpy>=2.0.0",
     "openai>=1.0.0",
     "pandas>=2.2.0",
+    "pandas-market-calendars>=5.7.2,<6",
     "pillow>=11.0.0",
     "psycopg2-binary>=2.9.0",
     "pyjwt>=2.8.0",

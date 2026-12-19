@@ -294,7 +294,13 @@ export function parseApiError(error: unknown): ParsedApiError {
   const code = getErrorCode(error);
   const rawMessage = pickString(payloadText, response?.statusText, errorMessage, causeMessage, code)
     ?? '请求未成功完成，请稍后重试。';
-  const matchText = buildMatchText([rawMessage, errorMessage, causeMessage, code, errorCode, response?.statusText]);
+  // Gateway HTML and HTTP reason phrases are not evidence of a particular upstream failure.
+  const serviceError = status === 502 || status === 503;
+  const serviceMessage = payloadText && !payloadText.startsWith('<') && payloadText !== '{}'
+    ? payloadText : null;
+  const matchText = serviceError
+    ? buildMatchText([serviceMessage, errorCode, code])
+    : buildMatchText([rawMessage, errorMessage, causeMessage, code, errorCode, response?.statusText]);
 
   const hasStockCodeField = includesAny(matchText, ['stock_code', 'stock_codes']);
   const hasMissingParamText = includesAny(matchText, ['必须提供 stock_code 或 stock_codes', 'missing', 'required']);
@@ -335,17 +341,13 @@ export function parseApiError(error: unknown): ParsedApiError {
   }
 
   if (
-    status === 502
-    || status === 503
-    || includesAny(matchText, [
+    includesAny(matchText, [
       'dns',
       'enotfound',
       'name or service not known',
       'temporary failure in name resolution',
       'proxy',
       'tunnel',
-      '502',
-      '503',
     ])
   ) {
     return createParsedApiError({
@@ -354,6 +356,17 @@ export function parseApiError(error: unknown): ParsedApiError {
       rawMessage,
       status,
       category: 'upstream_network',
+    });
+  }
+
+  if (serviceError) {
+    const message = serviceMessage ?? '请稍后重试。';
+    return createParsedApiError({
+      title: status === 503 ? '服务暂时不可用' : '网关请求失败',
+      message,
+      rawMessage: message,
+      status,
+      category: 'http_error',
     });
   }
 

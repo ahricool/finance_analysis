@@ -175,7 +175,7 @@ def test_retire_only_minute_preferences(backend):
 def test_calendar_returns_only_known_sessions_at_calendar_boundary(monkeypatch):
     from finance_analysis.market_review import trading_calendar
 
-    sessions = trading_calendar.xcals.get_calendar("XSHG").sessions
+    sessions = trading_calendar.get_exchange_calendar("cn").sessions
     assert get_upcoming_trading_days("cn", sessions[-2].date(), 10) == [sessions[-1].date()]
     assert get_upcoming_trading_days("cn", sessions[-1].date(), 10) == []
     monkeypatch.setattr(trading_calendar, "_XCALS_AVAILABLE", False)

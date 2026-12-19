@@ -404,7 +404,7 @@ export interface StudyGroup extends StudyCoverage {
   mae20: { mean: number | null; median: number | null };
 }
 export interface StudyHorizon {
-  days: number; targetDate: string; status: EvaluationStatus; value: number | null;
+  days: number; targetDate: string | null; status: EvaluationStatus; value: number | null;
   benchmarkStatus: EvaluationStatus; benchmarkReturn: number | null;
   excessStatus: EvaluationStatus; excessReturn: number | null;
 }

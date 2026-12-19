@@ -132,7 +132,8 @@ mr_shock_5d_scale=.10, mr_quality_weights={oversold:.35,distance:.35,shock:.20,r
 R_N = Close(T+N) / Close(T) − 1
 ```
 
-N是精确交易所session，复用exchange_calendars的XSHG/XNYS及session_close，包含节假日、
+A 股按 pandas-market-calendars 的 SSE 明确休市表定位第 N 个交易日，美股沿用 exchange-calendars 的 XNYS。
+超出已知范围的周期保持 pending，target_date 为空，其他周期独立计算。收盘时间考虑节假日、
 美国DST和提前收盘。目标session未收盘不使用该日临时数据；缺失目标日不顺延。
 研究API汇总5/10/20D，公共页面仍支持3D。
 
