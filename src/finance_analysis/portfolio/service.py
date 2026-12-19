@@ -305,7 +305,7 @@ class PortfolioService:
             return self._position_views(session, rows)
 
     def read_snapshot(
-        self, uid: int, market: str, *, operations_window: tuple[datetime, datetime] | None = None
+        self, uid: int, market: str, *, operations_since: datetime | None = None
     ) -> tuple[list[dict], list[dict]]:
         """Read live-page facts without creating accounts on every streaming tick."""
         with self.repository.db.get_session() as session:
@@ -314,11 +314,10 @@ class PortfolioService:
             accounts = [self._account_view(row) for row in self.repository.list_accounts(session, uid=uid, market=market)]
             rows = self.repository.list_open_positions(session, uid=uid, market=market)
             positions = self._position_views(session, rows)
-            if operations_window is not None:
-                start, end = operations_window
+            if operations_since is not None:
                 by_id = {item["id"]: item for item in positions}
-                for op in self.repository.operations_in_window(
-                    session, uid=uid, position_ids=list(by_id), start=start, end=end,
+                for op in self.repository.operations_since(
+                    session, uid=uid, position_ids=list(by_id), start=operations_since,
                 ):
                     by_id[op.position_id].setdefault("operations", []).append(self._operation_view(op))
             return accounts, positions

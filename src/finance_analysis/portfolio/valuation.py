@@ -33,13 +33,17 @@ def position_valuation(item, quote, operations, *, now):
     day_pnl = None
     if change is not None:
         quote_day = market_trading_date(as_of, item["market"])
-        # Buys and partial sales set updated_at to the latest execution time.
-        latest_trade = coerce_aware_utc(item.get("updated_at") or item.get("opened_at"))
-        if latest_trade is None or market_trading_date(latest_trade, item["market"]) <= quote_day:
+        # updated_at may be the write time of a backdated trade, not its execution time.
+        opened = coerce_aware_utc(item.get("opened_at"))
+        if opened is None or market_trading_date(opened, item["market"]) <= quote_day:
             day_pnl = change * qty
             for op in operations:
                 when = coerce_aware_utc(op["executed_at"])
-                if when <= now and market_trading_date(when, item["market"]) == quote_day:
+                trade_day = market_trading_date(when, item["market"])
+                if trade_day > quote_day:
+                    day_pnl = None
+                    break
+                if when <= now and trade_day == quote_day:
                     adjustment = op["quantity"] * (op["price"] - previous)
                     day_pnl += adjustment if op["side"] == "SELL" else -adjustment
     return {
@@ -76,16 +80,14 @@ def portfolio_summary(uid: int, market: str, *, service=None, market_data=None, 
             # An unavailable feed must not prevent access to owned positions or cash.
             quotes = {}
     quote_dates = [market_trading_date(q.quote_time, market) for q in quotes.values() if q.quote_time]
-    window = None
-    if quote_dates:
-        zone = market_timezone(market)
-        window = (
-            datetime.combine(min(quote_dates), time.min, zone).astimezone(UTC),
-            datetime.combine(max(quote_dates) + timedelta(days=1), time.min, zone).astimezone(UTC),
-        )
+    # Include trades after the last quote day to detect positions changed since a stale quote.
+    operations_since = (
+        datetime.combine(min(quote_dates), time.min, market_timezone(market)).astimezone(UTC)
+        if quote_dates else None
+    )
     # A slow read can finish after a newer one. Order snapshots by the start of the ledger read.
     snapshot_at = utc_now()
-    accounts, positions = service.read_snapshot(uid, market, operations_window=window)
+    accounts, positions = service.read_snapshot(uid, market, operations_since=operations_since)
     valuation_at = utc_now()
     symbols = list(dict.fromkeys(item["symbol"] for item in positions))
     names = InstrumentRepository(service.repository.db).names_by_codes(symbols) if symbols else {}

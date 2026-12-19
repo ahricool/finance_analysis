@@ -158,13 +158,13 @@ def test_buy_committed_mid_snapshot_cannot_change_day_pnl(migrated_portfolio, mo
         return Decimal(row["quantity"]), Decimal(row["day_pnl"])
 
     assert read() == (10, 20)
-    load = service.repository.operations_in_window
+    load = service.repository.operations_since
 
     def concurrent_buy(session, **kwargs):
         service.buy(1, **buy, price="12", executed_at=now)
         return load(session, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(service.repository, "operations_in_window", concurrent_buy)
+        patch.setattr(service.repository, "operations_since", concurrent_buy)
         assert read() == (10, 20)
     assert read() == (20, 20)

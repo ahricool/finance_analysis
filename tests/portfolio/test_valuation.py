@@ -105,6 +105,35 @@ def test_weekend_keeps_friday_pnl_including_same_new_york_day_trade_after_utc_mi
     assert Decimal(result["day_pnl"]) == expected
 
 
+def test_backfilled_trade_uses_execution_day_even_when_written_after_quote_day():
+    friday = datetime(2026, 1, 16, 20, tzinfo=timezone.utc)
+    saturday = friday + timedelta(days=1)
+    item = {
+        "market": "US", "quantity": Decimal(10), "average_cost": Decimal(12),
+        "opened_at": friday - timedelta(hours=1), "updated_at": saturday,
+    }
+    buy = {"side": "BUY", "quantity": Decimal(10), "price": Decimal(12), "executed_at": item["opened_at"]}
+    result = valuation.position_valuation(item, quote(quote_time=friday), [buy], now=saturday)
+    assert Decimal(result["day_pnl"]) == 10
+
+
+def test_mixed_quote_dates_only_hide_pnl_for_the_position_changed_since_its_quote(monkeypatch):
+    service = _service()
+    account = next(a for a in service.ensure_accounts(3) if a["market"] == "CN")
+    monday = datetime(2026, 1, 12, 3, tzinfo=timezone.utc)
+    friday = monday - timedelta(days=3)
+    for symbol in ("600519.SH", "510300.SH"):
+        service.buy(3, account_id=account["id"], symbol=symbol, quantity=10, price=12, executed_at=friday)
+        service.buy(3, account_id=account["id"], symbol=symbol, quantity=5, price=11, executed_at=monday)
+    quotes = {"600519.SH": quote(quote_time=friday), "510300.SH": quote(quote_time=monday)}
+    feed = SimpleNamespace(get_realtime_quotes=lambda symbols: SimpleNamespace(data=quotes))
+    monkeypatch.setattr(valuation, "utc_now", lambda: monday)
+    rows = valuation.portfolio_summary(3, "CN", service=service, market_data=feed)["positions"]
+    pnl = {row["symbol"]: row["day_pnl"] for row in rows}
+    assert pnl["600519.SH"] is None
+    assert Decimal(pnl["510300.SH"]) == 40
+
+
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity", "unavailable", 0])
 def test_nonfinite_price_and_previous_close_are_unavailable_independently(bad):
     item = {"market": "CN", "quantity": Decimal(100), "average_cost": Decimal(10)}

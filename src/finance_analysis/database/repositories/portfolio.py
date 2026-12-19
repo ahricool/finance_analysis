@@ -239,7 +239,7 @@ class PortfolioRepository:
             ).scalars()
         )
 
-    def operations_in_window(self, session, *, uid, position_ids, start, end):
+    def operations_since(self, session, *, uid, position_ids, start):
         if not position_ids:
             return []
         return list(
@@ -248,7 +248,6 @@ class PortfolioRepository:
                     TradeOperation.uid == uid,
                     TradeOperation.position_id.in_(position_ids),
                     TradeOperation.executed_at >= start,
-                    TradeOperation.executed_at < end,
                 )
             ).scalars()
         )
