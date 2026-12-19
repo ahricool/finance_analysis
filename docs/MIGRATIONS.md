@@ -1,36 +1,24 @@
-# 数据库结构迁移（Alembic）
+# 数据库迁移
 
-本项目使用 [Alembic](https://alembic.sqlalchemy.org/) 管理 PostgreSQL 表结构变更。应用启动时（`DatabaseManager` 初始化）会执行 `alembic upgrade head`，与手动在部署流水线中执行等价。
-
-## 前置条件
-
-- 已设置 `DATABASE_URL`（`postgresql://` 或 `postgresql+psycopg2://`）。
-- 在**仓库根目录**运行 CLI（以便找到 `alembic.ini`）。
-
-## 常用命令
-
-在项目根目录执行（若使用 `uv`：`uv run alembic …`）：
+主应用使用 Alembic 管理 PostgreSQL 结构。给本地环境配置独立的 `DATABASE_URL`，在仓库根目录运行以下命令。前三条查看状态，最后一条会修改选中的数据库。
 
 ```bash
-# 查看当前数据库版本
-alembic current
-
-# 升级到最新
-alembic upgrade head
-
-# 当前系统未正式上线：不要新增增量 revision。
-# 如需调整 schema，直接修改 ORM，并更新 0001_baseline_orm_metadata。
+uv run alembic heads
+uv run alembic current
+uv run alembic history
+uv run alembic upgrade head
 ```
 
-## 初始基线
+## 新库与已有库
 
-`0001_baseline_orm_metadata` 在 `upgrade` 中调用 `Base.metadata.create_all()`，用于：
+- [迁移入口](../alembic/env.py) 在目标库完全没有表时，按当前 ORM 的 metadata 一次性建表，执行列出的合约初始数据和锚定代码处理，再写入唯一的 head。空库不会顺序重放全部历史 revision。
+- 已有库从自身版本执行增量 revision，包括其中的数据迁移。不要用手工 stamp 或重跑初始基线跳过已有库的迁移。
+- [应用初始化](../src/finance_analysis/database/bootstrap.py) 在首次构建 `DatabaseManager` 时先执行升级，再检查默认管理员并写入量化参考数据。单独执行 Alembic 不会运行这两项应用初始化。
 
-- 全新空库一次性建表。
-- 预上线阶段把所有 schema 调整归一到这个初始版本。
+## 修改结构
 
-正式上线前不维护历史兼容迁移，也不保留启动后的轻量补迁移；一致性与数据初始化由业务逻辑保证。
+1. 修改对应 ORM 并新建增量 revision，保留已发布的迁移历史。用 `uv run alembic heads` 确认最终只有一个 head。
+2. 如果新增数据迁移还负责新库必需的初始数据，检查空库建表路径是否也需要调用相同的初始化逻辑。只清理旧数据的 revision 无需在空库重放。
+3. 在隔离的测试数据库验证全新建库与从上一版本升级两条路径，检查表、约束、默认值和必要数据。涉及不可逆清理时，在 revision 内说明数据范围和回退边界。
 
-## Docker / CI
-
-镜像与 CI 已包含 `alembic.ini` 与 `alembic/` 目录；确保镜像构建上下文复制了这些文件（见 `Dockerfile`）。
+生产发布顺序和恢复方法见[部署说明](deployment.md)。

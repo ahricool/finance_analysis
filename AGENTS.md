@@ -6,8 +6,7 @@
 - WebUI：`web/AGENTS.md`
 - 隔离 Qlib Worker：`qlib_worker/AGENTS.md`
 
-现有 `README.md` 主要是 reference data / daily sync 升级运维备忘，不是完整快速开始。
-专题细节见 `docs/market-streamer.md`、`docs/quant-research.md`、
+`README.md` 提供模块导航、本地开发和验证方式。
 专题细节见 `docs/market-streamer.md`、`docs/quant-research.md`、
 `docs/etf-rotation.md` 和 `docs/holdings-portfolio-risk.md`；其中时间表和迁移步骤可能落后，易变事实仍以代码为准。
 
@@ -161,7 +160,7 @@ Quant 0081：每日推理输入为任务级临时工件，不再创建 dataset �
 - `/auth`：登录、状态、用户资料、密码。
 - `/stocks`：证券静态信息、实时 Quote、日线历史和证券主数据搜索。
 - `/watch-list`：用户级自选股 CRUD 与跨市场用户标签；列表及实时接口按市场/分组筛选，标签不影响后台任务范围。见 `docs/watch-list.md`。
-- `/calendar`：日历记录和财经事件。
+- `/timeline`：宏观与财报事件时间线。
 - `/tasks`：周期定义、手动触发及任务运行记录。
 - `/quant`、`/etf-rotation`、`/trend-following`：研究结果与运行入口；趋势预演为 `GET /trend-following/preview`。
 - `/holdings`：DB 持仓买卖/现金、操作记录与日 K 买卖标记；页面 `/market/holdings`。
@@ -238,7 +237,7 @@ env -u LLM_MODEL -u LLM_API_KEY -u LLM_BASE_URL uv run ./scripts/ci_gate.sh
 
 - 应用首次构造 `DatabaseManager` 时自动运行 `alembic upgrade head`，然后初始化默认管理员及量化参考数据。
 - 当前 `alembic/env.py` 会对真正空库直接创建当前 ORM metadata 并 stamp 单一 head；已有库正常执行迁移链。
-- 当前仓库存在直到 `0042_merge_reference_heads` 的历史迁移。不要按 `docs/MIGRATIONS.md` 中“只改 baseline、不新增 revision”的旧说明操作。
+- 以 `uv run alembic heads` 核对当前版本和历史迁移，已有库继续按 revision 链升级。
 - schema 变更必须同时更新 ORM、Alembic revision 和迁移测试；不要用运行时 `create_all()` 代替已有库迁移。
 
 ## 测试与质量检查
@@ -274,7 +273,7 @@ uv sync --project qlib_worker
 uv run --project qlib_worker pytest qlib_worker/tests -q
 ```
 
-Qlib Worker 测试当前不在根 `scripts/ci_gate.sh` 或 PR workflow 中，修改该目录时必须单独执行。
+根 `scripts/ci_gate.sh` 不包含 Qlib Worker，修改该目录时本地需单独执行。相关路径的 PR 由 `.github/workflows/quant-ci.yml` 分别运行主应用量化测试与独立 Worker 测试。
 
 Web：
 

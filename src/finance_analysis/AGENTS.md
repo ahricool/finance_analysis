@@ -65,7 +65,7 @@ interfaces/api + tasks/celery/jobs
 | `auth.py` | 登录两阶段流程、状态、资料、密码 |
 | `stocks.py` | 证券静态信息、实时 Quote、日线历史和证券主数据搜索 |
 | `watch_list.py` | 用户自选股 CRUD |
-| `calendar.py` | 日历条目和财经事件 |
+| `timeline.py` | 宏观与财报事件时间线 |
 | `tasks.py` | 代码定义的周期任务、管理员手动运行、任务记录 |
 | `quant.py` | 固定市场 Universe 的数据集、模型、信号、组合 |
 | `etf_rotation.py` / `trend_following.py` | 领域结果与手动运行 |
@@ -141,7 +141,7 @@ Alembic：
 
 - 空库由 `alembic/env.py::_bootstrap_empty_database()` 创建当前 metadata 并 stamp 当前唯一 head。
 - 非空库执行完整 revision 链；数据迁移仍有意义。
-- 当前有双 `0041` 分支，由 `0042_merge_reference_heads` 合并。
+- 历史双 `0041` 分支已在 `0042_merge_reference_heads` 合并。运行 `uv run alembic heads` 核对当前唯一 head。
 - 修改 schema 时新建 revision，并补迁移测试；不要修改已发布 revision 或仅修改 baseline。
 
 ## Celery 与任务状态
@@ -261,7 +261,7 @@ uv run ./scripts/ci_gate.sh
 
 ## U 本位合约
 
-contracts/service.py 在已有 Streamer leader 下订阅公共 USD-M Market WS，Redis 合并 ticker/资金费率/1m/当日预览；
+contracts/service.py 在已有 Streamer leader 下订阅公共 USD-M Market WS，Redis 合并 ticker/资金费率/1m/当日预览。contracts/cache.py 提供 Redis 键、分钟窗口及只读快照，供 API、指标、策略和提醒共用。
 初次/重连/断档 REST 补最近 1440 根连续分钟线，明确 WS 闭合标志。contracts/daily_sync.py 由 Celery contract_daily_sync
 每天 UTC 00:30 执行，缺历史全量补齐，仅写闭合日线，独立 advisory lock；Streamer 不写数据库日线。数据库 futures_contract、futures_daily_bar 与股票表隔离。
 /api/v1/crypto/contracts 及 WS/SSE 只读 DB/Redis，管理员可搜索、增删共享标的（新增校验交易所合约类型）。`futures_contract.underlying_symbol`
