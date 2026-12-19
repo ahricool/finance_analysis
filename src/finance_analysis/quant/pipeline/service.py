@@ -74,7 +74,8 @@ class QuantTrainingPipeline:
             raise QuantDatasetMissingError("A ready dataset snapshot with an artifact is required")
         if dataset.market != run.market or dataset.universe_id != run.universe_id:
             raise QuantDatasetMissingError("Model run and dataset must use the same market and universe")
-        universe_members = len(get_universe_codes(run.market))
+        codes = get_universe_codes(run.market)
+        universe_members = len(codes)
         dataset_symbols = int(dataset.symbol_count or 0)
         coverage_ratio = dataset_symbols / universe_members if universe_members else 0.0
         minimum_coverage = get_quant_config().minimum_universe_coverage
@@ -84,10 +85,9 @@ class QuantTrainingPipeline:
                 f"universe={universe_members} coverage={coverage_ratio:.2%} "
                 f"minimum={minimum_coverage:.2%}"
             )
-        (self.artifact_store or ArtifactStore()).resolve_uri(dataset.artifact_uri)
-        from finance_analysis.quant.training import validate_training_dates
+        from finance_analysis.quant.training import validate_training_artifact
         root = (self.artifact_store or ArtifactStore()).resolve_uri(dataset.artifact_uri)
-        validate_training_dates((root / "calendars/day.txt").read_text().splitlines(), run.split_config)
+        validate_training_artifact(root, dataset, run.split_config, codes=codes)
         split_config = dict(run.split_config or {})
         stored_horizon = split_config.get("prediction_horizon", DEFAULT_PREDICTION_HORIZON)
         if int(stored_horizon) != DEFAULT_PREDICTION_HORIZON:

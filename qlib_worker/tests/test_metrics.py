@@ -7,6 +7,7 @@ from qlib_worker.models.metrics import (
     classification_metrics,
     cross_section_metrics,
     cross_section_trading_metrics,
+    daily_oos_predictions,
 )
 from qlib_worker.models.training import _final_n_estimators
 
@@ -49,6 +50,17 @@ def test_cross_section_metrics_use_daily_rank_ic_not_pooled_headline() -> None:
     assert "top2_turnover" not in trading
     assert "top2_cost_adjusted_return_pct" not in trading
     assert "mae" in metrics and "rmse" in metrics
+
+
+def test_overlapping_tests_keep_latest_whole_cross_section_before_topk():
+    day = "2026-01-02"
+    latest = _panel([(day, code, 5 - i, 10 if i == 0 else 0) for i, code in enumerate("ABCDE")]).assign(fold=2)
+    older = pd.concat([latest, _panel([(day, "F", 100, 90)])]).assign(fold=1)
+    combined = pd.concat([latest, older])
+    pd.testing.assert_frame_equal(daily_oos_predictions(combined), latest)
+    assert cross_section_trading_metrics(combined)["top5_oos_return_pct"] == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="Duplicate instrument"):
+        cross_section_trading_metrics(pd.concat([latest, latest]))
 
 
 def test_classification_metrics_survive_single_class_folds() -> None:

@@ -84,7 +84,10 @@ Rank IC as the headline number:
   `top5_oos_return_pct` / `top10_oos_return_pct` and
   `top5_positive_period_ratio` / `top10_positive_period_ratio`. Each test date
   selects TopK by prediction and records that date's 5-day forward-return
-  label; the metrics are the mean and positive-period ratio across OOS dates.
+  label. The metrics are the mean and positive-period ratio across OOS dates.
+  When test windows overlap, the latest test fold supplies the entire cross-section
+  for that date in both the combined statistics and `test_predictions.parquet`.
+  Per-fold diagnostics retain their original test windows.
   `metrics.assumptions` records `prediction_horizon=5` and `periods_overlap=true`.
   Adjacent labels overlap, so these are not portfolio returns, Sharpe, drawdown,
   turnover, or a backtest.
@@ -156,9 +159,17 @@ provider.
    replacing the last successful result. Retry after upstream data synchronization.
 2. Administrators open **量化研究 → 模型管理 → 创建训练实验**, select a multi-year history
    range and run preflight. Admission reserves 60 warm-up sessions, mature 5-session
-   labels, purge/embargo and a complete 3-year/3-month/3-month initial fold. At least
-   the configured universe coverage must have 90% mature labels. An 80-session
-   prediction window cannot train a model.
+   labels, purge/embargo and a complete 3-year/3-month/3-month initial fold. A
+   label requires a finite positive T close, T+1 open and T+5 close. Missing
+   signal-day bars exclude that sample even when lagged features are available.
+   At least the configured universe coverage must have 90% mature labels. The preparation
+   task repeats this check and exports only those eligible stocks, alongside the
+   required benchmarks. The stock list participates in the dataset reuse key.
+   An 80-session prediction window cannot train a model. Generic dataset builds
+   record the eligible symbols separately from the raw instrument count. Dataset
+   listing, manual model creation and dispatch check these symbols against the
+   current universe. Older snapshots without that report are checked in place
+   using their frozen prices and benchmarks, without rewriting the files.
 3. One immutable training input serves both model runs. Training is asynchronous;
    the tracked task completes only after the DB callback, not at dispatch. Calendar
    reindexing ensures a missing stock session does not shift the label horizon.
@@ -205,6 +216,15 @@ for maintenance. Signals support sorting, filtering and export; API errors are n
 
 Training is on demand, independent of daily inference. Schedule definitions are the
 source of truth for CN/US daily timing and cleanup frequency.
+
+Training preflight, dataset export and daily inference check the requested date
+range against the market's exchange sessions. Weekends and exchange holidays need
+no rows. Each required benchmark must cover the expected sessions. A missing
+market session or a non-session bar stops preparation so that T+5 still refers
+to the fifth exchange session. Individual stock gaps remain NaN in the binary
+input. Before a saved dataset is used for new training, its `calendars/day.txt`
+must contain those sessions once each, in order. This check leaves existing
+artifacts and published models unchanged.
 
 Each market has exactly one supported quant universe. Clients select only the
 market: `US` resolves to `us_quant` and `CN` resolves to `cn_quant`. These are

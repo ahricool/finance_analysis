@@ -281,8 +281,10 @@ def test_quant_errbacks_use_celery_legacy_task_id_signature() -> None:
 
 
 def test_quant_daily_final_status_records_partial_coverage(monkeypatch) -> None:
+    from finance_analysis.tasks import quant_lifecycle
+
     lifecycle = MagicMock()
-    monkeypatch.setattr(quant_daily_tasks, "get_task_lifecycle_service", lambda: lifecycle)
+    monkeypatch.setattr(quant_lifecycle, "get_task_lifecycle_service", lambda: lifecycle)
     context = {"market": "CN", "lifecycle_task_id": "parent-task-id"}
     result = {
         "status": "ready",
@@ -290,7 +292,7 @@ def test_quant_daily_final_status_records_partial_coverage(monkeypatch) -> None:
         "coverage": {"skipped_members": 68},
     }
 
-    quant_daily_tasks._mark_final_status(context, result=result)
+    quant_lifecycle.mark_final_status(context, result=result)
 
     lifecycle.mark_completed.assert_called_once()
     call = lifecycle.mark_completed.call_args.kwargs

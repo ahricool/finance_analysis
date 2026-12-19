@@ -22,6 +22,7 @@ from finance_analysis.database.models.user import User
 from finance_analysis.database.models.stock import Instrument
 from finance_analysis.database.models.universe import Universe
 from finance_analysis.database.repositories.quant import QuantRepository
+from finance_analysis.market_review.trading_calendar import get_trading_days_between
 from finance_analysis.quant.datasets.artifact_store import ArtifactStore
 from finance_analysis.quant.datasets.transient import PredictionInputs, input_lock
 from finance_analysis.quant.training import validate_training_dates
@@ -44,7 +45,7 @@ def test_prediction_input_lease_prevents_deletion(tmp_path):
 
 
 def test_prediction_input_has_no_persistent_dataset_or_source_copy(tmp_path):
-    dates = pd.bdate_range('2026-01-01', periods=80)
+    dates = pd.DatetimeIndex(get_trading_days_between("us", date(2026, 1, 1), date(2026, 6, 1)))[:80]
     rows = [dict(instrument=code, datetime=day.date(), open=10., high=12., low=9., close=11.,
                  volume=100., amount=1100., vwap=11.)
             for code in ['AAPL.US', 'SPY.US', 'QQQ.US', 'IWM.US'] for day in dates]
@@ -62,7 +63,7 @@ def test_prediction_input_has_no_persistent_dataset_or_source_copy(tmp_path):
 def test_failed_export_cleans_temporary_directory_and_partial_handoff(tmp_path, monkeypatch, error):
     from finance_analysis.quant.datasets.exporter import QlibDatasetExporter
 
-    dates = pd.bdate_range('2026-01-01', periods=2)
+    dates = pd.bdate_range('2026-01-05', periods=2)
     rows = [dict(instrument=code, datetime=day.date(), open=10., high=12., low=9., close=11.,
                  volume=100., amount=1100., vwap=11.)
             for code in ['AAPL.US', 'SPY.US', 'QQQ.US', 'IWM.US'] for day in dates]
@@ -190,7 +191,7 @@ def test_daily_batch_is_atomic_idempotent_and_fenced(pg_repo):
 
 
 def test_cleanup_respects_heartbeat_and_reclaims_abandoned_inputs(pg_repo, tmp_path):
-    from finance_analysis.quant.datasets.cleanup import cleanup_inputs
+    from finance_analysis.tasks.quant_lifecycle import cleanup_inputs
     repo = pg_repo
     manager = PredictionInputs(ArtifactStore(tmp_path))
     key = str(uuid4())
@@ -214,7 +215,7 @@ def test_cleanup_respects_heartbeat_and_reclaims_abandoned_inputs(pg_repo, tmp_p
 
 @pytest.mark.parametrize('status', ('complete', 'failed'))
 def test_cleanup_reclaims_recent_terminal_inputs_without_retention(pg_repo, tmp_path, status):
-    from finance_analysis.quant.datasets.cleanup import cleanup_inputs
+    from finance_analysis.tasks.quant_lifecycle import cleanup_inputs
 
     manager = PredictionInputs(ArtifactStore(tmp_path))
     key = str(uuid4())

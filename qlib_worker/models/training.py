@@ -17,6 +17,7 @@ from qlib_worker.models.metrics import (
     classification_metrics,
     cross_section_metrics,
     cross_section_trading_metrics,
+    daily_oos_predictions,
 )
 from qlib_worker.models.splits import WalkForwardConfig, serializable_split, walk_forward_splits
 
@@ -75,7 +76,7 @@ def train_walk_forward(
         & (panel.index.get_level_values("datetime") <= final_end)
     ].dropna(subset=["label"])
     final_model, final_medians = runner.fit(final_frame, pd.DataFrame(), columns, final_parameters)
-    combined_predictions = pd.concat(predictions).sort_index()
+    combined_predictions = daily_oos_predictions(pd.concat(predictions)).sort_index()
     aggregate = _aggregate_metrics(fold_results)
     if runner.task_type != "classification":
         aggregate.update(cross_section_trading_metrics(combined_predictions))

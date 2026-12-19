@@ -16,7 +16,7 @@ from finance_analysis.database.repositories.quant import QuantRepository
 from finance_analysis.quant.config import get_quant_config
 from finance_analysis.quant.data import DailyBarLoader
 from finance_analysis.quant.datasets.artifact_store import ArtifactStore
-from finance_analysis.quant.datasets.validator import validate_daily_bars
+from finance_analysis.quant.datasets.validator import training_eligible_codes, validate_daily_bars, validate_market_history
 from finance_analysis.quant.exceptions import ModelArtifactMissingError, QuantDatasetValidationError
 from finance_analysis.quant.markets import (
     get_quant_market_config,
@@ -59,7 +59,9 @@ class QlibDatasetExporter:
         if not definition or definition.market != market_config.market or not getattr(definition, "enabled", True):
             raise ValueError(f"Supported {market_config.market} universe {universe} is not available")
         universe_codes = get_universe_codes(market_config.market)
-        candidate_codes = set(candidate_codes or universe_codes)
+        candidate_codes = set(universe_codes if candidate_codes is None else candidate_codes)
+        if not candidate_codes:
+            raise ValueError("Dataset requires at least one eligible symbol")
         if not candidate_codes.issubset(universe_codes):
             raise ValueError("Candidate codes must belong to the fixed Quant Universe")
         benchmark_codes = set(market_config.benchmark_dependencies)
@@ -69,6 +71,10 @@ class QlibDatasetExporter:
             date_from,
             date_to,
         )
+        try:
+            calendar = validate_market_history(loaded.frame, market_config, date_from, date_to)
+        except ValueError as exc:
+            raise QuantDatasetValidationError(str(exc)) from exc
         source_revision = loaded.source_revision
         feature_version = feature_version or get_quant_config().feature_version
         key_parts = (
@@ -130,6 +136,7 @@ class QlibDatasetExporter:
             }
             if not report["valid"]:
                 raise QuantDatasetValidationError("; ".join(report["errors"]))
+            report["training_eligible_v1"] = sorted(training_eligible_codes(frame, calendar, candidate_codes))
             vwap_report = loaded.vwap
             report["vwap"] = vwap_report
             if vwap_report["valid_rows"] == 0:

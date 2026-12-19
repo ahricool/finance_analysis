@@ -28,7 +28,7 @@ from finance_analysis.quant.datasets.artifact_store import ArtifactStore
 from finance_analysis.quant.markets import get_universe_codes
 from finance_analysis.quant.models import QLIB_TRAINABLE_MODEL_KEYS
 from finance_analysis.quant.signal_returns import signal_returns
-from finance_analysis.quant.training import training_preflight, validate_training_dates
+from finance_analysis.quant.training import training_preflight, validate_training_artifact
 from finance_analysis.tasks.celery.schedule import QUEUE_ANALYSIS
 
 router = APIRouter()
@@ -83,14 +83,15 @@ def _universe(repo: QuantRepository, market: str, key: str | None):
 
 
 def _dataset_payload(row) -> dict:
-    universe_members = len(get_universe_codes(row.market))
+    codes = get_universe_codes(row.market)
+    universe_members = len(codes)
     dataset_symbols = int(row.symbol_count or 0)
     coverage_ratio = dataset_symbols / universe_members if universe_members else 0.0
     minimum_coverage = get_quant_config().minimum_universe_coverage
     training_error = None
     try:
         root = ArtifactStore().resolve_uri(row.artifact_uri or "")
-        validate_training_dates((root / "calendars/day.txt").read_text().splitlines())
+        validate_training_artifact(root, row, codes=codes)
     except Exception as exc:
         training_error = str(exc)
     return {
@@ -184,14 +185,14 @@ async def models(market: QuantMarket = "US", _: User = Depends(require_admin)):
 
 
 @router.get("/datasets")
-async def datasets(market: QuantMarket = "US", _: User = Depends(require_admin)):
+def datasets(market: QuantMarket = "US", _: User = Depends(require_admin)):
     repo = QuantRepository()
     universe = _universe(repo, market, None)
     return [_dataset_payload(row) for row in repo.list_datasets(market=market, universe_id=universe.id)]
 
 
 @router.get("/datasets/{snapshot_id}")
-async def dataset(snapshot_id: int, market: QuantMarket = "US", _: User = Depends(require_admin)):
+def dataset(snapshot_id: int, market: QuantMarket = "US", _: User = Depends(require_admin)):
     repo = QuantRepository()
     universe = _universe(repo, market, None)
     row = repo.get_dataset(snapshot_id)
@@ -278,7 +279,7 @@ async def market_regime_history(
 
 
 @router.post("/model-runs", status_code=status.HTTP_202_ACCEPTED)
-async def create_model_run(body: ModelRunCreateRequest, user: User = Depends(require_admin)):
+def create_model_run(body: ModelRunCreateRequest, user: User = Depends(require_admin)):
     repo = QuantRepository()
     market = body.market.upper()
     universe = _universe(repo, market, body.universe)
@@ -292,14 +293,13 @@ async def create_model_run(body: ModelRunCreateRequest, user: User = Depends(req
         raise HTTPException(409, "Model run, universe, and dataset market must match")
     if dataset.status != "ready" or not dataset.artifact_uri:
         raise HTTPException(409, "Dataset is not ready")
+    codes = get_universe_codes(market)
     try:
         root = ArtifactStore().resolve_uri(dataset.artifact_uri)
-        validate_training_dates((root / "calendars/day.txt").read_text().splitlines(), body.stored_split_config())
+        validate_training_artifact(root, dataset, body.stored_split_config(), codes=codes)
     except (ValueError, OSError, QuantError) as exc:
         raise HTTPException(409, str(exc)) from exc
-    if dataset.status != "ready":
-        raise HTTPException(409, "Dataset is not ready")
-    universe_members = len(get_universe_codes(market))
+    universe_members = len(codes)
     coverage_ratio = int(dataset.symbol_count or 0) / universe_members if universe_members else 0.0
     minimum_coverage = get_quant_config().minimum_universe_coverage
     if coverage_ratio < minimum_coverage:

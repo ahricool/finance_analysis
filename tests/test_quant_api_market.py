@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from finance_analysis.interfaces.api.deps import require_admin, require_current_user
 from finance_analysis.interfaces.api.v1.endpoints import quant as quant_endpoint
 from finance_analysis.interfaces.api.v1.schemas.quant import ModelRunCreateRequest
+from finance_analysis.market_review.trading_calendar import get_trading_days_between
 from finance_analysis.quant.markets import get_universe_codes, validate_universe_for_market
 
 
@@ -75,7 +76,10 @@ class FakeQuantRepository:
             universe_id=1,
             status="ready",
             artifact_uri="quant://datasets/us-ready",
+            date_from=date(2020, 1, 1),
+            date_to=date(2025, 12, 31),
             symbol_count=2,
+            validation_result={"training_eligible_v1": ["AAPL.US", "NVDA.US"]},
         )
 
     def create_model_run(self, values):
@@ -127,10 +131,10 @@ def _client(monkeypatch):
     repository = FakeQuantRepository()
     monkeypatch.setattr(quant_endpoint, "QuantRepository", lambda: repository)
     monkeypatch.setattr(quant_endpoint, "get_universe_codes", lambda market: {"AAPL.US", "NVDA.US"})
-    import pandas as pd
     root = MagicMock()
     root.__truediv__.return_value.read_text.return_value = "\n".join(
-        str(x.date()) for x in pd.bdate_range("2020-01-01", "2025-12-31"))
+        map(str, get_trading_days_between("us", date(2020, 1, 1), date(2025, 12, 31)))
+    )
     monkeypatch.setattr(quant_endpoint, "ArtifactStore", lambda: SimpleNamespace(
         delete_uri=lambda uri: repository.artifact_deletions.append(uri) or True,
         resolve_uri=lambda uri: root))
@@ -246,6 +250,45 @@ def test_dataset_contract_exposes_coverage_and_trainability(monkeypatch):
     assert payload["universe_coverage_ratio"] == 1
     assert payload["minimum_universe_coverage"] == pytest.approx(0.9)
     assert payload["trainable"] is True
+
+
+def test_nominal_symbol_count_does_not_override_mature_coverage(monkeypatch):
+    client, repository = _client(monkeypatch)
+    dataset = repository.get_dataset(5)
+    dataset.validation_result["training_eligible_v1"] = ["AAPL.US", "REMOVED.US"]
+    repository.get_dataset = lambda _: dataset
+    payload = client.get("/quant/datasets/5?market=US").json()
+    assert payload["trainable"] is False
+    assert "训练有效标签覆盖不足：1/2" in payload["training_unavailable_reason"]
+    response = client.post("/quant/model-runs", json={
+        "market": "US", "model_key": "cross_section_lgbm", "model_version": "sparse", "dataset_snapshot_id": 5,
+    })
+    assert response.status_code == 409 and "1/2" in response.json()["detail"]
+    assert repository.created_model_run is None
+
+
+def test_calendar_gap_only_disables_affected_dataset_and_blocks_model_creation(monkeypatch):
+    client, repository = _client(monkeypatch)
+    good = repository.get_dataset(5)
+    bad = repository.get_dataset(6)
+    bad.artifact_uri = "quant://datasets/legacy-gap"
+    repository.list_datasets = lambda **kwargs: [bad, good]
+    repository.get_dataset = lambda _: bad
+    days = get_trading_days_between("us", good.date_from, good.date_to)
+    roots = {row.artifact_uri: MagicMock() for row in (good, bad)}
+    for row, sessions in [(good, days), (bad, days[:50] + days[51:])]:
+        roots[row.artifact_uri].__truediv__.return_value.read_text.return_value = "\n".join(map(str, sessions))
+    monkeypatch.setattr(quant_endpoint, "ArtifactStore", lambda: SimpleNamespace(resolve_uri=roots.__getitem__))
+    payload = client.get("/quant/datasets?market=US").json()
+    assert [item["trainable"] for item in payload] == [False, True]
+    assert days[50].isoformat() in payload[0]["training_unavailable_reason"]
+    for root in roots.values():
+        root.__truediv__.return_value.read_text.assert_called_once()
+    response = client.post("/quant/model-runs", json={
+        "market": "US", "model_key": "cross_section_lgbm", "model_version": "gap", "dataset_snapshot_id": 6,
+    })
+    assert response.status_code == 409 and days[50].isoformat() in response.json()["detail"]
+    assert repository.created_model_run is None
 
 
 def test_dataset_and_model_run_delete_are_market_scoped_and_remove_artifacts(monkeypatch):

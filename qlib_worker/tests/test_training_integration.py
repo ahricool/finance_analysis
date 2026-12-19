@@ -92,8 +92,8 @@ def test_train_retry_restart_and_predict(monkeypatch, tmp_path: Path) -> None:
         "split_config": {
             "train_years": 1,
             "valid_months": 2,
-            "test_months": 2,
-            "retrain_frequency_months": 12,
+            "test_months": 6,
+            "retrain_frequency_months": 4,
             "prediction_horizon": 5,
             "embargo_days": 2,
         },
@@ -110,6 +110,12 @@ def test_train_retry_restart_and_predict(monkeypatch, tmp_path: Path) -> None:
     assert metadata["price_mode"] == "forward_adjusted"
     assert metadata["target_config"]["prediction_horizon"] == 5
     metrics = json.loads((artifact / "metrics.json").read_text())
+    test_predictions = pd.read_parquet(artifact / "test_predictions.parquet")
+    assert test_predictions.index.is_unique
+    assert metrics["fold_count"] >= 2
+    second_test = metrics["folds"][1]["split"]["test"]
+    assert second_test[0] <= metrics["folds"][0]["split"]["test"][1]
+    assert set(test_predictions.xs(pd.Timestamp(second_test[0]), level="datetime")["fold"]) == {2}
     assert "top5_oos_return_pct" in metrics
     assert "top5_positive_period_ratio" in metrics
     assert "top5_simple_sharpe" not in metrics

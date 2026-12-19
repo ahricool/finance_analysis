@@ -491,6 +491,33 @@ def test_training_rejects_missing_dataset_artifact_before_marking_training() -> 
     repository.update_model_run.assert_not_called()
 
 
+def test_training_rechecks_immutable_calendar_before_claiming_run(tmp_path):
+    from finance_analysis.market_review.trading_calendar import get_trading_days_between
+
+    repository = MagicMock()
+    repository.get_model_run.return_value = SimpleNamespace(
+        id=5, market="US", universe_id=9, dataset_snapshot_id=4, status="draft", split_config={},
+    )
+    repository.get_universe.return_value = SimpleNamespace(id=9, key="us_quant", market="US", enabled=True)
+    dataset = SimpleNamespace(
+        id=4, market="US", universe_id=9, status="ready", artifact_uri="quant://datasets/legacy-gap",
+        symbol_count=2, date_from=date(2020, 1, 1), date_to=date(2025, 12, 31),
+    )
+    repository.get_dataset.return_value = dataset
+    days = get_trading_days_between("us", dataset.date_from, dataset.date_to)
+    (tmp_path / "calendars").mkdir()
+    target = tmp_path / "calendars/day.txt"
+    original = "\n".join(map(str, days[:50] + days[51:]))
+    target.write_text(original)
+    store = MagicMock()
+    store.resolve_uri.return_value = tmp_path
+    with pytest.raises(ValueError, match=days[50].isoformat()):
+        QuantTrainingPipeline(repository, store).prepare(5)
+    store.resolve_uri.assert_called_once_with(dataset.artifact_uri)
+    repository.update_model_run.assert_not_called()
+    assert target.read_text() == original
+
+
 def test_portfolio_context_uses_twenty_day_turnover_and_realized_risk() -> None:
     dates = pd.bdate_range(end=TRADE_DATE, periods=61)
     bars = pd.DataFrame(
