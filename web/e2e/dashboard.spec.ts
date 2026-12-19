@@ -70,6 +70,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
 }
 
 test('login defaults to the public dashboard without requesting private market data', async ({ page }) => {
+  await page.route('https://ahri.cool/**', route => route.fulfill({ contentType: 'text/html', body: '' }));
   let loggedIn = false;
   const unexpected: string[] = [];
   await page.route('**/api/v1/**', async route => {
@@ -86,6 +87,8 @@ test('login defaults to the public dashboard without requesting private market d
   await page.getByTestId('login-password').fill('test-password');
   await page.getByTestId('login-submit').click();
   await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.locator('iframe[src="https://ahri.cool/"]')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '市场动态', exact: true })).toHaveCSS('font-family', /^"?LXGW WenKai Mono/);
   await expect(page.getByTestId('dashboard-feed-item')).toHaveCount(8);
   expect(unexpected).toEqual([]);
 });

@@ -93,6 +93,11 @@ async function mockAuthenticatedSession(page: Page) {
 }
 
 test.describe('web smoke', () => {
+  test.beforeEach(async ({ page }) => {
+    // The decorative site must not be a dependency of sign-in.
+    await page.route('https://ahri.cool/**', route => route.abort());
+  });
+
   test('module sidebar reveals labels without shifting centered content and follows scrolling', async ({ page }) => {
     await mockAuthenticatedSession(page);
     await page.routeWebSocket('**/api/v1/market-data/ws**', () => {});
@@ -279,6 +284,11 @@ test.describe('web smoke', () => {
     await page.waitForLoadState('domcontentloaded');
 
     await expect(page.getByText('Finance Analysis')).toBeVisible();
+    const garden = page.locator('iframe[src="https://ahri.cool/"]');
+    await expect(garden).toHaveAttribute('referrerpolicy', 'no-referrer');
+    await expect(garden).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin');
+    await expect(garden).toHaveAttribute('tabindex', '-1');
+    await expect(garden).toHaveCSS('pointer-events', 'none');
     await expect(page.getByTestId('login-email')).toBeVisible();
     await expect(page.getByTestId('login-password')).toHaveCount(0);
     const submitButton = page.getByRole('button', { name: '继续' });
@@ -289,6 +299,68 @@ test.describe('web smoke', () => {
     expect(emailBox).not.toBeNull();
     expect(submitBox).not.toBeNull();
     expect(submitBox!.y - (emailBox!.y + emailBox!.height)).toBeGreaterThanOrEqual(20);
+  });
+
+  test('mobile password setup works while the garden is still loading', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route('https://ahri.cool/**', async route => {
+      await pending;
+      await route.abort();
+    });
+    await page.route('**/api/v1/auth/status', route => route.fulfill({ json: { loggedIn: false, user: null } }));
+    await page.route('**/api/v1/auth/lookup', route => route.fulfill({ json: { ok: true, needsPasswordSetup: true } }));
+    await page.route('**/api/v1/auth/login', route => route.fulfill({ json: { ok: true, requiresRelogin: true } }));
+    try {
+      const garden = page.waitForRequest('https://ahri.cool/');
+      await page.goto('/login', { waitUntil: 'domcontentloaded' });
+      await garden;
+      await page.waitForLoadState('load', { timeout: 5_000 });
+      await page.getByTestId('login-email').fill('long-address-for-a-narrow-viewport@example.com');
+      await page.getByTestId('login-submit').click();
+      await page.getByTestId('login-password').fill('test-password');
+      await page.getByTestId('login-password-confirm').fill('test-password');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.getByTestId('login-submit').click();
+      await expect(page.getByRole('alert')).toContainText('设置成功');
+      await expect(page.getByTestId('login-email')).toBeVisible();
+    } finally {
+      release();
+    }
+  });
+
+  test('mobile sign-in loads only the basic WenKai shard and requests other glyphs on demand', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('**/api/v1/auth/status', route => route.fulfill({ json: { loggedIn: false, user: null } }));
+    await page.goto('/login');
+    const email = page.getByTestId('login-email');
+    await expect(email).toHaveCSS('font-family', /^"?LXGW WenKai Mono/);
+    await expect(page.getByTestId('login-submit')).toBeInViewport();
+    await page.keyboard.press('Tab');
+    await expect(email).toBeFocused();
+
+    const downloads = () => page.evaluate(async () => {
+      await document.fonts.ready;
+      return performance.getEntriesByType('resource')
+        .filter(entry => entry.name.endsWith('.woff2'))
+        .map(entry => ({ path: new URL(entry.name).pathname, bytes: (entry as PerformanceResourceTiming).encodedBodySize }));
+    });
+    const initial = await downloads();
+    expect(initial).toHaveLength(1);
+    expect(initial[0].path).toContain('lxgw-wenkai-mono-basic');
+    expect(initial[0].bytes).toBeGreaterThan(0);
+    expect(initial[0].bytes).toBeLessThan(130_000);
+    await email.fill('市场动态');
+    await expect.poll(async () => (await downloads()).map(file => file.path)).toEqual([
+      initial[0].path, expect.stringContaining('lxgw-wenkai-mono-common'),
+    ]);
+    await email.fill('\u{30EDE}');
+    await expect.poll(async () => (await downloads()).map(file => file.path)).toEqual([
+      initial[0].path, expect.stringContaining('lxgw-wenkai-mono-common'), expect.stringMatching(/lxgw-wenkai-mono-u[0-9a-f]+/),
+    ]);
+    await expect.poll(() => page.evaluate(() => Array.from(document.fonts)
+      .filter(face => face.family === 'LXGW WenKai Mono' && face.status === 'loaded').length)).toBe(3);
   });
 
   test('login password visibility toggle works without controlled state', async ({ page }) => {

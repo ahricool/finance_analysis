@@ -188,13 +188,19 @@ function styles() {
   const dark = resolvedTheme.value === 'dark';
   const { up, down, muted } = readMarketCanvasColors(dark);
   const colors = { upColor: up, downColor: down, noChangeColor: muted };
+  const family = getComputedStyle(document.body).fontFamily;
   chart.setStyles({
+    xAxis: { tickText: { family } },
+    yAxis: { tickText: { family } },
+    crosshair: { horizontal: { text: { family } }, vertical: { text: { family } } },
+    overlay: { text: { family } },
     candle: { bar: { ...colors, upBorderColor: up, downBorderColor: down,
       noChangeBorderColor: muted, upWickColor: up, downWickColor: down, noChangeWickColor: muted },
-    priceMark: { last: colors },
-    tooltip: { showRule: 'follow_cross', showType: 'rect',
-      legend: { defaultValue: '--', template: candleTooltipLegends } } },
-    indicator: { bars: [colors] },
+    priceMark: { high: { textFamily: family }, low: { textFamily: family }, last: { ...colors, text: { family } } },
+    tooltip: { showRule: 'follow_cross', showType: 'rect', title: { family },
+      legend: { family, defaultValue: '--', template: candleTooltipLegends } } },
+    indicator: { bars: [colors], lastValueMark: { text: { family } },
+      tooltip: { title: { family }, legend: { family } } },
   });
 }
 function destroy() {

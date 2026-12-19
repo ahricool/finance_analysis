@@ -21,6 +21,7 @@ const delegatedProps = reactiveOmit(props, 'class', 'toastOptions')
   <Sonner
     :class="cn('toaster group', props.class)"
     :style="{
+      fontFamily: 'inherit',
       '--normal-bg': 'hsl(var(--popover))',
       '--normal-text': 'hsl(var(--popover-foreground))',
       '--normal-border': 'hsl(var(--border))',
