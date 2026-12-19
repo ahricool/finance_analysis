@@ -9,6 +9,11 @@ ALERT_SEVERITY = "warning"
 PUSH_ITEMS_PER_GROUP = 5
 
 
+def alert_scope(market: str) -> str:
+    # The "intraday" scope belongs to simulated options fills.
+    return f"confirmation:{market}"
+
+
 def _confirm_label(row):
     conditions = row.get("conditions", {})
     routes = [

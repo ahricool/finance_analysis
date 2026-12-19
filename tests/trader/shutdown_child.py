@@ -51,8 +51,6 @@ def fixtures():
     fake("finance_analysis.intraday_options.opportunities", calculate_opportunities=None, table_summary=None)
     fake("finance_analysis.intraday_options.opportunity_alert", queue_observation=None, dispatch_loop=idle)
     fake("finance_analysis.intraday_options.opportunity_tracking", observation=None)
-    fake("finance_analysis.minute_forecast.publisher", ForecastPublisher=None, forecast_model=None, forecast_url=lambda: "")
-    fake("finance_analysis.contracts.forecast", run_contract_forecasts=None)
     fake("finance_analysis.contracts.analysis", summarize=None)
     fake("finance_analysis.contracts.metric_sync", liquidity_loop=idle, metric_loop=idle)
     if case == "simulation":
@@ -62,6 +60,7 @@ def fixtures():
         fake("finance_analysis.database.models.contracts", FuturesContract=None)
         fake("finance_analysis.database.models.crypto_simulation", SimulationAccount=None, SimulationTrade=None)
         fake("finance_analysis.crypto_strategy.tradfi_trend_recovery")
+        fake("finance_analysis.crypto_strategy.venue_model")
         fake("finance_analysis.notification.service", NotificationService=lambda: SimpleNamespace(push_existing=deliver))
         fake("finance_analysis.notification.routing", TelegramTopic=SimpleNamespace(FILLS=None))
     else:
@@ -242,8 +241,9 @@ async def trader():
         elif case == "market":
             execution.commands.claim_order = stop_in_claim
             execution.commands.exchange_key = lambda *_: "original-id"
-            execution.commands.quantity_revision = lambda *_: None
-            execution.commands.execution_state = lambda *_: ({symbol: execution.D(1)}, set(), 100)
+            book = SimpleNamespace(owned={symbol: execution.D(1)}, entries={}, remaining_scale={},
+                                   invalid=set(), released={}, reduced={})
+            execution.commands.portfolio_state = lambda *_: (book, set(), set())
             execution.commands.model_state = lambda *_: dict(
                 enabled=True, strategy="turtle_border_pyramid_1x", evaluated=execution.millis(),
                 revision=execution.millis(), activated=0, period=1, targets={},
@@ -255,7 +255,7 @@ async def trader():
             client.submit = forbidden
             rules = [dict(symbol=symbol, status="TRADING", contractType="PERPETUAL", marginAsset="USDT",
                           quoteAsset="USDT", filters=[dict(filterType="LOT_SIZE", stepSize=1, minQty=1, maxQty=100)])]
-            view = dict(positions=positions, open_orders=[], open_algos=[],
+            view = dict(positions=positions, open_orders=[], open_algos=[], account={"totalMarginBalance": "100"},
                         configuration=dict(canTrade=True, dualSidePosition=False))
             await execution.run_cycle("live", client, gate, view, rules,
                                       guard=dict(pending=[], acted=False, liquidating=False))
@@ -273,7 +273,7 @@ async def trader():
                           quoteAsset="USDT", filters=[dict(filterType="PRICE_FILTER", tickSize="1")])]
             model = {"targets": {symbol: {"stop_price": "90", "weight": "1"}}}
             view = {"positions": positions, "open_orders": [], "open_algos": []}
-            await execution.maintain_stop("live", client, gate, view, rules, model, {symbol: 1}, [], symbol)
+            await execution.maintain_stop("live", client, gate, view, rules, model, {symbol: execution.D(1)}, [], symbol)
         trace.append("boundary-finished")
 
     if case in ("leverage", "cancel", "protect", "market"):

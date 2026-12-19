@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils';
+import { mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerOverlay, utils, type CandleStyle, type CandleTooltipLegendsCustomCallback, type DataLoader,
   type FormatDate, type KLineData, type OverlayCreate, type OverlayCreateFiguresCallbackParams } from 'klinecharts';
@@ -6,7 +6,6 @@ import MarketKLineChart from '../MarketKLineChart.vue';
 import { forecastOverlay } from '../kronosForecastOverlay';
 import { readMarketCanvasColors } from '@/utils/marketColors';
 import { useTheme } from '@/composables/useTheme';
-import { fetchMinuteForecast } from '@/api/minuteForecast';
 
 const chart = vi.hoisted(() => ({
   removeOverlay: vi.fn(), createOverlay: vi.fn((overlays: { id?: string }[]) => overlays.map(overlay => overlay.id)),
@@ -21,7 +20,6 @@ const lifecycle = vi.hoisted(() => ({ dispose: vi.fn(), init: vi.fn() }));
 vi.mock('klinecharts', () => ({ init: lifecycle.init, dispose: lifecycle.dispose,
   registerOverlay: vi.fn(),
   utils: { formatDate: vi.fn(() => 'formatted') } }));
-vi.mock('@/api/minuteForecast', () => ({ fetchMinuteForecast: vi.fn() }));
 const bar: KLineData = { timestamp: 1000, open: 1, high: 3, low: 1, close: 2, volume: 5 };
 function loader() { return chart.setDataLoader.mock.lastCall![0] as DataLoader; }
 const context = { symbol: { ticker: 'AAPL.US', pricePrecision: 2, volumePrecision: 0 }, period: { type: 'day' as const, span: 1 } };
@@ -29,7 +27,6 @@ const context = { symbol: { ticker: 'AAPL.US', pricePrecision: 2, volumePrecisio
 describe('MarketKLineChart v10 lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks(); lifecycle.init.mockReturnValue(chart);
-    vi.mocked(fetchMinuteForecast).mockResolvedValue({ enabled: false, forecast: null, comparison: null });
   });
   it('loads OHLCV, adds VOL and daily MA, resets on source/symbol/period and disposes', async () => {
     const wrapper = mount(MarketKLineChart, { props: { symbol: 'AAPL.US', period: '1d', pricePrecision: 2, bars: [bar] } });
@@ -81,42 +78,6 @@ describe('MarketKLineChart v10 lifecycle', () => {
     expect(wrapper.find('[role=tooltip]').exists()).toBe(false);
     wrapper.unmount();
   });
-  it('plots the minute forecast as a separately removable overlay without changing OHLC data', async () => {
-    const timestamp = Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
-    const actual = { ...bar, timestamp };
-    const predicted = { timestamp: timestamp + 60_000, open: 2, high: 4, low: 2, close: 3 };
-    vi.mocked(fetchMinuteForecast).mockResolvedValueOnce({ enabled: true, comparison: null, forecast: {
-      symbol: 'BTCUSDT', model: 'small', weightsRevision: 'fixed', anchor: timestamp,
-      anchorClose: 2, generatedAt: Date.now(), lookback: 60, bars: [predicted],
-    } });
-    const wrapper = mount(MarketKLineChart, { props: { symbol: 'BTCUSDT', period: '1m', bars: [actual] } });
-    await flushPromises();
-    expect(chart.createOverlay).toHaveBeenLastCalledWith([expect.objectContaining({ id: 'minute-forecast', points: [
-      ...[2, 4, 2, 3].map(value => ({ timestamp: predicted.timestamp, value })),
-    ] })]);
-    const overlay = chart.createOverlay.mock.lastCall![0][0] as OverlayCreate;
-    const figures = vi.mocked(registerOverlay).mock.lastCall![0].createPointFigures!({
-      chart, overlay, bounding: { width: 1000 },
-      coordinates: [{ x: 20, y: 30 }, { x: 20, y: 10 }, { x: 20, y: 30 }, { x: 20, y: 20 }],
-    } as unknown as OverlayCreateFiguresCallbackParams<unknown>);
-    expect(figures).toHaveLength(2);
-    if (!Array.isArray(figures)) throw new Error('Expected separate wick and body figures');
-    const forecastUp = `color-mix(in srgb, ${readMarketCanvasColors().up} 50%, transparent)`;
-    expect(figures[0]).toMatchObject({ type: 'line', styles: { color: forecastUp } });
-    expect(figures[1]).toMatchObject({ type: 'line', styles: { color: forecastUp, style: 'solid' },
-      attrs: { coordinates: [{ x: 17, y: 20 }, { x: 23, y: 20 }, { x: 23, y: 30 },
-        { x: 17, y: 30 }, { x: 17, y: 20 }] } });
-    const callback = vi.fn();
-    loader().getBars({ ...context, type: 'init', timestamp: null, callback });
-    expect(callback).toHaveBeenLastCalledWith([actual], false);
-    expect(wrapper.get('[data-testid="minute-forecast"]').text()).toContain('Kronos small');
-    await wrapper.get('input[type="checkbox"]').setValue(false);
-    expect(chart.removeOverlay).toHaveBeenLastCalledWith({ id: 'minute-forecast' });
-    await wrapper.setProps({ period: '5m' });
-    expect(wrapper.find('[data-testid="minute-forecast"]').exists()).toBe(false);
-    expect(vi.mocked(fetchMinuteForecast)).toHaveBeenCalledTimes(1);
-    wrapper.unmount();
-  });
   it('packs future daily candles into consecutive trading slots and labels them with the actual sessions', async () => {
     const anchor = { ...bar, timestamp: Date.parse('2026-11-25T00:00:00Z') };
     const actual = { ...bar, timestamp: Date.parse('2026-11-27T00:00:00Z') };
@@ -139,6 +100,17 @@ describe('MarketKLineChart v10 lifecycle', () => {
         ...[3, 7, 1, 2.6].map(value => ({ timestamp: sunday, value }))],
       extendData: { colors: [forecastDown, forecastDown] },
     })]);
+    const overlay = chart.createOverlay.mock.lastCall![0][0] as OverlayCreate;
+    const figures = vi.mocked(registerOverlay).mock.lastCall![0].createPointFigures!({
+      chart, overlay, bounding: { width: 1000 },
+      coordinates: [{ x: 20, y: 20 }, { x: 20, y: 10 }, { x: 20, y: 35 }, { x: 20, y: 30 }],
+    } as unknown as OverlayCreateFiguresCallbackParams<unknown>);
+    expect(figures).toMatchObject([
+      { type: 'line', styles: { color: forecastDown } },
+      { type: 'line', styles: { color: forecastDown, style: 'solid' },
+        attrs: { coordinates: [{ x: 17, y: 20 }, { x: 23, y: 20 }, { x: 23, y: 30 },
+          { x: 17, y: 30 }, { x: 17, y: 20 }] } },
+    ]);
     const label = lifecycle.init.mock.lastCall![1].formatter.formatDate as FormatDate;
     const dateTimeFormat = new Intl.DateTimeFormat('en', { timeZone: 'UTC' });
     label({ timestamp: saturday, type: 'crosshair', dateTimeFormat, template: 'YYYY-MM-DD' });
@@ -160,8 +132,13 @@ describe('MarketKLineChart v10 lifecycle', () => {
     const range = chart.overrideYAxis.mock.lastCall![0].createRange({ defaultRange: { from: 1, to: 3 } });
     expect(range.from).toBeLessThanOrEqual(0.5);
     expect(range.to).toBeGreaterThanOrEqual(8);
+    await panel.get('input[type="checkbox"]').setValue(false);
+    expect(chart.removeOverlay).toHaveBeenLastCalledWith({ id: 'daily-forecast' });
+    await panel.get('input[type="checkbox"]').setValue(true);
     await wrapper.setProps({ period: '1w' });
     expect(wrapper.find('[data-testid="daily-forecast"]').exists()).toBe(false);
+    await wrapper.setProps({ period: '1m' });
+    expect(wrapper.text()).not.toContain('Kronos');
     await wrapper.setProps({ period: '1d', bars: [actual] });
     expect(wrapper.find('[data-testid="daily-forecast"]').exists()).toBe(false);
     wrapper.unmount();
@@ -183,101 +160,6 @@ describe('MarketKLineChart v10 lifecycle', () => {
     setTheme('light');
     await wrapper.vm.$nextTick();
     expect(chart.setStyles).toHaveBeenCalledWith('light');
-    wrapper.unmount();
-  });
-
-  it('labels a historical close replay and removes it when a newer real candle arrives', async () => {
-    vi.mocked(fetchMinuteForecast).mockResolvedValueOnce({ enabled: true, comparison: null, forecast: {
-      symbol: 'QQQ.US', model: 'small', weightsRevision: 'fixed', anchor: bar.timestamp,
-      anchorClose: 2, generatedAt: Date.now(), lookback: 30, closeReplay: true,
-      bars: [{ timestamp: 61_000, open: 2, high: 4, low: 2, close: 3 }],
-    } });
-    const wrapper = mount(MarketKLineChart, { props: { symbol: 'QQQ.US', period: '1m', bars: [bar] } });
-    await flushPromises();
-    expect(chart.createOverlay).toHaveBeenCalled();
-    expect(wrapper.get('[data-testid="minute-forecast"]').text()).toContain('收盘试算');
-    await wrapper.setProps({ bars: [bar, { ...bar, timestamp: 61_000 }] });
-    expect(chart.removeOverlay).toHaveBeenCalledWith({ id: 'minute-forecast' });
-    expect(wrapper.get('[data-testid="minute-forecast"]').text()).not.toContain('收盘试算');
-    wrapper.unmount();
-  });
-
-  it('fits the rolling 60-minute path, compresses lunch and respects manual zoom', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const anchor = Date.parse('2026-11-24T11:28:00+08:00');
-    const afternoon = Date.parse('2026-11-24T13:00:00+08:00');
-    vi.setSystemTime(anchor + 60_000);
-    const bars = Array.from({ length: 119 }, (_, index) => ({ ...bar, timestamp: anchor - (118 - index) * 60_000 }));
-    const prediction = (timestamp: number) => ({ timestamp, open: 2, high: 4, low: 2, close: 3 });
-    const future = [prediction(anchor + 60_000), ...Array.from({ length: 59 }, (_, i) => prediction(afternoon + i * 60_000))];
-    vi.mocked(fetchMinuteForecast).mockResolvedValueOnce({ enabled: true, comparison: null, forecast: {
-      symbol: '600519.SH', model: 'small', weightsRevision: 'fixed', anchor,
-      anchorClose: 2, generatedAt: Date.now(), lookback: 119, bars: future, sessionClose: afternoon + 120 * 60_000,
-    } });
-    chart.getDataList.mockReturnValue(bars);
-    const wrapper = mount(MarketKLineChart, { props: { symbol: '600519.SH', period: '1m', timezone: 'Asia/Shanghai', bars } });
-    try {
-      await flushPromises();
-      const annotation = chart.createOverlay.mock.lastCall![0][0] as OverlayCreate;
-      expect(annotation.points?.[4]?.timestamp).toBe(anchor + 120_000);
-      expect(annotation.points?.at(-1)?.timestamp).toBe(anchor + 60 * 60_000);
-      expect(chart.setBarSpace).toHaveBeenLastCalledWith(1000 / 181);
-      expect(chart.setOffsetRightDistance).toHaveBeenLastCalledWith(61 * (1000 / 181));
-      const formatter = lifecycle.init.mock.lastCall![1].formatter.formatDate as FormatDate;
-      const dateTimeFormat = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai' });
-      formatter({ timestamp: anchor + 120_000, type: 'xAxis', dateTimeFormat, template: 'HH:mm' });
-      expect(utils.formatDate).toHaveBeenLastCalledWith(dateTimeFormat, afternoon, 'HH:mm');
-      expect(wrapper.get('[data-testid="minute-forecast"]').text()).toContain('13:59 · 60 根');
-      const callback = vi.fn();
-      loader().getBars({ ...context, type: 'init', timestamp: null, callback });
-      expect(callback).toHaveBeenLastCalledWith(bars, false);
-
-      const confirmed = [...bars, { ...bar, timestamp: anchor + 60_000 }];
-      chart.getDataList.mockReturnValue(confirmed);
-      await wrapper.setProps({ bars: confirmed });
-      expect(chart.setOffsetRightDistance).toHaveBeenLastCalledWith(60 * (1000 / 181));
-      chart.subscribeAction.mock.calls.find(([name]) => name === 'onZoom')![1]();
-      chart.setBarSpace.mockClear();
-      chart.getDataList.mockReturnValue([...confirmed, { ...bar, timestamp: afternoon }]);
-      await wrapper.setProps({ current: { ...bar, timestamp: afternoon } });
-      expect(chart.setBarSpace).not.toHaveBeenCalled();
-      await wrapper.get('button').trigger('click');
-      expect(chart.setBarSpace).toHaveBeenLastCalledWith(1000 / 181);
-      await wrapper.get('input[type="checkbox"]').setValue(false);
-      expect(chart.setBarSpace).toHaveBeenLastCalledWith(10);
-      expect(chart.setOffsetRightDistance).toHaveBeenLastCalledWith(120);
-    } finally {
-      wrapper.unmount();
-      vi.useRealTimers();
-    }
-  });
-
-  it('shows ten forecast rows and the sample-weighted daily error separately from the latest batch', async () => {
-    const start = Math.floor(Date.now() / 60_000) * 60_000;
-    const actual = { ...bar, timestamp: start - 60_000 };
-    vi.mocked(fetchMinuteForecast).mockResolvedValueOnce({
-      enabled: true,
-      comparison: null,
-      forecast: { symbol: 'QQQ.US', model: 'small', weightsRevision: 'fixed', anchor: actual.timestamp,
-        anchorClose: 2, generatedAt: start, lookback: 240, bars: Array.from({ length: 10 }, (_, index) => ({
-          timestamp: start + index * 60_000, open: 2, high: 4, low: 2, close: 3,
-        })) },
-      accuracy: { tradingDate: '2026-11-20', recent: { issuedAt: start - 15 * 60_000,
-        rows: [{ step: 10, close: 5, error: 2, baselineError: 3 }] }, daily: [
-        { step: 1, count: 3, mae: 1, baselineMae: 2 }, { step: 10, count: 1, mae: 5, baselineMae: 6 },
-      ] },
-    });
-    const wrapper = mount(MarketKLineChart, { props: { symbol: 'QQQ.US', period: '1m', bars: [actual] } });
-    await flushPromises();
-    const panel = wrapper.get('[data-testid="minute-forecast"]');
-    const summary = panel.findAll('dl > div');
-    expect(summary[0]?.text()).toContain('10 根');
-    expect(summary[1]?.text()).toContain('基线 3 · 1 个样本');
-    expect(summary[2]?.get('strong').text()).toBe('2');
-    expect(summary[2]?.text()).toContain('基线 3 · 4 个样本');
-    expect(panel.findAll('details')[0]?.findAll('li')).toHaveLength(10);
-    expect(panel.findAll('details')[1]?.text()).toContain('+10 分钟');
-    expect(chart.createOverlay.mock.lastCall?.[0]?.[0]).toHaveProperty('points.length', 40);
     wrapper.unmount();
   });
 
@@ -382,7 +264,6 @@ it('keeps the previous close visible on the shared minute chart after a gap open
   const callback = vi.fn();
   loader().getBars({ ...context, type: 'init', timestamp: null, callback });
   expect(callback).toHaveBeenLastCalledWith(candles, false);
-  expect(chart.setOffsetRightDistance).toHaveBeenLastCalledWith(120);
   const candle = chart.setStyles.mock.lastCall![0].candle;
   const template = candle.tooltip.legend.template as CandleTooltipLegendsCustomCallback;
   const tooltip = template({ prev: { ...bar, close: 110 }, current: candles[0]!, next: null },
@@ -420,7 +301,5 @@ it.each([false, true])('uses market candle colors at half opacity for forecasts 
     { timestamp: 3000, open: 2, high: 3, low: 1, close: 2 }];
   const { up, down, muted } = readMarketCanvasColors(dark);
   const colors = [up, down, muted].map(color => `color-mix(in srgb, ${color} 50%, transparent)`);
-  for (const id of ['minute-forecast', 'daily-forecast']) {
-    expect(forecastOverlay(id, 'Kronos', candles, dark).extendData).toEqual({ colors });
-  }
+  expect(forecastOverlay('daily-forecast', 'Kronos', candles, dark).extendData).toEqual({ colors });
 });

@@ -433,7 +433,7 @@ Prompt由关键字段口径说明+CSV多表组成，价格/分数/倍数保留2�
 报价/IV 不跨来源拼接，Indicative 非 NBBO；未知报价时间不实时评分，未知 OI 日期不次日确认。
 三个评分独立，历史预热可 N/A；事件初始证据不可变，次日 OI 与事后股票收益放验证字段。
 扫描范围为数据库当前有效 `us_nasdaq100` 成分股 + 美股自选股，不含默认六标的/持仓补充池。
-Beat `options_intelligence_intraday/daily` 复用 ingestion 与独立任务锁，盘中纽约09:30/11:30/13:30/15:30每2小时（管理员可从期权情报或任务中心手动触发），真实 NYSE 时段检查；intraday 写独立 PostgreSQL preview（纽约午夜过期），daily 写 PostgreSQL，GET 只读相应存储。
+Beat 仅在纽约时间周一至周五 17:00 调度一次 `options_intelligence_daily`，按 NYSE 日历跳过休市日，提前收盘日也只在 17:00 扫描。复用 ingestion 与独立任务锁，正式结果写 PostgreSQL。盘中预演仅手动触发，写独立 PostgreSQL preview（纽约午夜过期），GET 只读相应存储。
 API/页面支持 preview/official 与正式日期选择；正式读取关联日度基线，不回退旧日期或重算历史报价时效。看跌保护初始规则与采集报价流动性研究代理均标注低可信度，不伪装历史分位数或实时 NBBO。
 页面 `/research/options-intelligence` 与现有美股股票详情「期权」Tab。迁移 `0070_options_intelligence`；
 规则、数据能力、OPRA 检查与配置见 `docs/options-intelligence.md`，离线测试 `tests/options_intelligence/`。
@@ -522,8 +522,7 @@ GET只读，全天六个滚动形态按确认质量排序，排除缺线、延�
 
 ## Kronos K 线预测
 
-`minute_forecast/` 由 Streamer leader 仅对管理员在个股详情标签栏上方开启的 CN/HK/US 订阅标的进行原生 `1m` 滚动预测，默认全站关闭。每轮最多 60 根且截止实际收盘，午休跳过，未补齐历史或无分钟线时跳过。共享开关存 PostgreSQL，迁移 `0100_minute_forecast_optin`；日 K 不受影响。分钟误差核对保留前 10 步。模型运行于独立 macOS MPS LaunchAgent，长分钟路径复用注意力 KV，发布默认 Small，保留 Base 与本地 Large 权重配置。预测和误差以有限 TTL 写入 Redis，GET 使用原分钟图授权，只读缓存。
-`daily_forecast/` 在 CN/US 日线同步结束后异步复用其全量 Universe，读取前复权已收盘日线并预测最多 10 个交易日。PostgreSQL 按市场事务替换最新批次，日线 API 独立返回 `forecast`。两种周期复用 macOS MPS LaunchAgent；共享图表以空心实边蜡烛显示预测 OHLC，跳过休市日。日 K 只核对下一交易日收盘误差，最新误差和累计统计写 PostgreSQL，见 `docs/kronos.md`。
+`daily_forecast/` 在 CN/US 日线同步结束后异步复用其全量 Universe，读取前复权已收盘日线并预测最多 10 个交易日。PostgreSQL 按市场事务替换最新批次，日线 API 独立返回 `forecast`。普通 Worker 复用 Codex 的 SSH 连接配置，按任务启动 macOS MPS 命令，结束即退出。迁移 `0120_retire_minute_forecast` 删除股票与合约的分钟预测开关表。共享图表以空心实边蜡烛显示预测 OHLC，跳过休市日。日 K 只核对下一交易日收盘误差，最新误差和累计统计写 PostgreSQL，见 `docs/kronos.md`。
 
 ## Binance Demo Paper Trade
 

@@ -39,7 +39,6 @@ def submit(user, symbol=None, explain=False, view=None, trade_date=None):
     if not get_options_config().enabled:
         raise HTTPException(409, "期权分析已关闭")
     try:
-        # Manual previews receive the same worker limits as scheduled previews.
         from finance_analysis.core.time import utc_now
 
         if not explain and view is None:

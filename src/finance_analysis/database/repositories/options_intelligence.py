@@ -3,8 +3,12 @@
 import hashlib
 import json
 from datetime import date, datetime, timedelta
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
-from sqlalchemy import select, or_
+
+from sqlalchemy import JSON, column, func, or_, select, true
+from sqlalchemy.dialects.postgresql import JSONB
+
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.database.models.options_intelligence import (
     OptionContract,
@@ -14,6 +18,14 @@ from finance_analysis.database.models.options_intelligence import (
     OptionAnalysis,
 )
 from finance_analysis.integrations.options.models import OptionObservation
+
+
+class PriorOpenInterest(NamedTuple):
+    symbol: str
+    data_source: str
+    feed_type: str
+    oi_date: date
+    open_interest: float | None
 
 
 class OptionsRepository:
@@ -66,6 +78,76 @@ class OptionsRepository:
                 if any(row.get("symbol") in symbols for row in result.get("results", [])):
                     dates.add(date.fromisoformat(result["trade_date"]))
             return sorted(dates, reverse=True)
+
+    def preview_history(self, symbol, before, lookback):
+        """Only volatility compares intraday observations with official closes."""
+        daily = OptionDailyMetrics
+        fields = ("iv_30d", "iv_source", "skew_30d", "skew_source", "skew_terms", "put_iv", "put_iv_source")
+        query = (
+            select(daily.trade_date, *(daily.metrics[key].label(key) for key in fields))
+            .where(
+                daily.symbol == symbol,
+                daily.trade_date < before,
+                daily.trade_date >= before - timedelta(days=lookback),
+            )
+            .order_by(daily.trade_date)
+        )
+        with self.db.get_session() as session:
+            return [
+                {
+                    "trade_date": row["trade_date"],
+                    "mode": "daily",
+                    "metrics": {key: row[key] for key in fields if row[key] is not None},
+                }
+                for row in session.execute(query).mappings()
+            ]
+
+    def prior_open_interest(self, symbol, before, requested):
+        """Index only requested adjacent-session OI. Newest baseline and first matching row win."""
+        if not requested:
+            return {}
+        daily, snapshot = OptionDailyMetrics, OptionQuoteSnapshot
+        dates = {key[3].isoformat() for key in requested}
+        with self.db.get_session() as session:
+            observations = snapshot.payload["observations"]
+            if session.bind.dialect.name == "postgresql":
+                rows = (
+                    func.jsonb_array_elements(observations)
+                    .table_valued(column("value", JSONB), with_ordinality="ordinal")
+                    .render_derived()
+                )
+                ordinal = rows.c.ordinal
+            else:
+                rows = func.json_each(observations).table_valued("key", column("value", JSON))
+                ordinal = rows.c.key
+            value = rows.c.value
+            query = (
+                select(
+                    value["symbol"].as_string(),
+                    value["data_source"].as_string(),
+                    value["feed_type"].as_string(),
+                    value["oi_date"].as_string(),
+                    value["open_interest"].as_float(),
+                )
+                .select_from(daily)
+                .join(snapshot, snapshot.id == daily.snapshot_id)
+                .join(rows, true())
+                .where(
+                    daily.symbol == symbol,
+                    daily.trade_date < before,
+                    daily.trade_date >= before - timedelta(days=7),
+                    snapshot.mode == "daily",
+                    value["oi_date"].as_string().in_(dates),
+                )
+                .order_by(daily.trade_date.desc(), ordinal)
+                .execution_options(yield_per=512)
+            )
+            found = {}
+            for contract, source, feed, stamp, oi in session.execute(query):
+                key = (contract, source, feed, date.fromisoformat(stamp))
+                if key in requested and key not in found:
+                    found[key] = PriorOpenInterest(*key, oi)
+            return found
 
     def history(self, symbol, before, lookback, mode=None):
         with self.db.get_session() as session:

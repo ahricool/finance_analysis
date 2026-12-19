@@ -5,12 +5,10 @@ import { dispose, init, utils, type FormatDate, type Chart, type OverlayCreate, 
   type CandleTooltipLegendsCustomCallback } from 'klinecharts';
 import { useSecurityName } from '@/composables/useSecurityName';
 import { useTheme } from '@/composables/useTheme';
-import { useCurrentTime } from '@/composables/useCurrentTime';
-import { useMinuteForecast } from '@/composables/useMinuteForecast';
 import { Button } from '@/components/ui/button';
 import { readMarketCanvasColors } from '@/utils/marketColors';
 import type { DailyForecast } from '@/api/marketData';
-import { DAILY_FORECAST_OVERLAY_ID, MINUTE_FORECAST_OVERLAY_ID, forecastOverlay } from './kronosForecastOverlay';
+import { DAILY_FORECAST_OVERLAY_ID, forecastOverlay } from './kronosForecastOverlay';
 import KronosForecastPanel from './KronosForecastPanel.vue';
 import type { ChartAnnotation } from './chartAnnotation';
 import { sessionStyles } from './tradingSessionOverlay';
@@ -18,8 +16,6 @@ import type { TradeSession } from '@/api/intradayMarket';
 
 const props = defineProps<{
   symbol: string;
-  contractForecast?: boolean;
-  disableForecast?: boolean;
   period: '1m' | '5m' | '15m' | '1h' | '4h' | '1d' | '1w' | '1M' | '1y';
   pricePrecision?: number;
   bars: KLineData[];
@@ -40,33 +36,7 @@ const stockName = useSecurityName(stockCode, null);
 const chartLabel = computed(() => stockCode.value ? formatSecurityLabel(stockCode.value, stockName.value) : props.symbol);
 const element = ref<HTMLElement>();
 const { resolvedTheme } = useTheme();
-const now = useCurrentTime(3_000);
-const forecastResponse = useMinuteForecast(() => props.symbol, () => !props.disableForecast && props.period === '1m' && props.bars.length > 0, props.contractForecast);
 const showForecast = ref(true);
-const forecast = computed(() => {
-  const value = forecastResponse.value?.forecast;
-  return props.period === '1m' && value?.symbol === props.symbol ? value : null;
-});
-const MINUTE_MS = 60_000;
-const future = computed(() => {
-  const value = forecast.value;
-  const last = props.bars.at(-1)?.timestamp;
-  if (!value || last == null || !props.bars.some(bar => bar.timestamp === value.anchor)) return [];
-  if (value.closeReplay) return value.anchor === last && (props.current?.timestamp ?? last) <= last ? value.bars : [];
-  return value.bars.filter(bar => bar.timestamp > last && bar.timestamp + MINUTE_MS > now.value.getTime());
-});
-const minuteSlots = computed(() => {
-  const value = forecast.value;
-  const latest = liveBar() ?? props.bars.at(-1);
-  if (!latest || !value?.sessionClose || value.closeReplay || !props.bars.some(bar => bar.timestamp === value.anchor)) return null;
-  const targets = value.bars.filter(bar => bar.timestamp > latest.timestamp);
-  const positions = new Map(targets.map((bar, index) => [bar.timestamp, latest.timestamp + (index + 1) * MINUTE_MS]));
-  return { base: latest.timestamp, targets, positions };
-});
-const minuteProjection = computed(() => future.value.map(bar => {
-  const slot = minuteSlots.value?.positions.get(bar.timestamp);
-  return slot == null ? bar : { ...bar, timestamp: slot };
-}));
 const dayTimestamp = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const DAY_MS = 86_400_000;
 const lastDailyTimestamp = computed(() => props.bars.at(-1)?.timestamp);
@@ -88,24 +58,17 @@ const dailyProjection = computed(() => {
     ...bar, timestamp: last + (index + 1) * DAY_MS,
   }));
 });
-const futurePrices = computed(() => props.period === '1d' ? dailyFuture.value : future.value);
 const forecastOverlayKey = computed(() => {
   const daily = dailyForecast.value;
   if (daily && dailyFuture.value.length) {
     return `${daily.symbol}:${daily.weightsRevision}:${daily.generatedAt}:${lastDailyTimestamp.value}:${dailyFuture.value.map(bar => bar.timestamp).join(',')}`;
   }
-  const value = forecast.value;
-  return value && minuteProjection.value.length
-    ? `${value.symbol}:${value.weightsRevision}:${value.generatedAt}:${minuteProjection.value.map(bar => bar.timestamp).join(',')}`
-    : '';
+  return '';
 });
 let chart: Chart | null = null;
 let observer: ResizeObserver | undefined;
 let appliedOverlayIds: string[] = [];
 let drawnForecastId: string | undefined;
-let followSession = true;
-let fittedMinuteForecast = false;
-let restoringViewport = false;
 const hoveredId = ref<string>();
 const hoveredHint = ref('');
 const hintPosition = ref<{ left?: string; right?: string; top: string; transform?: string }>();
@@ -115,10 +78,7 @@ const forecastAnnotation = computed(() => {
   if (dailyForecast.value && dailyProjection.value.length) {
     return forecastOverlay(DAILY_FORECAST_OVERLAY_ID, 'Kronos 日 K 预测', dailyProjection.value, dark);
   }
-  const value = forecast.value;
-  if (!value || !future.value.length) return null;
-  return forecastOverlay(MINUTE_FORECAST_OVERLAY_ID, value.closeReplay ? 'Kronos 收盘试算' : 'Kronos 分钟线预测',
-    minuteProjection.value, dark);
+  return null;
 });
 const hoverHint = computed(() => {
   if (!hoveredId.value) return undefined;
@@ -245,25 +205,17 @@ function destroy() {
   chart = null;
   appliedOverlayIds = [];
   drawnForecastId = undefined;
-  followSession = true;
-  fittedMinuteForecast = false;
 }
 function applyPriceRange() {
   if (!chart || (props.referencePrice == null && props.period !== '1m' && props.period !== '1d')) return;
   chart.overrideYAxis({ paneId: 'candle_pane', createRange: ({ defaultRange }) => {
     const reference = props.referencePrice ?? 0;
     const prices = Number.isFinite(reference) && reference > 0 ? [reference] : [];
-    if (showForecast.value && futurePrices.value.length && chart) {
+    if (showForecast.value && dailyFuture.value.length && chart) {
       const visible = chart.getVisibleRange();
       const latestIndex = chart.getDataList().length - 1;
-      const slots = minuteSlots.value;
-      if (slots) {
-        for (const bar of minuteProjection.value) {
-          const index = latestIndex + (bar.timestamp - slots.base) / MINUTE_MS;
-          if (index >= visible.realFrom && index < visible.realTo) prices.push(bar.low, bar.high);
-        }
-      } else if (visible.to > latestIndex) {
-        for (const bar of futurePrices.value) prices.push(bar.low, bar.high);
+      if (visible.to > latestIndex) {
+        for (const bar of dailyFuture.value) prices.push(bar.low, bar.high);
       }
     }
     if (!prices.length) return defaultRange;
@@ -294,40 +246,14 @@ function fitDailyForecast() {
     chart.setOffsetRightDistance(80);
   }
 }
-function fitMinuteForecast() {
-  const slots = minuteSlots.value;
-  if (!chart || !followSession) return;
-  if ((!showForecast.value || !slots || !future.value.length) && fittedMinuteForecast) {
-    chart.setBarSpace(10);
-    chart.setOffsetRightDistance(120);
-    fittedMinuteForecast = false;
-    return;
-  }
-  if (!slots || !showForecast.value || !future.value.length) return;
-  const width = chart.getSize('candle_pane', 'main')?.width;
-  const dataCount = chart.getDataList().length;
-  if (!width || !dataCount) return;
-  const space = Math.min(10, width / (dataCount + slots.targets.length + 2));
-  chart.setBarSpace(space);
-  chart.setOffsetRightDistance((slots.targets.length + 1) * space);
-  fittedMinuteForecast = true;
-}
-function handOffViewport() {
-  if (!restoringViewport) followSession = false;
-}
 function fitHistoryWindow() {
   if (!chart) return;
   const width = chart.getSize('candle_pane', 'main')?.width;
   const count = chart.getDataList().length;
   if (!width || !count) return;
-  followSession = false;
   chart.setBarSpace(Math.min(10, width / (count + 2)));
   chart.setOffsetRightDistance(0);
   chart.scrollToRealTime();
-}
-function fitSessionOnRequest() {
-  followSession = true;
-  fitMinuteForecast();
 }
 function applyForecastOverlay() {
   if (!chart) return;
@@ -338,7 +264,6 @@ function applyForecastOverlay() {
 }
 function focusOnTimestamp(timestamp: number) {
   if (!chart) return;
-  followSession = false;
   chart.scrollToTimestamp(timestamp);
   const width = chart.getSize('candle_pane', 'main')?.width;
   const x = candleX(timestamp);
@@ -346,14 +271,6 @@ function focusOnTimestamp(timestamp: number) {
     chart.scrollByDistance(width / 2 - x);
   }
 }
-const formatMinuteDate: FormatDate = ({ dateTimeFormat, timestamp, template }) => {
-  const slots = showForecast.value ? minuteSlots.value : null;
-  if (slots && timestamp > slots.base) {
-    const target = slots.targets[(timestamp - slots.base) / MINUTE_MS - 1];
-    return target ? utils.formatDate(dateTimeFormat, target.timestamp, template) : '';
-  }
-  return utils.formatDate(dateTimeFormat, timestamp, template);
-};
 const formatDailyDate: FormatDate = ({ dateTimeFormat, timestamp, template }) => {
   const last = lastDailyTimestamp.value;
   if (dailyForecast.value && last != null && timestamp > last) {
@@ -368,19 +285,12 @@ function initialize() {
   destroy();
   if (!element.value) return;
   chart = init(element.value, { timezone: props.timezone ?? 'UTC', locale: 'zh-CN',
-    ...(intraday.value && props.timezone ? { formatter: { formatDate: formatMinuteDate },
-      layout: { barSpaceLimit: { min: 0.25, max: 50 } } } : {}),
+    ...(intraday.value && props.timezone ? { layout: { barSpaceLimit: { min: 0.25, max: 50 } } } : {}),
     ...(props.period === '1d' ? { formatter: { formatDate: formatDailyDate } } : {}) });
   if (!chart) return;
   chart.getDom('candle_pane', 'main')?.addEventListener('pointerleave', clearHover);
   styles();
   applyPriceRange();
-  if (props.period === '1m') {
-    // Leave room for ten forecast steps at the default zoom without fabricating candles.
-    chart.setOffsetRightDistance(120);
-    chart.subscribeAction('onZoom', handOffViewport);
-    chart.subscribeAction('onScroll', handOffViewport);
-  }
   chart.createIndicator('VOL');
   if (['1d', '1w', '1M', '1y'].includes(props.period)) {
     chart.createIndicator({ name: 'MA', calcParams: [5, 10, 20], paneId: 'candle_pane' });
@@ -411,15 +321,10 @@ function initialize() {
       if (anchor && oldX != null && bars.length) {
         // Preserve the rightmost visible candle, or the live edge if it was in view.
         const newX = candleX(followLatest ? bars.at(-1)!.timestamp : anchor.timestamp);
-        if (newX != null) {
-          restoringViewport = true;
-          try { chart?.scrollByDistance(oldX - newX); }
-          finally { restoringViewport = false; }
-        }
+        if (newX != null) chart?.scrollByDistance(oldX - newX);
       } else if (props.focusTimestamp != null) {
         focusOnTimestamp(props.focusTimestamp);
       }
-      fitMinuteForecast();
     },
     subscribeBar: ({ callback }) => { pushBar = callback; },
     unsubscribeBar: () => { pushBar = undefined; },
@@ -430,14 +335,12 @@ function initialize() {
 }
 watch(() => props.overlays, applyOverlays);
 // Chart and API refreshes can reallocate the same data. Update the overlay only
-// when a published forecast or its remaining target minutes actually change.
+// when a published forecast or its remaining target dates actually change.
 watch([forecastOverlayKey, showForecast], () => {
   applyPriceRange();
   fitDailyForecast();
-  fitMinuteForecast();
   applyForecastOverlay();
 });
-watch(() => minuteSlots.value?.base, fitMinuteForecast, { flush: 'post' });
 watch(resolvedTheme, applyForecastOverlay);
 watch([() => props.focusTimestamp, () => props.focusRequest], ([timestamp, request], [, previousRequest]) => {
   // Live snapshots may add or remove a selected marker without a navigation request.
@@ -457,7 +360,7 @@ watch([() => props.bars, () => props.current], ([bars], [previousBars]) => {
 watch(resolvedTheme, styles);
 onMounted(() => {
   initialize();
-  observer = new ResizeObserver(() => { chart?.resize(); fitMinuteForecast(); });
+  observer = new ResizeObserver(() => chart?.resize());
   if (element.value) observer.observe(element.value);
 });
 onBeforeUnmount(() => { observer?.disconnect(); destroy(); });
@@ -487,34 +390,23 @@ onBeforeUnmount(() => { observer?.disconnect(); destroy(); });
       </div>
     </div>
     <div
-      v-if="fullMinuteWindow || (minuteSlots && showForecast && future.length)"
+      v-if="fullMinuteWindow"
       class="mb-2 flex justify-end"
     >
       <Button
-        v-if="fullMinuteWindow"
         size="sm"
         variant="ghost"
         @click="fitHistoryWindow"
       >
         查看完整24小时
       </Button>
-      <Button
-        v-if="minuteSlots && showForecast && future.length"
-        size="sm"
-        variant="ghost"
-        @click="fitSessionOnRequest"
-      >
-        查看完整分钟图
-      </Button>
     </div>
     <KronosForecastPanel
-      v-if="dailyForecast || (period === '1m' && forecastResponse?.enabled)"
+      v-if="dailyForecast"
       v-model:show-forecast="showForecast"
-      :period="period === '1d' ? '1d' : '1m'"
-      :forecast="dailyForecast ?? forecast"
-      :bars="period === '1d' ? dailyFuture : future"
-      :accuracy="period === '1d' ? dailyForecast?.accuracy : forecastResponse?.accuracy"
-      :timezone="timezone"
+      :forecast="dailyForecast"
+      :bars="dailyFuture"
+      :accuracy="dailyForecast.accuracy"
       :price-precision="pricePrecision"
     />
   </div>

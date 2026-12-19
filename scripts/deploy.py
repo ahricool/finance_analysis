@@ -15,7 +15,6 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
 APP_SERVICES = ("server", "worker", "qlib-worker", "streamer", "trader", "web", "beat")
 WORKERS = ("worker", "qlib-worker")
@@ -144,50 +143,45 @@ class Deployment:
         write_json(self.pending_path, self.pending)
         self.log(f"阶段: {phase}")
 
-    def prepare_kronos(self, config: dict, old: dict) -> dict | None:
-        options = config["services"]["streamer"].get("environment", {})
+    def prepare_kronos(self, config: dict) -> dict | None:
+        options = config["services"]["worker"].get("environment", {})
         model = options.get("KRONOS_MODEL") or "small"
-        url = (options.get("KRONOS_URL") or "").strip().rstrip("/")
+        cli = (options.get("KRONOS_CLI_PATH") or "").strip()
+        key = (options.get("KRONOS_SSH_HOST_KEY") or "").strip()
         helper = self.root / "scripts/kronos_host.py"
-        managed = (not url and self.env.get("DEPLOY_KRONOS_HOST", "auto") != "off" and helper.is_file()
+        managed = (not cli and self.env.get("DEPLOY_KRONOS_HOST", "auto") != "off" and helper.is_file()
                    and platform.system() == "Darwin" and platform.machine() == "arm64")
-        if not managed and not url:
+        if not managed and not cli:
             return None
         if model not in {"small", "base", "large"}:
             raise DeployError("KRONOS_MODEL must be small, base, or large")
-        identity = {"protocol": 1, "device": "mps", "model": model, "intervals": ["1m", "1d"]}
+        identity = {"protocol": 1, "device": "mps", "model": model, "interval": "1d"}
         if managed:
-            port = self.positive_seconds("KRONOS_HOST_PORT", 18081)
             state = self.directory / "kronos"
-            # Fetch pinned artifacts, warm MPS, and verify the LaunchAgent before
-            # pausing Beat. No torch or model weights enter the Compose images.
-            self.log(f"准备宿主机 Kronos {model}（MPS）")
-            self.run(sys.executable, str(helper), "--state", str(state), "--model", model, "--port", str(port))
+            self.log(f"准备宿主机 Kronos {model}（SSH 按需推理）")
+            self.run(sys.executable, str(helper), "--state", str(state), "--model", model)
             manifest = json.loads((state / "manifest.json").read_text())
             identity.update(weights_revision=manifest["weights_revision"], release=manifest["release"])
-            url = f"http://host.docker.internal:{port}"
-        parsed = urlsplit(url)
-        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                or parsed.username is not None or parsed.query or parsed.fragment):
-            raise DeployError(
-                "KRONOS_URL must be an HTTP(S) service URL without embedded credentials, query or fragment"
-            )
-        runtime = {"url": url, "identity": identity}
-        if old.get("server", {}).get("state", {}).get("Running"):
-            self.verify_kronos(runtime, service="server", target=False)
-        return runtime
+            cli = manifest["cli"]
+            fields = Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text().split()
+            if len(fields) < 2 or fields[0] != "ssh-ed25519":
+                raise DeployError("宿主机 SSH Ed25519 公钥无效")
+            key = fields[1]
+        if not cli.startswith("/") or not key:
+            raise DeployError("Kronos 需要绝对路径 KRONOS_CLI_PATH 和 KRONOS_SSH_HOST_KEY")
+        return {"identity": identity, "environment": {
+            "KRONOS_CLI_PATH": cli, "KRONOS_SSH_HOST_KEY": key, "KRONOS_MODEL": model,
+        }}
 
-    def verify_kronos(self, runtime: dict, *, service: str, target: bool) -> None:
+    def verify_kronos(self, runtime: dict) -> None:
+        # Exercise the target image and its mounted SSH credentials before pausing Beat.
         output = self.compose(
-            "exec", "-T", service, "python", "-c",
-            "import json,sys,urllib.request; "
-            "opener=urllib.request.build_opener(urllib.request.ProxyHandler({})); "
-            "print(json.dumps(json.load(opener.open(sys.argv[1], timeout=5))))",
-            f"{runtime['url']}/healthz", target=target, capture=True,
+            "run", "--rm", "--no-deps", "-T", "--pull", "never", "worker",
+            "python", "-m", "finance_analysis.daily_forecast.ssh", target=True, capture=True,
         )
         actual = json.loads(output)
-        if not isinstance(actual, dict) or any(actual.get(key) != value for key, value in runtime["identity"].items()):
-            raise DeployError("容器无法验证目标 Kronos MPS 服务版本")
+        if not isinstance(actual, dict) or any(actual.get(k) != v for k, v in runtime["identity"].items()):
+            raise DeployError("Worker 无法验证目标 Kronos SSH 推理版本")
 
     def prepare(self) -> None:
         if self.run("git", "status", "--porcelain", capture=True).strip():
@@ -231,18 +225,18 @@ class Deployment:
                 ).strip()
                 if remapped == "True":
                     raise DeployError(f"{service} 将 SIGTERM 映射到了强制停止，拒绝部署")
-        kronos = self.prepare_kronos(config, old)
+        kronos = self.prepare_kronos(config)
         if kronos:
-            for service in ("server", "streamer", "worker"):
-                images[service]["environment"] = {"KRONOS_URL": kronos["url"],
-                                                  "KRONOS_MODEL": kronos["identity"]["model"]}
+            images["worker"]["environment"] = kronos["environment"]
         write_json(self.override_path, {"services": images})
+        if kronos:
+            self.verify_kronos(kronos)
         self.pending = {
             "revision": revision, "tag": self.env["IMAGE_TAG"], "images": images, "image_ids": image_ids,
             "started_at": utc_now(),
         }
         if kronos:
-            self.pending["kronos"] = kronos
+            self.pending["kronos"] = kronos["identity"]
 
     def stop(self, ids: list[str]) -> None:
         if not ids:
@@ -312,6 +306,10 @@ class Deployment:
         self.stop([current[name]["id"] for name in ("trader", "streamer")
                    if name in current and current[name]["state"].get("Running")])
         self.compose("stop", "server")
+        # All old HTTP callers are stopped, including any in-flight daily forecast.
+        helper = self.root / "scripts/kronos_host.py"
+        if platform.system() == "Darwin" and helper.is_file():
+            self.run(sys.executable, str(helper), "--retire-agent")
         self.compose(
             "run", "--rm", "--no-deps", "--pull", "never", "server", "python", "-c",
             "from finance_analysis.database.session import DatabaseManager; DatabaseManager.get_instance()",
@@ -320,9 +318,6 @@ class Deployment:
         self.up(("server",))
         self.up(("worker", "qlib-worker", "streamer", "trader", "web"))
         self.verify_apps(APP_SERVICES[:-1])
-        if kronos := self.pending.get("kronos"):
-            self.verify_kronos(kronos, service="streamer", target=True)
-            self.verify_kronos(kronos, service="worker", target=True)
         self.pending["beat_starting_at"] = utc_now()
         self.phase("starting_beat")
         # Even a same-revision deployment starts Beat with fresh ephemeral state;

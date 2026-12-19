@@ -32,15 +32,15 @@ def contract_scope(strategy_key: str):
     return f"contract:{strategy_key}"
 
 
-def routes(scope):
+def routes(scope, *, path="/trade-alerts"):
     resolve = scope if callable(scope) else lambda: scope
     router = APIRouter(dependencies=[Depends(private_no_store)])
 
-    @router.get("/trade-alerts")
+    @router.get(path)
     def read(db: Session = Depends(get_db), user=Depends(require_current_user), target=Depends(resolve)) -> TradeAlertState:
         return TradeAlertState(enabled=db.get(TradeAlertPreference, target) is not None, editable=user.role == "admin")
 
-    @router.put("/trade-alerts")
+    @router.put(path)
     def update(payload: TradeAlerts, user=Depends(require_admin), db: Session = Depends(get_db),
                target=Depends(resolve)) -> TradeAlerts:
         if payload.enabled:

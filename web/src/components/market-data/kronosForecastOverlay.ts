@@ -6,7 +6,6 @@ type ForecastCandle = { timestamp: number; open: number; high: number; low: numb
 
 let registered = false;
 const OVERLAY_NAME = 'kronos-forecast-candles';
-export const MINUTE_FORECAST_OVERLAY_ID = 'minute-forecast';
 export const DAILY_FORECAST_OVERLAY_ID = 'daily-forecast';
 
 export function forecastOverlay(

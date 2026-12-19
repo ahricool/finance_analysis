@@ -268,6 +268,8 @@ class LiveMonitor:
             symbols |= {r["symbol"] for r in await db(repo.records, kind, start)}
         event_symbols = dict(self.event_symbols)
         symbols |= event_symbols.keys()
+        # A manual close can disappear from positions before the private event or income arrives.
+        symbols |= {p["symbol"] for p in (previous or {}).get("positions", []) if p.get("symbol")}
         old_orders = reconciliation_orders(previous)
         symbols |= {r["symbol"] for r in old_orders}
         sem = asyncio.Semaphore(3)

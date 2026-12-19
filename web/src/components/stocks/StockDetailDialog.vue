@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import IndicatorHelpLabel from '@/components/app/IndicatorHelpLabel.vue';
 import StockIdentity from './StockIdentity.vue';
-import MinuteForecastSwitch from './detail/MinuteForecastSwitch.vue';
 import OpportunityAlertSwitch from './detail/OpportunityAlertSwitch.vue';
 import StockIndustryTags from './StockIndustryTags.vue';
 import type { RealtimeQuote } from '@/api/realtimeMarket';
@@ -228,11 +227,6 @@ function movementClass(value: number | null | undefined): string {
           :code="stock.code"
         />
       </DialogHeader>
-      <MinuteForecastSwitch
-        v-if="stock && stockMarket && isOpen"
-        :symbol="stock.code"
-        class="mx-4 mb-3 shrink-0 sm:mx-6"
-      />
       <OpportunityAlertSwitch
         v-if="stock && stockMarket && isOpen"
         :symbol="stock.code"

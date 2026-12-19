@@ -10,6 +10,7 @@ from anyio import CancelScope
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
+from finance_analysis.interfaces.api.v1.schemas.market_data import OpportunityAlertPreferencePayload
 from finance_analysis.interfaces.api.v1.schemas.intraday_options_stream import SnapshotStream
 from finance_analysis.contracts.service import DAY, cached_candles, key, live_snapshot, now_ms, read_json
 from finance_analysis.contracts.underlying import underlying_symbol
@@ -27,10 +28,6 @@ from finance_analysis.users.auth import COOKIE_NAME, parse_session_uid
 from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
 from finance_analysis.database.repositories import opportunity_alert as alert_preferences
 from finance_analysis.database.models.user import User
-from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
-from finance_analysis.minute_forecast.models import MinuteForecastPreferencePayload, MinuteForecastResponse
-from finance_analysis.minute_forecast.cache import latest_forecast
-from finance_analysis.minute_forecast.publisher import forecast_url
 
 router = APIRouter()
 
@@ -205,47 +202,17 @@ def require_contract(db, symbol):
 
 
 @router.get("/contracts/{symbol}/opportunity-alert", dependencies=[Depends(require_current_user)])
-def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> MinuteForecastPreferencePayload:
+def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> OpportunityAlertPreferencePayload:
     require_contract(db, symbol)
-    return MinuteForecastPreferencePayload(enabled=db.get(OpportunityAlertPreference, symbol) is not None)
+    return OpportunityAlertPreferencePayload(enabled=db.get(OpportunityAlertPreference, symbol) is not None)
 
 
 @router.put("/contracts/{symbol}/opportunity-alert", dependencies=[Depends(require_admin)])
 def set_opportunity_alert(
-    symbol: str, payload: MinuteForecastPreferencePayload, db: Session = Depends(get_db),
-) -> MinuteForecastPreferencePayload:
+    symbol: str, payload: OpportunityAlertPreferencePayload, db: Session = Depends(get_db),
+) -> OpportunityAlertPreferencePayload:
     if db.get(FuturesContract, symbol, with_for_update=True) is None:
         raise HTTPException(404, "合约不存在")
     alert_preferences.set_enabled(db, symbol, payload.enabled)
     db.commit()
     return payload
-
-
-@router.get("/contracts/{symbol}/forecast/preference")
-def forecast_preference(symbol: str, db: Session = Depends(get_db)):
-    require_contract(db, symbol)
-    return MinuteForecastPreferencePayload(enabled=db.get(MinuteForecastPreference, symbol) is not None)
-
-
-@router.put("/contracts/{symbol}/forecast/preference", dependencies=[Depends(require_admin)])
-def set_forecast_preference(symbol: str, payload: MinuteForecastPreferencePayload, db: Session = Depends(get_db)):
-    if db.get(FuturesContract, symbol, with_for_update=True) is None:
-        raise HTTPException(404, "合约不存在")
-    pref = db.get(MinuteForecastPreference, symbol)
-    if payload.enabled and pref is None:
-        db.add(MinuteForecastPreference(symbol=symbol))
-    elif not payload.enabled and pref is not None:
-        db.delete(pref)
-    db.commit()
-    return payload
-
-
-@router.get("/contracts/{symbol}/forecast", response_model=MinuteForecastResponse)
-async def contract_forecast(symbol: str, preference: MinuteForecastPreferencePayload = Depends(forecast_preference)):
-    if not forecast_url() or not preference.enabled:
-        return MinuteForecastResponse(enabled=False)
-    store = realtime()
-    try:
-        return MinuteForecastResponse(enabled=True, forecast=await latest_forecast(store.redis, symbol))
-    finally:
-        await store.close()

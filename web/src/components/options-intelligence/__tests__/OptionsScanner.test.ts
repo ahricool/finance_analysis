@@ -7,7 +7,7 @@ import type { TaskRunDetail } from '@/types/tasks';
 vi.mock('@/api/optionsIntelligence', () => ({ optionsIntelligenceApi: { scan: vi.fn(), run: vi.fn() } }));
 const authState = vi.hoisted(() => ({ role: 'user' }));
 vi.mock('@/stores/authStore', () => ({ useAuthStore: () => ({ currentUser: authState }) }));
-vi.mock('@/api/tasks', () => ({ tasksApi: { runScheduledTask: vi.fn(), getTaskRunDetail: vi.fn() } }));
+vi.mock('@/api/tasks', () => ({ tasksApi: { getTaskRunDetail: vi.fn() } }));
 const mock = vi.mocked(optionsIntelligenceApi.scan);
 const stubs = { StockDetailDialog: true, OptionsDataControls: true, FieldSelect: true, PageHeader: true };
 const score = (value: number | null): OptionScore => ({ value, method: 'test', evidenceCount: 1, confidence: 'low', reason: null });
@@ -183,13 +183,11 @@ describe('Manual preview scan', () => {
     RouterLink: { template: '<a><slot /></a>' },
   };
 
-  it('uses the scheduled task route, tracks a queued run through list refresh, and reloads on completion', async () => {
+  it('submits a manual preview, tracks it through list refresh, and reloads on completion', async () => {
     authState.role = 'admin';
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     mock.mockResolvedValue({ items: [] });
-    vi.mocked(tasksApi.runScheduledTask).mockResolvedValue({
-      taskId: 'preview-id', jobId: 'options_intelligence_intraday', status: 'pending', message: '任务已提交',
-    });
+    vi.mocked(optionsIntelligenceApi.run).mockResolvedValue({ taskId: 'preview-id' });
     const detail = vi.mocked(tasksApi.getTaskRunDetail);
     detail.mockResolvedValueOnce({ status: 'pending' } as TaskRunDetail)
       .mockResolvedValueOnce({ status: 'completed', message: '任务执行完成' } as TaskRunDetail);
@@ -200,8 +198,7 @@ describe('Manual preview scan', () => {
       await flushPromises();
       await wrapper.findAll('button').find(button => button.text() === '手动扫描预演')!.trigger('click');
       await flushPromises();
-      expect(tasksApi.runScheduledTask).toHaveBeenCalledWith('options_intelligence_intraday');
-      expect(optionsIntelligenceApi.run).not.toHaveBeenCalled();
+      expect(optionsIntelligenceApi.run).toHaveBeenCalledExactlyOnceWith('preview');
       expect(detail).toHaveBeenCalledWith('preview-id');
       expect(wrapper.text()).toContain('正在后台扫描并自动刷新');
       await wrapper.findAll('button').find(button => button.text() === '刷新列表')!.trigger('click');

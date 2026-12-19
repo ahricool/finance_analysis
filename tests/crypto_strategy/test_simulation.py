@@ -673,12 +673,11 @@ def test_delete_contract_blocks_open_simulation_position_409_and_prevents_race()
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
-    from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
     from finance_analysis.interfaces.api.deps import get_db, require_admin
     from finance_analysis.interfaces.api.v1.endpoints import crypto
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for model in (FuturesContract, SimulationAccount, SimulationTrade, FuturesMetricSample, MinuteForecastPreference, OpportunityAlertPreference):
+    for model in (FuturesContract, SimulationAccount, SimulationTrade, FuturesMetricSample, OpportunityAlertPreference):
         model.__table__.create(engine)
     ProdSession = _prod_session_factory(engine)
 

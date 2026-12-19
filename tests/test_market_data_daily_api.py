@@ -13,8 +13,9 @@ from finance_analysis.integrations.market_data.registry import DAILY_BARS, Provi
 from finance_analysis.integrations.market_data.service import MarketDataService
 from finance_analysis.integrations.market_data import service as market_service
 from finance_analysis.interfaces.api.v1.endpoints import market_data
-from finance_analysis.daily_forecast.models import DailyForecast, DailyForecastAccuracy, DailyForecastBar
-from finance_analysis.minute_forecast.models import AverageError, ForecastError, RecentErrors
+from finance_analysis.daily_forecast.models import (
+    AverageError, DailyForecast, DailyForecastAccuracy, DailyForecastBar, ForecastError, RecentErrors,
+)
 
 
 @pytest.fixture
@@ -39,6 +40,14 @@ def setup_api(monkeypatch):
     app = FastAPI()
     app.include_router(market_data.router, prefix="/api/v1/market-data")
     return TestClient(app), stocks, provider
+
+
+def test_minute_forecast_routes_removed(setup_api):
+    client, _, _ = setup_api
+    base = "/api/v1/market-data/minute-forecast/TEST.US"
+    assert client.get(base).status_code == 404
+    assert client.get(base + "/preference").status_code == 404
+    assert client.put(base + "/preference", json={"enabled": True}).status_code == 404
 
 
 def test_daily_forecast_is_separate_from_actual_bars_and_requires_visible_anchor(setup_api, monkeypatch):

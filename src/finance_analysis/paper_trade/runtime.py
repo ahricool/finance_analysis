@@ -285,6 +285,8 @@ class PaperRuntime:
             }
         event_symbols = dict(self.event_symbols)
         symbols |= event_symbols.keys()
+        # A manual close can disappear from positions before the private event or income arrives.
+        symbols |= {p["symbol"] for p in (previous or {}).get("positions", []) if p.get("symbol")}
         if not previous_sync:
             symbols |= {r["symbol"] for r in shared}
         # Include known previously open orders even if now canceled.

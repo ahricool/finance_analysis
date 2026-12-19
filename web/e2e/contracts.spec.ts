@@ -43,9 +43,6 @@ test('USD-M market lists contract prices, switches native candles and manages sy
     if (url.pathname === '/api/v1/auth/status') return route.fulfill({ json: {
       loggedIn: true, user: { uid: 1, username: 'Tester', email: 'test@example.com', role: 'admin' },
     } });
-    if (['NVDA.US', 'SOXL.US'].some(symbol => url.pathname === `/api/v1/market-data/minute-forecast/${symbol}/preference`)) {
-      return route.fulfill({ json: { enabled: false } });
-    }
     if (url.pathname === '/api/v1/stocks/NVDA.US/quote') return route.fulfill({ json: { stock_code: 'NVDA.US', current_price: 456 } });
     if (url.pathname === '/api/v1/stocks/SOXL.US/quote') return route.fulfill({ json: { stock_code: 'SOXL.US', current_price: 48 } });
     if (url.pathname === '/api/v1/stocks/SOXL.US/classification') return route.fulfill({ json: { memberships: { industries: [], indices: [] }, etf_proxies: [] } });
@@ -61,7 +58,6 @@ test('USD-M market lists contract prices, switches native candles and manages sy
     if (url.pathname.endsWith('/favorites')) return route.fulfill({ json: [] });
     if (url.pathname.endsWith('/favorite')) return route.fulfill({ json: ['BTCUSDT'] });
     if (url.pathname.endsWith('/opportunity-alert')) return route.fulfill({ json: { enabled: method === 'PUT' && route.request().postDataJSON().enabled } });
-    if (url.pathname.endsWith('/forecast/preference')) return route.fulfill({ json: { enabled: method === 'PUT' } });
     if (url.pathname === '/api/v1/crypto/contracts/search') return route.fulfill({ json: [{ symbol: 'ETHUSDT', category: 'COIN', underlying_symbol: 'ETH.CRYPTO' }] });
     if (url.pathname.endsWith('/depth')) return route.fulfill({ json: { timestamp: now, bids: 200, asks: 330, bids_levels: 2, asks_levels: 3 } });
     if (url.pathname.endsWith('/metrics')) return route.fulfill({ json: { items: [metrics], next_start: null } });
@@ -107,15 +103,12 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(contractDialog.getByText('多空结构', { exact: true })).toBeVisible();
   await contractDialog.getByRole('tab', { name: '盘口', exact: true }).click();
   await expect(contractDialog.getByText('盘口流动性', { exact: true })).toBeVisible();
-  await contractDialog.getByRole('tab', { name: '预测与提醒', exact: true }).click();
-  const forecast = page.getByRole('switch', { name: '1min K 预测' });
+  await contractDialog.getByRole('tab', { name: '提醒', exact: true }).click();
+  await expect(contractDialog.getByRole('switch')).toHaveCount(1);
   const alert = page.getByRole('switch', { name: '短线机会提醒' });
   await expect(alert).toHaveAttribute('aria-checked', 'false');
   await alert.click();
   await expect(alert).toHaveAttribute('aria-checked', 'true');
-  await expect(forecast).toHaveAttribute('aria-checked', 'false');
-  await forecast.click();
-  await expect(forecast).toHaveAttribute('aria-checked', 'true');
   await page.getByRole('button', { name: /锚定标的 BTC/ }).click();
   await expect(page.getByRole('dialog')).toContainText('BTC');
   await expect(page.getByTestId('underlying-empty')).toBeVisible();
@@ -123,8 +116,8 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button', { name: /^NVDAUSDT - NVDA\.US - .+ 永续 标的详情$/ }).click();
   await expect(page.getByRole('dialog')).toContainText('NVDA.US');
-  await page.getByRole('dialog').getByRole('tab', { name: '预测与提醒' }).click();
-  await expect(page.getByRole('switch', { name: '1min K 预测' })).toBeEnabled();
+  await page.getByRole('dialog').getByRole('tab', { name: '提醒' }).click();
+  await expect(page.getByRole('switch', { name: '短线机会提醒' })).toBeEnabled();
   await page.getByRole('button', { name: /锚定标的 NVDA/ }).click();
   await expect(page.getByRole('dialog')).toContainText('456');
   await expect(page.getByRole('dialog')).not.toContainText('123');
@@ -254,10 +247,7 @@ test('USD-M market lists contract prices, switches native candles and manages sy
   expect(errors).toEqual([]);
   expect(requests.some(url => url.includes('/stocks/BTC') || url.includes('/daily-bars/BTC') || url.includes('BTC.CRYPTO'))).toBe(false);
   expect(requests.some(url => /binance\.(com|vision)/.test(url))).toBe(false);
-  expect(requests.filter(url => url.includes('/minute-forecast/')).map(url => new URL(url).pathname)).toEqual([
-    '/api/v1/market-data/minute-forecast/NVDA.US/preference',
-    '/api/v1/market-data/minute-forecast/SOXL.US/preference',
-  ]);
+  expect(requests.some(url => url.includes('/minute-forecast/') || url.includes('/forecast'))).toBe(false);
 });
 
 test('shared contracts are expandable for regular users but only admins can manage the list', async ({ page }) => {

@@ -18,30 +18,40 @@ def test_holidays_early_close_and_dst():
 
 
 @pytest.mark.parametrize(
-    ("instant", "open_session"),
+    "view, now_utc, should_scan",
     [
-        (datetime(2026, 11, 27, 16, 30, tzinfo=timezone.utc), True),  # early-close day, 11:30 EST
-        (datetime(2026, 11, 27, 18, 30, tzinfo=timezone.utc), False),  # 13:30 EST, after early close
-        (datetime(2026, 7, 3, 16, tzinfo=timezone.utc), False),  # holiday
-        (datetime(2026, 7, 6, 14, 17, tzinfo=timezone.utc), True),  # manual trigger between slots
+        ("official", datetime(2026, 7, 6, 21, tzinfo=timezone.utc), True),  # Regular session, 17:00 EDT
+        ("official", datetime(2026, 11, 27, 22, tzinfo=timezone.utc), True),  # Early close, 17:00 EST
+        ("official", datetime(2026, 7, 3, 21, tzinfo=timezone.utc), False),  # Holiday
+        ("official", datetime(2026, 7, 6, 18, tzinfo=timezone.utc), False),  # Still trading
+        ("official", datetime(2026, 7, 6, 20, 15, tzinfo=timezone.utc), False),  # Too soon after close
+        ("preview", datetime(2026, 11, 27, 16, 30, tzinfo=timezone.utc), True),  # Before early close
+        ("preview", datetime(2026, 11, 27, 18, 30, tzinfo=timezone.utc), False),  # After early close
+        ("preview", datetime(2026, 7, 3, 16, tzinfo=timezone.utc), False),  # Holiday
+        ("preview", datetime(2026, 7, 6, 14, 17, tzinfo=timezone.utc), True),  # Manual mid-session
     ],
 )
-def test_intraday_scan_respects_actual_session_not_cron_slot(monkeypatch, config, instant, open_session):
+def test_scheduled_daily_and_manual_preview_respect_session(monkeypatch, config, view, now_utc, should_scan):
+    from finance_analysis.tasks import lifecycle
     from finance_analysis.tasks.celery.jobs.options_intelligence import tasks
-    from finance_analysis.tasks.lifecycle import TaskSkipped
 
-    engine = Mock()
-    monkeypatch.setattr(tasks, "utc_now", lambda: instant)
+    service, tracking = Mock(), Mock()
+    monkeypatch.setattr(tasks, "utc_now", lambda: now_utc)
     monkeypatch.setattr(tasks, "get_options_config", lambda: config)
-    monkeypatch.setattr(tasks, "OptionsIntelligenceService", lambda **kwargs: engine)
+    monkeypatch.setattr(tasks, "OptionsIntelligenceService", lambda **kwargs: service)
+    monkeypatch.setattr(lifecycle, "get_task_lifecycle_service", lambda: tracking)
+    monkeypatch.setattr(lifecycle, "PostgreSQLAdvisoryLock", Mock())
 
-    if open_session:
-        tasks._scheduled("intraday")
-        engine.scan.assert_called_once_with(view="preview")
+    if view == "official":
+        tasks.scan_options_daily.run()
     else:
-        with pytest.raises(TaskSkipped, match="非对应美股交易时段"):
-            tasks._scheduled("intraday")
-        engine.scan.assert_not_called()
+        tasks.options_request.run(view="preview", owner_uid=7)
+    if should_scan:
+        service.scan.assert_called_once()
+        assert service.scan.call_args.kwargs["view"] == view
+    else:
+        service.scan.assert_not_called()
+        tracking.mark_skipped.assert_called_once()
 
 
 def test_orchestration_uses_db_history_and_warms_up(repository, observation, now, config):

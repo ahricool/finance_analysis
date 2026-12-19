@@ -6,12 +6,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Page from '../IntradayConfirmationPage.vue';
 import StockDetailDialog from '@/components/stocks/StockDetailDialog.vue';
 import { intradayConfirmationApi as api, type Snapshot } from '@/api/intradayConfirmation';
-vi.mock('@/api/intradayConfirmation', () => ({ intradayConfirmationApi: { read: vi.fn(), dates: vi.fn(), run: vi.fn() } }));
+vi.mock('@/api/intradayConfirmation', () => ({ intradayConfirmationApi: {
+  read: vi.fn(), dates: vi.fn(), run: vi.fn(), alerts: vi.fn(), setAlerts: vi.fn(),
+} }));
 const auth = vi.hoisted(() => ({ currentUser: { role: 'user' } }));
 vi.mock('@/composables/useAuth', () => ({ useAuth: () => auth }));
 beforeEach(() => {
   localStorage.clear();
-  setActivePinia(createPinia()); vi.resetAllMocks(); auth.currentUser.role = 'user'; vi.mocked(api.dates).mockResolvedValue({ dates: ['2026-09-21', '2026-09-18'] }); });
+  setActivePinia(createPinia()); vi.resetAllMocks(); auth.currentUser.role = 'user';
+  vi.mocked(api.alerts).mockResolvedValue({ enabled: false, editable: false });
+  vi.mocked(api.dates).mockResolvedValue({ dates: ['2026-09-21', '2026-09-18'] });
+});
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 const snapshot = { market: 'US', tradeDate: '2026-09-21', candidateTradeDate: '2026-09-18', status: 'evaluated',
   generatedAt: '2026-09-21T14:00:00Z', frozenAt: '2026-09-21T13:25:00Z', warnings: [],
@@ -21,6 +26,64 @@ const snapshot = { market: 'US', tradeDate: '2026-09-21', candidateTradeDate: '2
     reasons: [{ code: 'vwap', text: '价格高于 VWAP' }], stateReasons: [], metrics: { return5M: .01, return15M: null,
       quoteTime: '2026-09-21T13:45:00Z', volumeRatio: 1.6 }, trend: { impact: 'intact' } }] };
 describe('intraday confirmation page', () => {
+  it('distinguishes an unreadable switch from a confirmed off state', async () => {
+    vi.mocked(api.read).mockResolvedValue(snapshot as never);
+    vi.mocked(api.alerts).mockRejectedValueOnce(new Error('offline'));
+    const wrapper = mount(Page);
+    await flushPromises();
+    expect(wrapper.text()).toContain('设置未确认');
+    expect(wrapper.get('[data-testid="intraday-confirmation-alerts"]').attributes('disabled')).toBeDefined();
+    expect(wrapper.get('tbody').text()).toContain('ABC.US');
+    await wrapper.findAll('button').find(button => button.text() === '重新读取提醒设置')!.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('已关闭 · 仅管理员可修改');
+    expect(api.setAlerts).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+  it('keeps a pending admin update scoped to its original market', async () => {
+    auth.currentUser.role = 'admin';
+    vi.mocked(api.read).mockResolvedValue(snapshot as never);
+    vi.mocked(api.alerts).mockResolvedValue({ enabled: false, editable: true });
+    const pending = deferred<{ enabled: boolean }>();
+    vi.mocked(api.setAlerts).mockReturnValueOnce(pending.promise);
+    const wrapper = mount(Page);
+    await flushPromises();
+    const toggle = () => wrapper.get('[data-testid="intraday-confirmation-alerts"]');
+    expect(toggle().attributes('aria-checked')).toBe('false');
+    await toggle().trigger('click');
+    expect(api.setAlerts).toHaveBeenCalledWith('CN', true);
+    expect(toggle().attributes('disabled')).toBeDefined();
+    useMarketStore().market = 'US';
+    await flushPromises();
+    expect(api.alerts).toHaveBeenLastCalledWith('US');
+    pending.resolve({ enabled: true });
+    await flushPromises();
+    expect(toggle().attributes('aria-label')).toBe('美股盘中提醒');
+    expect(toggle().attributes('aria-checked')).toBe('false');
+    expect(api.run).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+  it('keeps the last saved state after failure and retries without rerunning the snapshot', async () => {
+    auth.currentUser.role = 'admin';
+    vi.mocked(api.read).mockResolvedValue(snapshot as never);
+    vi.mocked(api.alerts).mockResolvedValue({ enabled: true, editable: true });
+    vi.mocked(api.setAlerts).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ enabled: false });
+    const wrapper = mount(Page);
+    await flushPromises();
+    const toggle = wrapper.get('[data-testid="intraday-confirmation-alerts"]');
+    await toggle.trigger('click');
+    await flushPromises();
+    expect(toggle.attributes('aria-checked')).toBe('true');
+    expect(toggle.attributes('disabled')).toBeDefined();
+    await wrapper.findAll('button').find(button => button.text() === '重新读取提醒设置')!.trigger('click');
+    await flushPromises();
+    await toggle.trigger('click');
+    await flushPromises();
+    expect(api.setAlerts).toHaveBeenLastCalledWith('CN', false);
+    expect(toggle.attributes('aria-checked')).toBe('false');
+    expect(api.read).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
   it('shows dates, candidate reasons, unavailable and independent high chase risk', async () => {
     vi.mocked(api.read).mockResolvedValue(snapshot as never);
     const wrapper = mount(Page);
@@ -32,6 +95,8 @@ describe('intraday confirmation page', () => {
     expect(wrapper.text()).toContain('—');
     expect(wrapper.text()).toContain('Yahoo 可能延迟');
     expect(wrapper.text()).not.toContain('运行当日确认任务');
+    expect(wrapper.get('[data-testid="intraday-confirmation-alerts"]').attributes('disabled')).toBeDefined();
+    expect(api.setAlerts).not.toHaveBeenCalled();
     expect(api.run).not.toHaveBeenCalled();
     await setFieldSelect(wrapper, '[aria-label="状态"]', 'FAILED');
     await flushPromises();

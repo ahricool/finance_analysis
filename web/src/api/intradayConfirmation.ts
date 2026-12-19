@@ -37,6 +37,12 @@ export interface Evaluation {
 }
 const base = '/api/v1/intraday-confirmation';
 export const intradayConfirmationApi = {
+  async alerts(market: Market) {
+    return (await apiClient.get<{ enabled: boolean; editable: boolean }>(`${base}/alerts`, { params: { market } })).data;
+  },
+  async setAlerts(market: Market, enabled: boolean) {
+    return (await apiClient.put<{ enabled: boolean }>(`${base}/alerts`, { enabled }, { params: { market } })).data;
+  },
   async read(market: Market, state?: State, source?: Source, tradeDate?: string, signal?: AbortSignal): Promise<Snapshot> {
     return toCamelCase((await apiClient.get(base, { params: { market, state, candidate_source: source, ...(tradeDate ? { trade_date: tradeDate } : {}) }, ...(signal ? { signal } : {}) })).data);
   },

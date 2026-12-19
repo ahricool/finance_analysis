@@ -128,7 +128,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
       class="text-sm text-muted-foreground"
       role="status"
     >
-      策略池 {{ symbols.length }} 个合约 · 当前{{ currentLabel }}。目标名义仓位 = 账户权益 × 策略权重 × 合约杠杆。
+      策略池 {{ symbols.length }} 个合约 · 当前{{ currentLabel }}。新仓按扣除外部占用后的权益、策略权重与杠杆定量。已有仓位沿用开仓时的资金基数。
     </p>
     <div class="flex flex-wrap items-center gap-2 text-sm">
       固定杠杆

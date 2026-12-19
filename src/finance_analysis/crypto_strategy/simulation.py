@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.service import key, read_strategy_minutes
-from finance_analysis.crypto_strategy import dual_alpha_beta, tradfi_trend_recovery, turtle
+from finance_analysis.crypto_strategy import dual_alpha_beta, tradfi_trend_recovery, turtle, venue_model
 from finance_analysis.crypto_strategy.catalog import (
     CORR_SWING,
     DUAL_ALPHA_BETA,
@@ -168,8 +168,6 @@ def _has_pending_max_loss(open_trades: list[SimulationTrade]) -> bool:
 
 
 def _clear_dab_sleeves_if_needed(account: SimulationAccount) -> None:
-    if account.strategy != DUAL_ALPHA_BETA:
-        return
     if isinstance(account.signal_state, dict) and isinstance(account.signal_state.get("sleeves"), dict):
         cleared = {
             k: {**v, "positions": {}}
@@ -207,13 +205,14 @@ def _liquidate_for_max_loss(
     account.status = "MAX_LOSS"
 
 
-def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: int):
+def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: int, *, ledger=None):
     """Mark and protect one simulated portfolio, then act on its own closed-bar schedule."""
+    ledger = ledger or strategy
     declared = SIMULATION_CATALOG[strategy]["declared_symbols"]
-    account = session.get(SimulationAccount, strategy, with_for_update=True)
+    account = session.get(SimulationAccount, ledger, with_for_update=True)
     is_new_account = account is None
     if account is None:
-        account = SimulationAccount(strategy=strategy, started=now, evaluated=0, realized=D(0), status="WAITING")
+        account = SimulationAccount(strategy=ledger, started=now, evaluated=0, realized=D(0), status="WAITING")
         session.add(account)
     if now <= account.evaluated:
         return
@@ -226,7 +225,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
 
     open_trades = list(session.scalars(
         select(SimulationTrade)
-        .where(SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None))
+        .where(SimulationTrade.strategy == ledger, SimulationTrade.closed.is_(None))
         .order_by(SimulationTrade.id)
     ))
 
@@ -250,7 +249,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         t.profile = prof
 
     watermarks = _symbol_quote_watermarks(
-        session, strategy, account, open_trades, is_new_account=is_new_account,
+        session, ledger, account, open_trades, is_new_account=is_new_account,
     )
     valid_quotes: dict[str, dict] = {}
     for sym, snap in snapshots.items():
@@ -277,7 +276,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         return
 
     latest_q_ts = max((int(q["timestamp"]) for q in valid_quotes.values()), default=0)
-    _record_quote_watermarks(session, strategy, account, valid_quotes)
+    _record_quote_watermarks(session, ledger, account, valid_quotes)
     if SYMBOL in valid_quotes:
         account.price = D(valid_quotes[SYMBOL]["price"])
     elif valid_quotes and account.price is None:
@@ -338,7 +337,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         session.flush()
         surviving_dab = list(session.scalars(
             select(SimulationTrade)
-            .where(SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None))
+            .where(SimulationTrade.strategy == ledger, SimulationTrade.closed.is_(None))
             .order_by(SimulationTrade.id)
         ))
         rem_fl = sum((t.quantity * (_trade_mark_price(t) - t.entry) for t in surviving_dab), D(0))
@@ -404,7 +403,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     cooldown_start = end - int(settings.get("cooldown_minutes", 0)) * MINUTE
     stopped_this_window = closed_protective_now | set(session.scalars(
         select(SimulationTrade.symbol).where(
-            SimulationTrade.strategy == strategy,
+            SimulationTrade.strategy == ledger,
             SimulationTrade.closed.is_not(None),
             SimulationTrade.closed >= cooldown_start,
             SimulationTrade.reason.in_(PROTECTIVE_REASONS),
@@ -676,7 +675,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             "exit_quote_time": q_ts,
         }
         session.add(SimulationTrade(
-            strategy=strategy,
+            strategy=ledger,
             symbol=sym,
             opened=t.opened, performance=t.performance,
             closed=now,
@@ -797,7 +796,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             prof["mark_price"] = str(px)
             prof["mark_time"] = q_ts
             session.add(SimulationTrade(
-                strategy=strategy,
+                strategy=ledger,
                 symbol=sym,
                 opened=now, performance={"version": RESEARCH_ROUND, "reason": "组合选仓"},
                 entry=px,
@@ -837,14 +836,15 @@ def _stops_tightened(old_targets: dict, rows: list[SimulationTrade]) -> bool:
     return any(_row_stop_tightened(old_targets, row) for row in rows)
 
 
-def publish_allocation(session, strategy, now):
+def publish_allocation(session, strategy, now, *, ledger=None):
     """Freeze signed NAV weights when the model trades, completes a rebalance window, or tightens a stop."""
+    ledger = ledger or strategy
     session.flush()
-    account = session.get(SimulationAccount, strategy)
+    account = session.get(SimulationAccount, ledger)
     if account is None or account.evaluated != now:
         return
     rows = list(session.scalars(select(SimulationTrade).where(
-        SimulationTrade.strategy == strategy, SimulationTrade.closed.is_(None),
+        SimulationTrade.strategy == ledger, SimulationTrade.closed.is_(None),
     )))
     rows = [r for r in rows if r.symbol in SIMULATION_CATALOG[strategy]["declared_symbols"]]
     old = account.allocation or {}
@@ -947,6 +947,8 @@ def publish_allocation(session, strategy, now):
             # Legacy holdings without a usable stop retain their target until the next scored decision.
             flex_targets.update({s: t for s, t in targets.items() if s not in flex_positions and not t["flexible_eligible"]})
         allocation.update(flexible_targets=flex_targets, flexible_quantities=flex_quantities)
+    if "manual_exits" in old:
+        allocation["manual_exits"] = old["manual_exits"]
     account.allocation = allocation
 
 
@@ -1002,6 +1004,7 @@ def settle_portfolio(strategy: str, snapshots: dict[str, dict], now: int, eligib
             )).all())
         advance_portfolio(session, strategy, snapshots, now)
         publish_allocation(session, strategy, now)
+        venue_model.advance_detached(session, strategy, snapshots, now)
         message = _fill_alert(session, strategy, now, before) if before is not None else None
     if stop is None or not stop.is_set():
         return alerts.push(message)

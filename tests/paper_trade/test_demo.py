@@ -399,7 +399,8 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
         connection.execute(text("CREATE TABLE IF NOT EXISTS paper_strategy (symbol TEXT PRIMARY KEY, enabled BOOLEAN, status TEXT)"))
         with Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
-    for table in (LiveAccountSnapshot, LiveTradeControl):
+    from finance_analysis.database.models.crypto_simulation import SimulationAccount
+    for table in (LiveAccountSnapshot, LiveTradeControl, SimulationAccount):
         table.__table__.create(db_repo)
     from datetime import datetime, timezone
     from sqlalchemy import select
@@ -447,7 +448,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     result = overview()
     assert result["selected"] == {"paper": "turtle_border_pyramid_1x", "live": "turtle_border_pyramid_1x"}
     dual = next(item for item in result["items"] if item["key"] == "fa_dual_alpha_beta_1x")
-    assert dual["paper"] == D("-0.135")
+    assert dual["paper"] is None  # Incomplete fills cannot turn an account balance change into strategy P&L.
     assert dual["live"] is None and dual["research"]["flexible_cagr_pct"] is not None and len(dual["periods"]) == 1
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):

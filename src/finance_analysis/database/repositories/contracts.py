@@ -15,7 +15,6 @@ class ContractInUseError(Exception):
 def delete_contract(session: Session, symbol: str) -> bool:
     """Lock the target `FuturesContract` row `FOR UPDATE` and block removal if an open simulation trade exists."""
     from finance_analysis.database.models.crypto_simulation import SimulationTrade
-    from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
 
     target = symbol.upper().strip()
     contract = session.get(FuturesContract, target, with_for_update=True)
@@ -30,9 +29,6 @@ def delete_contract(session: Session, symbol: str) -> bool:
     if open_strategy is not None:
         raise ContractInUseError(f"合约 {target} 在模拟策略 {open_strategy} 中仍有未平仓持仓，请待平仓后再删除")
 
-    pref = session.get(MinuteForecastPreference, target)
-    if pref is not None:
-        session.delete(pref)
     opportunity_alert.set_enabled(session, target, False)
     session.delete(contract)
     return True
@@ -43,15 +39,6 @@ def contracts():
         rows = session.scalars(select(FuturesContract).order_by(FuturesContract.created_at, FuturesContract.symbol))
         return [{"symbol": row.symbol, "category": row.category, "underlying_symbol": row.underlying_symbol}
                 for row in rows]
-
-
-def forecast_symbols():
-    from finance_analysis.database.models.minute_forecast import MinuteForecastPreference
-
-    with DatabaseManager.get_instance().get_session() as session:
-        return list(session.scalars(select(FuturesContract.symbol).join(
-            MinuteForecastPreference, MinuteForecastPreference.symbol == FuturesContract.symbol,
-        )))
 
 
 def latest_daily(symbol):

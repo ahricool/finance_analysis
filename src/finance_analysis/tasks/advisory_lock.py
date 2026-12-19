@@ -35,9 +35,9 @@ class TaskAdvisoryLockId(IntEnum):
     STOCK_STRATEGIES_US = 16
     MARKET_HEATMAP_CN = 17
     MARKET_HEATMAP_US = 18
-    DAILY_KRONOS_CN = 19
-    DAILY_KRONOS_US = 20
+    # Values 19 and 20 belonged to the per-market Kronos locks.
     CONTRACT_DAILY_SYNC = 21
+    DAILY_KRONOS_MPS = 22
 
 
 @dataclass

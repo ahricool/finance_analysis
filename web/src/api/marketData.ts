@@ -1,5 +1,4 @@
 import apiClient from './index';
-import type { ForecastAccuracy } from './minuteForecast';
 import { toCamelCase } from './utils';
 
 export interface DailyBar {
@@ -14,8 +13,11 @@ export interface DailyBar {
 export type DailyForecastBar = Omit<DailyBar, 'volume' | 'amount'>;
 export interface DailyForecastAccuracy {
   tradingDate: string;
-  recent: ForecastAccuracy['recent'];
-  average: ForecastAccuracy['daily'];
+  recent: {
+    issuedAt: number;
+    rows: Array<{ step: number; close: number; error: number; baselineError: number }>;
+  } | null;
+  average: Array<{ step: number; count: number; mae: number; baselineMae: number }>;
 }
 export interface DailyForecast {
   symbol: string;

@@ -29,6 +29,7 @@ class Trade:
     exit_reason: str = UNKNOWN
     regime: str = UNKNOWN
     name: str | None = None
+    capital: float | None = None
 
     @property
     def pnl(self):
@@ -39,12 +40,16 @@ class Trade:
         return (self.closed - self.opened).total_seconds()
 
     @property
-    def rate(self):
+    def notional_rate(self):
         return self.pnl / (self.entry * abs(self.quantity))
 
     @property
+    def rate(self):
+        return self.pnl / self.capital if self.capital else self.notional_rate
+
+    @property
     def capture(self):
-        return self.rate / self.mfe if self.mfe and self.mfe > 0 else None
+        return self.notional_rate / self.mfe if self.mfe and self.mfe > 0 else None
 
     def detail(self):
         return dict(**asdict(self), pnl=self.pnl, duration=self.duration, rate=self.rate, capture=self.capture)
@@ -83,7 +88,7 @@ def quality(rows):
         worst = max(worst, streak)
     pnl = fsum(t.pnl for t in rows)
     captured = [t for t in rows if t.capture is not None]
-    capture = fsum(t.rate for t in captured) / fsum(t.mfe for t in captured) if captured else None
+    capture = fsum(t.notional_rate for t in captured) / fsum(t.mfe for t in captured) if captured else None
     return dict(
         count=len(rows),
         pnl=pnl,
@@ -106,6 +111,10 @@ def quality(rows):
     )
 
 
+def contribution(rows, base):
+    return fsum(t.pnl / (t.capital or base) for t in rows) if base else None
+
+
 def breakdown(rows, base):
     groups = defaultdict(list)
     for t in rows:
@@ -122,11 +131,11 @@ def breakdown(rows, base):
             groups[key, value].append(t)
     for (key, label), trades in groups.items():
         stats = quality(trades)
-        yield dict(dimension=key, label=label, contribution=stats["pnl"] / base if base else None, **stats)
+        yield dict(dimension=key, label=label, contribution=contribution(trades, base), **stats)
 
 
 def calculate(trades, base: float | None, start: datetime, end: datetime):
-    """Use the selected interval and fixed reference capital. Combine simultaneous closes before drawdown."""
+    """Use entry equity for exchange fills and fixed reference capital for simulations. Combine simultaneous closes before drawdown."""
     rows = sorted((t for t in trades if start <= t.closed < end), key=lambda t: t.closed)
     if not rows:
         return None
@@ -134,12 +143,12 @@ def calculate(trades, base: float | None, start: datetime, end: datetime):
     curve = []
     peak = 1.0
     max_dd = 0.0
-    pnl = 0.0
+    pnl = rate = 0.0
     daily = {}
 
     def point(at):
         nonlocal peak, max_dd
-        nav = 1 + pnl / base if base else None
+        nav = 1 + rate if base else None
         dd = None
         if nav is not None:
             peak = max(peak, nav)
@@ -150,13 +159,15 @@ def calculate(trades, base: float | None, start: datetime, end: datetime):
 
     point(start)
     for at, group in groupby(rows, key=lambda t: t.closed):
+        group = list(group)
         pnl += fsum(t.pnl for t in group)
+        rate += contribution(group, base) or 0
         point(at)
     point(end)
     elapsed = (end - start).total_seconds() / 86400
     cagr = sharpe = None
     if base and elapsed >= 30 and min(daily.values()) > 0 and max_dd > -1:
-        cagr = (1 + pnl / base) ** (365 / elapsed) - 1
+        cagr = (1 + rate) ** (365 / elapsed) - 1
         prev = 1.0
         returns = []
         day = start.astimezone(UTC).date()
@@ -174,12 +185,13 @@ def calculate(trades, base: float | None, start: datetime, end: datetime):
         start=start,
         end=end,
         base=base,
-        rate=pnl / base if base else None,
+        rate=rate if base else None,
         cagr=cagr,
         max_drawdown=max_dd if base else None,
         sharpe=sharpe,
         calmar=cagr / abs(max_dd) if cagr is not None and max_dd else None,
-        cost_drag=fsum(costs) / base if base and None not in costs else None,
+        cost_drag=(fsum((t.fee + t.funding + t.slippage) / (t.capital or base) for t in rows)
+                   if base and None not in costs else None),
         curve=curve,
         groups=list(breakdown(rows, base)),
         trades=[t.detail() for t in reversed(rows)],

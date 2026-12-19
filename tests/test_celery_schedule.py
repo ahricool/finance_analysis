@@ -28,7 +28,6 @@ EXPECTED_JOBS = {
     "market_heatmap_us": ("scheduled_market_heatmap_us", "America/New_York"),
     "stock_strategies": ("scheduled_stock_strategies", "Asia/Shanghai"),
     "industry_reference_sync": ("scheduled_industry_reference_sync", "Asia/Shanghai"),
-    "options_intelligence_intraday": ("scheduled_options_intelligence_intraday", "America/New_York"),
     "options_intelligence_daily": ("scheduled_options_intelligence_daily", "America/New_York"),
     "earnings_outlook_final": ("scheduled_earnings_outlook_final", "America/New_York"),
     "earnings_outlook_review": ("scheduled_earnings_outlook_review", "America/New_York"),
@@ -114,22 +113,23 @@ def test_market_heatmap_beat_runs_every_fifteen_minutes_during_weekday_sessions(
         assert compute_next_run(schedules, zone_name, now=now) == monday_open.astimezone(timezone.utc)
 
 
-def test_options_intraday_beat_runs_every_two_hours_from_market_open():
-    definition = get_scheduled_task_definition("options_intelligence_intraday")
-    assert definition.allow_manual_run is True
-    entry = build_beat_schedule()["options_intelligence_intraday"]
-    assert entry["options"] == {"queue": "ingestion", "expires": 1500}
-    zone = ZoneInfo("America/New_York")
-    # Friday before daylight saving and Monday after it.
-    for day in (datetime(2026, 3, 6, tzinfo=zone), datetime(2026, 3, 9, tzinfo=zone)):
-        now = day
-        for hour in (9, 11, 13, 15):
-            now = compute_next_run([entry["schedule"]], definition.timezone, now=now)
-            assert now == day.replace(hour=hour, minute=30).astimezone(timezone.utc)
+def test_options_scan_runs_once_after_close_new_york_time():
+    entries = [
+        entry for entry in build_beat_schedule().values()
+        if entry["task"].startswith("scheduled.options_intelligence")
+    ]
+    assert [entry["task"] for entry in entries] == ["scheduled.options_intelligence_daily"]
+    assert entries[0]["options"] == {"queue": "ingestion", "expires": 3600}
+    schedule = entries[0]["schedule"]
+    assert schedule.hour == {17}
+    assert schedule.minute == {0}
+    assert schedule.day_of_week == {1, 2, 3, 4, 5}
+    assert str(schedule.tz) == "America/New_York"
 
-    friday_last = datetime(2026, 3, 6, 15, 30, tzinfo=zone)
-    monday_open = datetime(2026, 3, 9, 9, 30, tzinfo=zone)
-    assert definition.next_run_time(now=friday_last) == monday_open.astimezone(timezone.utc)
+    # The next run after Friday at 17:00 EST is Monday at 17:00 EDT.
+    friday = datetime(2026, 3, 6, 22, tzinfo=timezone.utc)
+    monday = datetime(2026, 3, 9, 21, tzinfo=timezone.utc)
+    assert get_scheduled_task_definition("options_intelligence_daily").next_run_time(now=friday) == monday
 
 
 def test_a_share_pre_close_review_runs_once_at_1410():

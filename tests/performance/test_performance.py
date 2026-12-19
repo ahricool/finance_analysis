@@ -109,7 +109,7 @@ def seed(db, external=False):
         at = start + timedelta(hours=n)
         command = dict(
             strategy=key,
-            filled=str(qty),
+            filled=str(qty), equity="1000",
             order=dict(side=side),
             mode="flexible",
             version=RESEARCH_ROUND,
@@ -200,9 +200,26 @@ def test_short_partial_carry_stop_and_transfer(db):
     assert r["rate"] == -0.002 and r["trades"][0]["leverage"] == 4
 
 
-def test_external_contamination(db):
+def test_external_addition_does_not_erase_strategy_fills(db):
     seed(db, True)
-    assert not paper(db)["reports"] and paper(db)["warnings"]
+    report, = paper(db)["reports"]
+    assert report["count"] == 2
+    assert report["pnl"] == -2
+
+
+def test_manual_exit_is_included_without_reduce_command_and_uses_entry_equity(db):
+    seed(db)
+    opening = db.get(ContractExecution, "1")
+    opening.payload = {**opening.payload, "equity": "2000"}
+    for key in ("3", "4"):
+        db.delete(db.get(ContractExecution, key))
+    db.flush()
+    report, = paper(db)["reports"]
+    assert report["count"] == 2 and report["pnl"] == -2
+    assert report["rate"] == -0.001
+    assert report["trades"][1]["rate"] == 9 / 2000
+    assert report["curve"][-1]["nav"] == 0.999
+    assert report["trades"][0]["exit_reason"] == "手动平仓"
 
 
 def test_simulation_and_pre_entry_benchmark(db):
@@ -379,3 +396,11 @@ def test_stale_simulation_stops_at_last_observation(db):
     assert r["mfe"] == pytest.approx(0.04) and r["mae"] is None
     assert r["cagr"] is None and r["version"] == "未知"
     assert r["end"] == start + timedelta(hours=4, milliseconds=1)
+
+
+def test_exchange_missing_opening_equity_never_uses_transfer_contaminated_period_base(db):
+    seed(db)
+    opening = db.get(ContractExecution, "1")
+    opening.payload = {k: v for k, v in opening.payload.items() if k != "equity"}
+    result = paper(db)
+    assert result["warnings"] and not result["reports"]

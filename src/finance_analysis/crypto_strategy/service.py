@@ -5,7 +5,8 @@ from itertools import pairwise
 from sqlalchemy import select
 
 from finance_analysis.core.time import utc_isoformat, utc_now
-from finance_analysis.crypto_strategy import commands, risk
+from finance_analysis.crypto_strategy import commands, risk, venue_model
+from finance_analysis.crypto_strategy.period_performance import settled_profit
 from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
     INTERVAL_SECONDS,
@@ -45,6 +46,7 @@ def switch(environment, strategy, actor):
         if unresolved:
             raise ValueError("仍有待核对的策略委托")
         if previous:
+            venue_model.retire(session, previous)
             previous.end_equity, previous.ended_at = equity, now
             session.flush()
         session.add(
@@ -95,11 +97,11 @@ def overview():
             if r.strategy not in items:
                 continue
             item = items[r.strategy]
-            pnl = None if r.end_equity is None else r.end_equity - r.start_equity
+            pnl = None if r.ended_at is None else settled_profit(session, r)
             item["periods"].append(dict(environment=r.environment, start=r.started_at, end=r.ended_at, profit=pnl,
                                         start_equity=r.start_equity, end_equity=r.end_equity))
-            if pnl is None:
+            if r.ended_at is None:
                 selected[r.environment] = r.strategy
-            else:
+            elif pnl is not None:
                 item[r.environment] = (item[r.environment] or Decimal(0)) + pnl
         return {"items": list(items.values()), "selected": selected, "interval_seconds": INTERVAL_SECONDS}
