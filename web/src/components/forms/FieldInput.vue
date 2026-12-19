@@ -64,6 +64,7 @@ function togglePasswordVisibility() {
       />
       <Button
         v-if="allowTogglePassword && type === 'password'"
+        type="button"
         variant="ghost"
         size="icon-sm"
         class="absolute right-1 top-1/2 -translate-y-1/2"
