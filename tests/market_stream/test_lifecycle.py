@@ -169,9 +169,9 @@ async def test_redis_flush_failure_is_retried_without_stopping_service(monkeypat
         repository=RealtimeStateRepository(redis),
         client_factory=FakeStreamingClient,
     )
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 6, 26, 14, tzinfo=timezone.utc)
     service.pending_quotes["AAPL.US"] = QuoteState(
-        symbol="AAPL.US", last_price=Decimal("1"), event_time=now, received_at=now
+        symbol="AAPL.US", trading_date=now.date(), last_price=Decimal("1"), event_time=now, received_at=now
     )
     redis.fail_execute = True
     states = []
@@ -189,6 +189,7 @@ async def test_redis_flush_failure_is_retried_without_stopping_service(monkeypat
     assert states == [(False, True), (True, True), (False, False)]
     restored = await service.repository.get_quote("AAPL.US")
     assert restored is not None and restored.last_price == Decimal("1")
+    assert restored.trading_date == now.date()
 
 
 @pytest.mark.asyncio
