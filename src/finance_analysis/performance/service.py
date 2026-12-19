@@ -7,9 +7,9 @@ from datetime import datetime, UTC, timedelta, time
 from zoneinfo import ZoneInfo
 
 from finance_analysis.core.time import coerce_aware_utc, utc_now
-from finance_analysis.crypto_strategy.catalog import CATALOG, DUAL_ALPHA_BETA
+from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG, DUAL_ALPHA_BETA
 from finance_analysis.database.repositories import performance as repo
-from finance_analysis.stock_strategies.registry import STRATEGIES, INITIAL_CAPITAL
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, INITIAL_CAPITAL
 from finance_analysis.stocks.display import stock_label
 from . import backtest, exchange
 from .metrics import Trade, UNKNOWN, calculate
@@ -21,9 +21,9 @@ def catalog():
     return (
         [
             dict(key=k, market="contract", name=v["name"], symbols=list(v["declared_symbols"]))
-            for k, v in CATALOG.items()
+            for k, v in ACTIVE_CATALOG.items()
         ]
-        + [dict(key=s.key, market=m, name=s.name, symbols=[]) for s in STRATEGIES for m in s.markets]
+        + [dict(key=s.key, market=m, name=s.name, symbols=[]) for s in ACTIVE_STRATEGIES for m in s.markets]
         + [dict(key="intraday", market="options", name="日内期权 · 标的模拟", symbols=[])]
     )
 

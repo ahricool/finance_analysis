@@ -42,6 +42,10 @@ HTTP 202 表示杠杆调整命令已持久化、等待 Trader 执行；交易所
 
 ## 自动策略
 
+[2026-12-19 三市场复核](https://data.ahri.cool/research/2026-12-19-fa-three-markets/) 后，公开模拟、回测列表和 Paper / Live 新选择仅开放宏观双引擎 `fa_dual_alpha_beta_1x` 和 TradFi `soxl_us_open_micro_flag_1x`。保留原声明池、信号、止损、仓位和杠杆参数。TradFi 的历史键名保留，实际使用声明的十个合约。
+
+M02 与海龟待验证。若已有账户开启其中一套，Trader 继续更新该模型与独立账本，仍可按原规则开仓、加仓、减仓和退出。不会自动关停、平仓或换仓。该模型不再推送模拟成交提醒。只要仍有未结束的执行期就会更新内部模型，避免 Paper 关闭开关后失去减仓和保护单依据。两个环境都不再选用它时停止推进。已关闭的账户需通过原有空仓、挂单和风控校验切换到可选策略，才能重新开启。账户执行期和切换历史继续保留。
+
 双引擎信号系数与各自进出阈值在 [dual_specs.py](../src/finance_analysis/crypto_strategy/dual_specs.py) 固定。Alpha 对 TSMOM、EWMAC、OFI、净 Carry 分别使用 0.40、0.25、0.25、0.25，Beta 对 TSMOM、EWMAC、OFI、Supertrend 分别使用 0.15、0.32、0.25、0.38。两组系数分别合计 1.15 和 1.10，直接求和后按方向调整并限幅。它们是信号系数，不能解释为仓位占比。TSMOM、EWMAC 和 Supertrend 都会反映价格趋势，不能视为独立证据。
 
 每套预设在模拟、Demo、Live 共用同一目标组合。Trader 取策略声明池、共享行情目录与两个交易所可交易 USDT 永续目录的交集，

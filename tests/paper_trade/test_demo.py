@@ -418,7 +418,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
         s.add(LiveAccountSnapshot(payload=view))
     switch("paper", "fa_dual_alpha_beta_1x", 1)
     switch("paper", "fa_dual_alpha_beta_1x", 2)
-    switch("live", "turtle_border_pyramid_1x", 2)
+    switch("live", "soxl_us_open_micro_flag_1x", 2)
     with repo.session_scope() as s:
         period = s.scalar(
             select(CryptoStrategyPeriod).where(
@@ -442,11 +442,11 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
         )
     repo.save_snapshot({**view, "positions": [{"symbol": "ETHUSDT", "positionAmt": "0.1"}]})
     with pytest.raises(ValueError, match="空仓|持仓"):
-        switch("paper", "turtle_border_pyramid_1x", 1)
+        switch("paper", "soxl_us_open_micro_flag_1x", 1)
     repo.save_snapshot({**view, "account": {"totalMarginBalance": "99.99"}, "positions": []})
-    switch("paper", "turtle_border_pyramid_1x", 1)
+    switch("paper", "soxl_us_open_micro_flag_1x", 1)
     result = overview()
-    assert result["selected"] == {"paper": "turtle_border_pyramid_1x", "live": "turtle_border_pyramid_1x"}
+    assert result["selected"] == {"paper": "soxl_us_open_micro_flag_1x", "live": "soxl_us_open_micro_flag_1x"}
     dual = next(item for item in result["items"] if item["key"] == "fa_dual_alpha_beta_1x")
     assert dual["paper"] is None  # Incomplete fills cannot turn an account balance change into strategy P&L.
     assert dual["live"] is None and dual["research"]["flexible_cagr_pct"] is not None and len(dual["periods"]) == 1

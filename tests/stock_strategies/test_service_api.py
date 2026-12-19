@@ -77,18 +77,20 @@ def test_views_validate_contract_and_get_never_initializes_ledger(repository):
     with TestClient(app) as client:
         response = client.get("/strategies?market=US")
         assert response.status_code == 200
-        assert len(response.json()["items"]) == 7
+        assert [item["strategy"]["key"] for item in response.json()["items"]] == ["regression_dd20"]
+        assert client.get("/strategies/ma_dd30?market=US").status_code == 404
+        assert client.get("/strategies/momentum60?market=US").status_code == 404
         assert response.json()["items"][0]["status"] == "not_started"
-        assert repository.state(STRATEGIES[0], "US") is None
+        assert repository.state(service.definitions[0], "US") is None
         assert client.get("/strategies/ma_dd30?market=CN").status_code == 404
         assert client.get("/strategies?market=HK").status_code == 422
-        service.run("US", STRATEGIES[0].key, now=NOW)
-        response = client.get("/strategies/ma_dd30?market=US")
+        service.run("US", now=datetime(2026, 11, 6, 4, tzinfo=timezone.utc))
+        response = client.get("/strategies/regression_dd20?market=US")
         assert response.status_code == 200, response.text
-        assert response.json()["latest"]["payload"]["plan"]["execution_date"] == "2026-10-20"
+        assert response.json()["latest"]["payload"]["plan"]["execution_date"] == "2026-11-06"
         assert response.json()["curve"][0]["benchmark_return"] == 0
         assert response.json()["universe"]["hash"] == "frozen"
-        assert client.get("/strategies/ma_dd30?market=US&limit=999").status_code == 422
+        assert client.get("/strategies/regression_dd20?market=US&limit=999").status_code == 422
         assert client.post("/strategies/run", json={"market": "US"}).status_code in (401, 403)
 
 
@@ -103,13 +105,13 @@ def test_run_requires_admin_and_dispatches_only_the_single_task(repository, monk
     app.include_router(api.router, prefix="/strategies")
     app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1)
     with TestClient(app) as client:
-        assert (
-            client.post("/strategies/run", json={"market": "US", "strategy_key": "hybrid_breakout"}).status_code == 422
-        )
-        assert (
-            client.post("/strategies/run", json={"market": "US", "strategy_key": "ma_dd30"}).json()["task_id"] == "task"
-        )
-    assert recorded[0]["kwargs"]["strategy_key"] == "ma_dd30"
+        for key in ("hybrid_breakout", "ma_dd30", "momentum60"):
+            response = client.post("/strategies/run", json={"market": "US", "strategy_key": key})
+            assert response.status_code == 422
+        response = client.post("/strategies/run", json={"market": "US", "strategy_key": "regression_dd20"})
+        assert response.json()["task_id"] == "task"
+    assert len(recorded) == 1
+    assert recorded[0]["kwargs"]["strategy_key"] == "regression_dd20"
     assert recorded[0]["queue"] == "analysis"
 
 

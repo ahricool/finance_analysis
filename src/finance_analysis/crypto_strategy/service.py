@@ -8,9 +8,11 @@ from finance_analysis.core.time import utc_isoformat, utc_now
 from finance_analysis.crypto_strategy import commands, risk, venue_model
 from finance_analysis.crypto_strategy.period_performance import settled_profit
 from finance_analysis.crypto_strategy.catalog import (
+    ACTIVE_CATALOG,
     CATALOG,
     INTERVAL_SECONDS,
     config,
+    require_selectable,
     strategy_metadata,
     strategy_rules,
 )
@@ -25,6 +27,7 @@ def active(session, environment):
 def switch(environment, strategy, actor):
     if strategy not in CATALOG or environment not in ("paper", "live"):
         raise ValueError("未知策略或交易环境")
+    require_selectable(strategy)
     with paper_trade.session_scope() as session:
         lock = paper_trade.locked_trade_control if environment == "paper" else live_trade.locked_control
         lock(session)
@@ -83,6 +86,7 @@ def overview():
             k: dict(
                 v,
                 key=k,
+                selectable=k in ACTIVE_CATALOG,
                 parameters=config(k),
                 metadata=strategy_metadata(k),
                 rules=strategy_rules(k),
@@ -104,4 +108,5 @@ def overview():
                 selected[r.environment] = r.strategy
             elif pnl is not None:
                 item[r.environment] = (item[r.environment] or Decimal(0)) + pnl
-        return {"items": list(items.values()), "selected": selected, "interval_seconds": INTERVAL_SECONDS}
+        visible = [item for k, item in items.items() if item["selectable"] or k in selected.values()]
+        return {"items": visible, "selected": selected, "interval_seconds": INTERVAL_SECONDS}

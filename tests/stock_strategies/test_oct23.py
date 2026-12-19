@@ -202,7 +202,7 @@ def test_new_strategy_api_descriptions_are_available_without_starting_accounts(r
     from finance_analysis.interfaces.api.deps import require_current_user
     from finance_analysis.interfaces.api.v1.endpoints import stock_strategies as api
 
-    service = StockStrategyService(repository, Loader(), lock_factory=lock)
+    service = StockStrategyService(repository, Loader(), definitions=(CN, US), lock_factory=lock)
     app = FastAPI()
     app.include_router(api.router, prefix="/strategies")
     app.dependency_overrides[api.get_service] = lambda: service

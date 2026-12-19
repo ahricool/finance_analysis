@@ -524,3 +524,15 @@ def test_large_cross_section_caps_ranked_stocks_and_funds_separately():
     assert plan["market"]["stock_candidates_total"] == 52
     assert plan["market"]["fund_candidates_total"] == 13
     assert [c["code"] for c in plan["candidates"]] == list(d.stocks[::-1][:40] + d.etfs[::-1][:10])
+
+
+def test_default_roster_only_advances_reviewed_cn_account(repository):
+    loader = raw_loader()
+    service = StockStrategyService(repository, loader, lock_factory=lock)
+    result = service.run("CN", now=datetime(2026, 12, 15, 12, tzinfo=timezone.utc))
+    assert result["success"] == 1
+    assert repository.state(ALL, "CN")["last_date"] == DAY
+    assert repository.state(DUAL, "CN") is None
+    assert loader.repo.panel_calls == 0
+    with pytest.raises(ValueError, match="未知策略"):
+        service.run("CN", DUAL.key)

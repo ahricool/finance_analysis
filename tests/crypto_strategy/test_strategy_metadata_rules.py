@@ -5,6 +5,7 @@ from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
     CORR_SWING,
     DUAL_ALPHA_BETA,
+    TRADFI,
     TURTLE,
     strategy_metadata,
     strategy_rules,
@@ -31,7 +32,7 @@ REQUIRED_RULE_KEYS = {"entry", "exit", "stop_loss", "take_profit", "sizing", "ex
 def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
     payload = backtests()
     items = payload["items"]
-    assert {item["key"] for item in items} == set(CATALOG.keys())
+    assert {item["key"] for item in items} == {DUAL_ALPHA_BETA, TRADFI}
 
     by_key = {item["key"]: item for item in items}
     for key in CATALOG:
@@ -42,14 +43,15 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
         assert all(str(meta[k]).strip() for k in REQUIRED_META_KEYS)
         assert {r["key"] for r in rules} == REQUIRED_RULE_KEYS
         assert all(r["label"].strip() and r["text"].strip() for r in rules)
-        assert by_key[key]["metadata"] == meta
-        assert by_key[key]["rules"] == rules
+        if key in by_key:
+            assert by_key[key]["metadata"] == meta
+            assert by_key[key]["rules"] == rules
 
     assert "S1_DualAlphaBeta_50_50" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_id"]
     assert "2026-12-11-codex-fa-1to20x-refactor/v3" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
-    assert "M02_RealizedCorr_Only" in by_key[CORR_SWING]["metadata"]["research_id"]
-    assert "2026-12-11-codex-fa-1to20x-refactor/v3" in by_key[CORR_SWING]["metadata"]["research_round"]
-    assert "B2_Channel_Pyramid" in by_key[TURTLE]["metadata"]["research_id"]
+    assert "M02_RealizedCorr_Only" in strategy_metadata(CORR_SWING)["research_id"]
+    assert "2026-12-11-codex-fa-1to20x-refactor/v3" in strategy_metadata(CORR_SWING)["research_round"]
+    assert "B2_Channel_Pyramid" in strategy_metadata(TURTLE)["research_id"]
 
 
 def test_all_stock_strategies_expose_complete_metadata_and_standardized_rules():

@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import FieldSelect from '@/components/forms/FieldSelect.vue';
 import { loadCatalog, selectStrategy, type Catalog, type Environment } from '@/api/cryptoStrategy';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 
 const props = defineProps<{ environment: Environment }>();
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ changed: []; pendingChanged: [pending: boolean] }>();
 const catalog = ref<Catalog>();
+const current = computed(() => catalog.value?.selected[props.environment]);
+const options = computed(() => (catalog.value?.items ?? [])
+  .filter(item => item.selectable || item.key === current.value)
+  .map(item => ({ value: item.key, label: item.name, disabled: !item.selectable })));
+const pending = computed(() => options.value.some(item => item.disabled));
+watch(pending, value => emit('pendingChanged', value));
 const busy = ref(false);
 const error = ref<ParsedApiError | null>(null);
 async function load() {
@@ -15,7 +21,7 @@ async function load() {
   catch (e) { error.value = getParsedApiError(e); }
 }
 async function change(value: string) {
-  if (busy.value) return;
+  if (busy.value || !options.value.some(item => item.value === value && !item.disabled)) return;
   busy.value = true;
   try {
     await selectStrategy(props.environment, value);
@@ -32,11 +38,17 @@ onMounted(load);
   <div class="space-y-2 border-t pt-4">
     <FieldSelect
       label="交易策略"
-      :model-value="catalog?.selected[environment] ?? ''"
+      :model-value="current ?? ''"
       :disabled="busy || !catalog"
-      :options="(catalog?.items ?? []).map(i => ({ value: i.key, label: i.name }))"
+      :options="options"
       @change="change"
     />
+    <p
+      v-if="pending"
+      class="text-xs text-amber-700 dark:text-amber-400"
+    >
+      当前策略待验证。已开启的账户仍按原规则交易，关闭后需先切换策略才能重新开启。
+    </p>
     <p class="text-xs text-muted-foreground">
       切换时结束上一执行期，收益仅统计策略持仓。
     </p>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { SlidersHorizontal } from 'lucide-vue-next';
 import { Switch } from '@/components/ui/switch';
 import type { Environment } from '@/api/cryptoStrategy';
@@ -6,6 +7,7 @@ import StrategySelect from './StrategySelect.vue';
 
 defineProps<{ environment: Environment; heading: string; enabled: boolean; disabled: boolean; status: string }>();
 defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
+const pendingStrategy = ref(false);
 </script>
 
 <template>
@@ -22,7 +24,7 @@ defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
         :aria-label="heading"
         :data-testid="environment + '-trading-switch'"
         :model-value="enabled"
-        :disabled="disabled"
+        :disabled="disabled || (!enabled && pendingStrategy)"
         @update:model-value="$emit('change', $event)"
       />
     </div>
@@ -36,6 +38,7 @@ defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
     </p>
     <StrategySelect
       :environment="environment"
+      @pending-changed="pendingStrategy = $event"
       @changed="$emit('strategyChanged')"
     />
     <details class="mt-auto border-t pt-3 text-xs text-muted-foreground">

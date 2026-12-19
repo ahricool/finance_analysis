@@ -322,6 +322,11 @@ STRATEGIES = tuple(
     if spec.family in {"trend_quality", "ma_market", "hybrid", "regression", "breadth"} else spec
     for spec in STRATEGIES
 )
+# Keep frozen definitions for discovery replays. Only reviewed versions run by default.
+ACTIVE_STRATEGIES = tuple(
+    spec for spec in STRATEGIES
+    if (spec.key, spec.version) in {("regression_dd20", "2"), ("cn_allmarket_p60_n5", "1")}
+)
 SOURCE_IDS = {
     ("cn_dual20_r2_etf", "CN"): "M4_A_4_2",
     ("cn_allmarket_p60_n5", "CN"): "HIST_1020_CN2",
@@ -339,8 +344,8 @@ SOURCE_IDS = {
 }
 
 
-def definition(key, market):
-    return next((s for s in STRATEGIES if s.key == key and market in s.markets), None)
+def definition(key, market, definitions=STRATEGIES):
+    return next((s for s in definitions if s.key == key and market in s.markets), None)
 
 
 def parameters(spec, market):

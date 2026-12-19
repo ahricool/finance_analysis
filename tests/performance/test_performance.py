@@ -19,7 +19,7 @@ from finance_analysis.database.models.stock import Instrument, StockDaily
 from finance_analysis.interfaces.api.v1.endpoints.performance import router, require_current_user, get_db
 from finance_analysis.performance import service, backtest
 from finance_analysis.performance.metrics import Trade, calculate
-from finance_analysis.stock_strategies.registry import STRATEGIES
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES
 
 start = datetime(2026, 1, 1, tzinfo=UTC)
 end = start + timedelta(days=60)
@@ -261,7 +261,7 @@ def test_simulation_and_pre_entry_benchmark(db):
 
 @pytest.mark.parametrize("market", ["CN", "US"])
 def test_stock_cross_window_adjustment(db, market):
-    spec = next(s for s in STRATEGIES if market in s.markets)
+    spec = next(s for s in ACTIVE_STRATEGIES if market in s.markets)
     code = "000001.SZ" if market == "CN" else "TEST.US"
     for i, action in enumerate(["BUY", "SELL"]):
         fill = dict(
@@ -460,3 +460,13 @@ def test_exchange_missing_opening_equity_never_uses_transfer_contaminated_period
     opening.payload = {k: v for k, v in opening.payload.items() if k != "equity"}
     result = paper(db)
     assert result["warnings"] and not result["reports"]
+
+
+def test_current_performance_roster_excludes_unreviewed_versions(db):
+    assert {(item["market"], item["key"]) for item in service.catalog()} == {
+        ("US", "regression_dd20"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
+        ("contract", DUAL_ALPHA_BETA), ("contract", "soxl_us_open_micro_flag_1x"),
+    }
+    for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "fa_corr_swing_12h_1x")):
+        with pytest.raises(ValueError, match="策略或市场不存在"):
+            service.report(db, market=market, key=inactive, start=start, end=end)
