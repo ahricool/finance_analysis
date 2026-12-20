@@ -25,7 +25,7 @@ COOKIE_NAME = "session"
 RATE_LIMIT_WINDOW_SEC = 300
 RATE_LIMIT_MAX_FAILURES = 5
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_SECONDS = 180 * 24 * 3600
+JWT_EXPIRE_SECONDS = 15 * 24 * 3600
 MIN_PASSWORD_LEN = 6
 
 _secret_key: Optional[str] = None
@@ -129,6 +129,11 @@ def parse_session_uid(value: str) -> Optional[int]:
     try:
         payload = _jwt_decode(value, _load_secret_key())
     except Exception:
+        return None
+
+    # Apply the current lifetime to sessions issued with a longer expiry.
+    issued_at = payload.get("iat")
+    if not isinstance(issued_at, int) or time.time() >= issued_at + JWT_EXPIRE_SECONDS:
         return None
 
     uid = payload.get("uid")
