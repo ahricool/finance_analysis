@@ -99,14 +99,14 @@ def test_trend_gated_funding_blocks_crash_long_trap():
         for d in range(10, 0, -1)
     ]
     feat_pos_fr = fa_core.contract_features(
-        "ETHUSDT", bars_down, daily_down, end, buy_share=0.45, funding_rate=0.0009,
+        "XRPUSDT", bars_down, daily_down, end, buy_share=0.45, funding_rate=0.0009,
     )
     feat_zero_fr = fa_core.contract_features(
-        "ETHUSDT", bars_down, daily_down, end, buy_share=0.45, funding_rate=0.0,
+        "XRPUSDT", bars_down, daily_down, end, buy_share=0.45, funding_rate=0.0,
     )
     cfg = config("fa_corr_swing_12h_1x")
-    sc_pos = fa_core.score_universe([feat_pos_fr], cfg)["ETHUSDT"]
-    sc_zero = fa_core.score_universe([feat_zero_fr], cfg)["ETHUSDT"]
+    sc_pos = fa_core.score_universe([feat_pos_fr], cfg)["XRPUSDT"]
+    sc_zero = fa_core.score_universe([feat_zero_fr], cfg)["XRPUSDT"]
     # Positive funding during strong macro downtrend is gated to 0, so it cannot weaken the bearish score
     assert sc_pos["hold_score"] < -0.20
     assert math.isclose(sc_pos["hold_score"], sc_zero["hold_score"], abs_tol=1e-6)
@@ -136,12 +136,12 @@ async def test_paper_switch_and_live_observe(monkeypatch):
         "synced_at": datetime.now(timezone.utc).isoformat(),
         "account": {"totalMarginBalance": "500.00", "availableBalance": "500.00"},
         "configuration": {"dualSidePosition": False, "canTrade": True},
-        "shared_symbols": ["ETHUSDT", "BTCUSDT"],
-        "demo_symbols": ["ETHUSDT", "BTCUSDT"],
+        "shared_symbols": ["XRPUSDT", "BTCUSDT"],
+        "demo_symbols": ["XRPUSDT", "BTCUSDT"],
         "positions": [],
         "open_orders": [],
         "open_algos": [],
-        "symbol_config": [{"symbol": "ETHUSDT", "leverage": 2}],
+        "symbol_config": [{"symbol": "XRPUSDT", "leverage": 2}],
     }
     repo.save_snapshot(view)
     with repo.session_scope() as s:
@@ -178,12 +178,12 @@ async def test_paper_switch_and_live_observe(monkeypatch):
         }
         for d in range(10, 0, -1)
     ]
-    # Verify portfolio scoring produces bullish target for uptrending ETHUSDT
-    feat = fa_core.contract_features("ETHUSDT", bars_up, daily_up, end, now=stamp, buy_share=0.57, funding_rate=0.0001)
+    # Verify portfolio scoring produces bullish target for uptrending XRPUSDT
+    feat = fa_core.contract_features("XRPUSDT", bars_up, daily_up, end, now=stamp, buy_share=0.57, funding_rate=0.0001)
     assert feat is not None
     scored = fa_core.score_universe([feat], config("fa_corr_swing_12h_1x"))
-    assert scored["ETHUSDT"]["hold_score"] > 0.14
-    assert scored["ETHUSDT"]["entry_score"] > 0.0
+    assert scored["XRPUSDT"]["hold_score"] > 0.14
+    assert scored["XRPUSDT"]["entry_score"] > 0.0
     engine.dispose()
 
 
@@ -199,7 +199,7 @@ def test_unconfirmed_bars_rejected_and_malformed_peer_quotes_isolated():
         for i in range(300)
     ]
     # Legacy candles missing `closed=True` must never produce trading features
-    assert fa_core.contract_features("ETHUSDT", unconfirmed, [], end) is None
+    assert fa_core.contract_features("XRPUSDT", unconfirmed, [], end) is None
 
     engine = create_engine("sqlite://")
     from finance_analysis.crypto_strategy import simulation as sim
@@ -212,7 +212,7 @@ def test_unconfirmed_bars_rejected_and_malformed_peer_quotes_isolated():
     now = end + 20_000
     snaps = {
         "BADUSDT": {"symbol": "BADUSDT", "quote": {"price": "not-a-number", "timestamp": now}, "bars": [], "daily": []},
-        "ETHUSDT": {"symbol": "ETHUSDT", "quote": {"price": 2000.0, "timestamp": now}, "bars": [], "daily": []},
+        "XRPUSDT": {"symbol": "XRPUSDT", "quote": {"price": 2000.0, "timestamp": now}, "bars": [], "daily": []},
     }
     with sessionmaker(engine, autoflush=False).begin() as s:
         sim.advance_portfolio(s, "fa_corr_swing_12h_1x", snaps, now)

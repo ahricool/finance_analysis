@@ -22,14 +22,14 @@ from finance_analysis.stock_strategies.cn_raw_panel import (
 from finance_analysis.stock_strategies.engine import advance, initial_state
 from finance_analysis.stock_strategies.features import indicators
 from finance_analysis.stock_strategies.inputs import InputLoader
-from finance_analysis.stock_strategies.registry import definition
+from finance_analysis.stock_strategies.registry import HISTORICAL_STRATEGIES, definition
 from finance_analysis.stock_strategies.service import StockStrategyService
 from finance_analysis.stock_strategies.signals import decide
 from .helpers import inputs
 from .test_service_api import lock
 
 DUAL = definition("cn_dual20_r2_etf", "CN")
-ALL = definition("cn_allmarket_p60_n5", "CN")
+ALL = definition("cn_allmarket_p60_n5", "CN", HISTORICAL_STRATEGIES)
 DAY = date(2026, 12, 15)
 BENCH = "510300.SH"
 A, B, MAIN = "688001.SH", "301001.SZ", "600001.SH"
@@ -526,12 +526,13 @@ def test_large_cross_section_caps_ranked_stocks_and_funds_separately():
     assert [c["code"] for c in plan["candidates"]] == list(d.stocks[::-1][:40] + d.etfs[::-1][:10])
 
 
-def test_default_roster_only_advances_reviewed_cn_account(repository):
+def test_default_roster_advances_four_new_cn_accounts(repository):
     loader = raw_loader()
     service = StockStrategyService(repository, loader, lock_factory=lock)
-    result = service.run("CN", now=datetime(2026, 12, 15, 12, tzinfo=timezone.utc))
-    assert result["success"] == 1
-    assert repository.state(ALL, "CN")["last_date"] == DAY
+    result = service.run("CN", now=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
+    assert result["success"] == 4
+    assert repository.state(ALL, "CN") is None
+    assert repository.state(definition(ALL.key, "CN"), "CN")["last_date"] == date(2026, 12, 22)
     assert repository.state(DUAL, "CN") is None
     assert loader.repo.panel_calls == 0
     with pytest.raises(ValueError, match="未知策略"):

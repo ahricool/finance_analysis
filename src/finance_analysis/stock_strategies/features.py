@@ -89,6 +89,15 @@ def indicators(rows, sessions, *, raw_db=False):
         force=smooth((c.diff() * v).to_numpy(), 2, 2 / 3)[-1],
     )
     if raw_db:
+        returns = c.pct_change(fill_method=None)
+        result.update(
+            max_ret60=returns.rolling(60).max().iloc[-1],
+            overnight10=(frame.open / prev - c / frame.open).rolling(10).mean().iloc[-1],
+            returns=returns.to_numpy()[-126:],
+            vol60=returns.rolling(60).std().iloc[-1] * np.sqrt(252),
+            log126=np.log(c.to_numpy()[-126:]),
+            ranges=(h.where(valid).dropna().to_numpy()[-60:], lo.where(valid).dropna().to_numpy()[-60:]),
+        )
         result.update(raw_tail(c.to_numpy(), h.to_numpy(), lo.to_numpy(), amounts.to_numpy()))
 
     visible = c.iloc[-21:].to_numpy()
@@ -119,6 +128,9 @@ class DailyInputs:
     benchmark: str = ""
     provenance: dict = field(default_factory=dict)
     rotation: dict = field(default_factory=dict)
+    csi800_codes: tuple[str, ...] = ()
+    nasdaq100_codes: tuple[str, ...] = ()
+    safe_etfs: tuple[str, ...] = ()
 
     def stock_eligible(self, code):
         f = self.features.get(code, {})

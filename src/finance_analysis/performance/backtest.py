@@ -11,7 +11,7 @@ from .metrics import Trade
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 END = datetime(2026, 12, 9, 7, tzinfo=UTC)
-VERSION = "2026-12-11-codex-fa-1to20x-refactor/v3"
+VERSION = "2026-12-21-three-markets-4x3"
 
 
 @lru_cache(maxsize=8)

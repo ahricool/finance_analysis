@@ -13,10 +13,10 @@ from finance_analysis.paper_trade.strategies.fa_core_multiscale import WRAPPER_M
 
 
 @pytest.mark.parametrize("key,size,fixed,flex,dd", [
-    (DUAL_ALPHA_BETA, 10, 74.0084104261211, 490.45571084027364, 26.172862961932907),
-    (CORR_SWING, 15, 25.22960026597836, 180.51562488511883, 19.860482170375505),
-    (TURTLE, 5, 85.34176256813612, 89.37643286806598, 28.773026285006132),
-    (TRADFI, 10, 108.05089335782827, 956.0546493235993, 27.558395227206013),
+    (DUAL_ALPHA_BETA, 10, 59.87761685867121, 276.8972723102836, 22.750432572475088),
+    (CORR_SWING, 10, 57.40228889215331, 152.76561216033406, 17.214149581816695),
+    (TURTLE, 5, 65.81879595783597, 271.8640295895364, 25.125939722068193),
+    (TRADFI, 10, 117.97016277831922, 529.9907016440865, 22.20226880896259),
 ])
 def test_v3_catalog(key, size, fixed, flex, dd):
     preset = CATALOG[key]
@@ -41,11 +41,11 @@ def test_v3_catalog(key, size, fixed, flex, dd):
 def test_v3_receipt_and_winner_parameters():
     from finance_analysis.crypto_strategy import catalog
     receipt = Path(catalog.__file__).with_name("research_v2.json")
-    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "456d42936abcfb56365ad25685b8a65a0e92aa84b9e8de8eb2540742e6a81a5b"
-    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 3, CORR_SWING: 6, TURTLE: 2, TRADFI: 3}
-    for key, budget, mode in ((DUAL_ALPHA_BETA, .34, "B"), (CORR_SWING, .30, "B"),
-                              (TURTLE, .24, "A"), (TRADFI, .34, "A")):
-        start, full = (.10, .25) if key == TRADFI else (.05, .22)
+    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "2a6a292973e6ee2914ed01448087e8a57048296ba399c25c5ea118840f08ed5f"
+    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 3, CORR_SWING: 5.5, TURTLE: 2.5, TRADFI: 2.5}
+    for key, budget, mode in ((DUAL_ALPHA_BETA, .34, "B"), (CORR_SWING, .32, "B"),
+                              (TURTLE, .26, "A"), (TRADFI, .30, "A")):
+        start, full = (.04, .16) if key in (TRADFI,TURTLE) else (.05, .20 if key==CORR_SWING else .22)
         cfg = catalog.config(key)
         assert cfg["leverage_parameters"] == dict(risk_budget_sl=budget, brake_start=start, brake_full=full, brake_floor=.25)
         assert cfg["adjust_mode"] == mode
@@ -72,12 +72,12 @@ def test_liquidation_ceiling_symbol_limit_and_turtle_stages():
         assert flexible_leverage("BTCUSDT", d, score=1., threshold=.2) == safety_ceiling(d) == 0
     assert flexible_leverage("MUUSDT", .001, score=1., threshold=.2) == 10
     assert flexible_leverage("BTCUSDT", .001, score=.2, threshold=.2, risk_budget_sl=.04) == 3
-    def turtle(stage, **kwargs):
-        return turtle_leverage("BTCUSDT", .01, unit=stage, channel_strength=3.6, drawdown=0., **kwargs)
-    assert [turtle(i) for i in (1, 2, 3)] == [2, 3, 4]
-    assert turtle(3, basis_distance=.20) == 2
-    assert turtle(3, basis_distance=.5) == 0
-    assert turtle(3, risk_budget_sl=.34) == 6
+    def turtle(**kwargs):
+        return turtle_leverage("BTCUSDT", .01, channel_strength=3.6, drawdown=0., **kwargs)
+    assert turtle() == 20
+    assert turtle(basis_distance=.20) == 2
+    assert turtle(basis_distance=.5) == 0
+    assert turtle(sizing_distance=.10) == 3
 
 
 @pytest.mark.parametrize("side", [1, -1])

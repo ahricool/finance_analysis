@@ -23,7 +23,7 @@ def _prod_session_factory(engine):
     return sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
 
 
-def _init_sim_schema(engine, symbols=("BTCUSDT", "ETHUSDT", "NVDAUSDT", "SOXLUSDT", "XAUUSDT", "CLUSDT", "SOLUSDT")):
+def _init_sim_schema(engine, symbols=("BTCUSDT", "ETHUSDT", "NVDAUSDT", "SOXLUSDT", "XAUUSDT", "CLUSDT", "SOLUSDT", "XRPUSDT", "XAGUSDT")):
     for model in (FuturesContract, FuturesMetricSample, SimulationAccount, SimulationTrade):
         model.__table__.create(engine)
     with Session(engine) as session, session.begin():
@@ -213,6 +213,7 @@ def test_swing_portfolio_ratchet_and_slot_cap():
         sim.advance_portfolio(session, sim.CORR_SWING, snapshots_peak, t_after_close)
         btc_pos = session.scalar(select(SimulationTrade).where(
             SimulationTrade.strategy == sim.CORR_SWING, SimulationTrade.symbol == "BTCUSDT",
+            SimulationTrade.closed.is_(None),
         ))
         assert btc_pos.stage == 2
 
@@ -232,6 +233,7 @@ def test_swing_portfolio_ratchet_and_slot_cap():
         sim.advance_portfolio(session, sim.CORR_SWING, snapshots_retrace, t_after_close + 5000)
         btc_pos = session.scalar(select(SimulationTrade).where(
             SimulationTrade.strategy == sim.CORR_SWING, SimulationTrade.symbol == "BTCUSDT",
+            SimulationTrade.reason == "RATCHET_TRAIL",
         ))
         assert btc_pos.closed == t_after_close + 5000
         assert btc_pos.reason == "RATCHET_TRAIL"
@@ -296,7 +298,7 @@ def test_overview_uses_latest_mark_and_keeps_idle_presets(monkeypatch):
     response = TestClient(app).get("/crypto/simulation")
     assert response.status_code == 200
     by_key = {item["strategy"]: item for item in response.json()["items"]}
-    assert set(by_key) == {sim.DUAL_ALPHA_BETA, sim.TRADFI}
+    assert set(by_key) == set(sim.CATALOG)
 
     idle = by_key[sim.DUAL_ALPHA_BETA]
     assert idle["status"] == "WAITING" and idle["equity"] is None and idle["trades"] == []
@@ -316,7 +318,7 @@ def test_autoflush_false_same_tick_and_restart_window_stop_cooldown():
     end0 = 21_000 * 720 * sim.MINUTE
     snaps0 = {
         "BTCUSDT": _make_trending_snapshot("BTCUSDT", end0, side=1, base=100.0, slope=0.00007),
-        "ETHUSDT": _make_trending_snapshot("ETHUSDT", end0, side=1, base=200.0, slope=0.00006),
+        "XRPUSDT": _make_trending_snapshot("XRPUSDT", end0, side=1, base=200.0, slope=0.00006),
     }
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, snaps0, end0 + 20_000)
@@ -324,10 +326,10 @@ def test_autoflush_false_same_tick_and_restart_window_stop_cooldown():
     # Window 1 (`end1`): BTC crashes on live quote at `end1 + 20_000` (same tick as rebalance!) while bars < end1 stayed bullish
     end1 = end0 + 720 * sim.MINUTE
     btc_bull = _make_trending_snapshot("BTCUSDT", end1, side=1, base=100.0, slope=0.00007)
-    eth_bull = _make_trending_snapshot("ETHUSDT", end1, side=1, base=200.0, slope=0.00006)
+    eth_bull = _make_trending_snapshot("XRPUSDT", end1, side=1, base=200.0, slope=0.00006)
     snaps1 = {
         "BTCUSDT": {**btc_bull, "quote": {"price": 85.0, "timestamp": end1 + 20_000, "funding_rate": 0.0001}},
-        "ETHUSDT": eth_bull,
+        "XRPUSDT": eth_bull,
     }
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, snaps1, end1 + 20_000)
@@ -345,20 +347,20 @@ def test_autoflush_false_same_tick_and_restart_window_stop_cooldown():
     with ProdSession() as session, session.begin():
         eth_open = session.scalar(select(SimulationTrade).where(
             SimulationTrade.strategy == sim.CORR_SWING,
-            SimulationTrade.symbol == "ETHUSDT",
+            SimulationTrade.symbol == "XRPUSDT",
             SimulationTrade.closed.is_(None),
         ))
         crash_px = float(eth_open.entry) * 0.85
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, {
-            "ETHUSDT": {"symbol": "ETHUSDT", "quote": {"price": crash_px, "timestamp": end2 + 5_000}, "bars": [], "daily": []},
+            "XRPUSDT": {"symbol": "XRPUSDT", "quote": {"price": crash_px, "timestamp": end2 + 5_000}, "bars": [], "daily": []},
         }, end2 + 5_000)
 
     snaps2_rebalance = {
-        "ETHUSDT": _make_trending_snapshot("ETHUSDT", end2, side=1, base=200.0, slope=0.00007),
+        "XRPUSDT": _make_trending_snapshot("XRPUSDT", end2, side=1, base=200.0, slope=0.00007),
         "XAUUSDT": _make_trending_snapshot("XAUUSDT", end2, side=1, base=2500.0, slope=0.00007),
     }
-    snaps2_rebalance["ETHUSDT"]["quote"]["timestamp"] = end2 + 25_000
+    snaps2_rebalance["XRPUSDT"]["quote"]["timestamp"] = end2 + 25_000
     snaps2_rebalance["XAUUSDT"]["quote"]["timestamp"] = end2 + 25_000
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, snaps2_rebalance, end2 + 25_000)
@@ -367,7 +369,7 @@ def test_autoflush_false_same_tick_and_restart_window_stop_cooldown():
         open_syms = set(session.scalars(select(SimulationTrade.symbol).where(
             SimulationTrade.strategy == sim.CORR_SWING, SimulationTrade.closed.is_(None),
         )))
-        assert "ETHUSDT" not in open_syms
+        assert "XRPUSDT" not in open_syms
         assert "XAUUSDT" in open_syms
 
 
@@ -440,15 +442,15 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
     btc_snap["quote"] = {"price": 110.0, "timestamp": now1, "funding_rate": 0.0001}
     xau_snap = _make_trending_snapshot("XAUUSDT", end1, side=1, base=2000.0, slope=0.00007)
     xau_snap["quote"] = {"price": 2000.0, "timestamp": now1, "funding_rate": 0.0001}
-    # ETHUSDT is held and has a fresh quote, but its minute bars are missing (`bars=[]`) -> unscoreable!
+    # XRPUSDT is held and has a fresh quote, but its minute bars are missing (`bars=[]`) -> unscoreable!
     eth_unscoreable = {
-        "symbol": "ETHUSDT",
+        "symbol": "XRPUSDT",
         "quote": {"price": 210.0, "timestamp": now1, "funding_rate": 0.0001},
         "bars": [],
         "daily": [],
     }
-    # SOLUSDT is held, has complete bars, and will receive target weight 0.0 -> genuine TREND_EXIT
-    sol_snap = _make_trending_snapshot("SOLUSDT", end1, side=1, base=50.0, slope=0.00005)
+    # XAGUSDT is held, has complete bars, and will receive target weight 0.0 -> genuine TREND_EXIT
+    sol_snap = _make_trending_snapshot("XAGUSDT", end1, side=1, base=50.0, slope=0.00005)
     sol_snap["quote"] = {"price": 52.0, "timestamp": now1, "funding_rate": 0.0}
 
     with ProdSession() as session, session.begin():
@@ -459,16 +461,29 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
         # BTC held at 40% ($400 entry -> 4 units @ 100, now worth $440 at px=110)
         btc_prof = sim.fa_core.exit_profile(0.03, sim.config(sim.CORR_SWING), D("100"),
                                             entry_time=end1 - 100_000, signed_quantity=D("4"))
-        session.add(SimulationTrade(
-            strategy=sim.CORR_SWING, symbol="BTCUSDT", opened=end1 - 100_000,
-            quantity=D("4"), entry=D("100"), stage=1,
-            profile={**btc_prof, "peak_price": "112", "stop_price": "101.05", "mark_price": "100", "mark_time": end1 - 50_000},
-        ))
+        session.add(
+            SimulationTrade(
+                strategy=sim.CORR_SWING,
+                symbol="BTCUSDT",
+                opened=end1 - 100_000,
+                quantity=D("4"),
+                entry=D("100"),
+                stage=1,
+                profile={
+                    **btc_prof,
+                    "tp1_done": True,
+                    "peak_price": "112",
+                    "stop_price": "101.05",
+                    "mark_price": "100",
+                    "mark_time": end1 - 50_000,
+                },
+            )
+        )
         # ETH held at $100 (0.5 units @ 200, now worth $105 at px=210), missing bars -> must NOT be closed!
         eth_prof = sim.fa_core.exit_profile(0.03, sim.config(sim.CORR_SWING), D("200"),
                                             entry_time=end1 - 100_000, signed_quantity=D("0.5"))
         session.add(SimulationTrade(
-            strategy=sim.CORR_SWING, symbol="ETHUSDT", opened=end1 - 100_000,
+            strategy=sim.CORR_SWING, symbol="XRPUSDT", opened=end1 - 100_000,
             quantity=D("0.5"), entry=D("200"), stage=0,
             profile={**eth_prof, "mark_price": "200", "mark_time": end1 - 50_000},
         ))
@@ -476,7 +491,7 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
         sol_prof = sim.fa_core.exit_profile(0.03, sim.config(sim.CORR_SWING), D("50"),
                                             entry_time=end1 - 100_000, signed_quantity=D("2"))
         session.add(SimulationTrade(
-            strategy=sim.CORR_SWING, symbol="SOLUSDT", opened=end1 - 100_000,
+            strategy=sim.CORR_SWING, symbol="XAGUSDT", opened=end1 - 100_000,
             quantity=D("2"), entry=D("50"), stage=0,
             profile={**sol_prof, "mark_price": "50", "mark_time": end1 - 50_000},
         ))
@@ -492,17 +507,17 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, {
             "BTCUSDT": btc_snap,
-            "ETHUSDT": eth_unscoreable,
-            "SOLUSDT": sol_snap,
+            "XRPUSDT": eth_unscoreable,
+            "XAGUSDT": sol_snap,
             "XAUUSDT": xau_snap,
         }, now1)
 
     with ProdSession() as session:
         acct = session.get(SimulationAccount, sim.CORR_SWING)
         eth_row = session.scalar(select(SimulationTrade).where(
-            SimulationTrade.symbol == "ETHUSDT", SimulationTrade.closed.is_(None),
+            SimulationTrade.symbol == "XRPUSDT", SimulationTrade.closed.is_(None),
         ))
-        sol_row = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "SOLUSDT"))
+        sol_row = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "XAGUSDT"))
         btc_open = session.scalar(select(SimulationTrade).where(
             SimulationTrade.symbol == "BTCUSDT", SimulationTrade.closed.is_(None),
         ))
@@ -523,7 +538,7 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
         unreal = sum(t.quantity * (D(t.profile["mark_price"]) - t.entry) for t in open_all)
         assert abs((sim.INITIAL_EQUITY + acct.realized + unreal) - D("1049")) < D("1e-6")
 
-    # Next 12h boundary: test ADD (5% -> 40%) on BTCUSDT at px = 115, verifying weighted-average entry & stop preservation
+    # Next 12h boundary: a protected leg must reject the requested increase from 5% to 40%.
     end2 = end1 + 720 * sim.MINUTE
     now2 = end2 + 20_000
     btc_snap2 = _make_trending_snapshot("BTCUSDT", end2, side=1, base=105.0, slope=0.00007)
@@ -532,7 +547,7 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, {
             "BTCUSDT": btc_snap2,
-            "ETHUSDT": {**eth_unscoreable, "quote": {"price": 210.0, "timestamp": now2}},
+            "XRPUSDT": {**eth_unscoreable, "quote": {"price": 210.0, "timestamp": now2}},
             "XAUUSDT": {**xau_snap, "bars": _make_trending_snapshot("XAUUSDT", end2, side=1, base=2000.0)["bars"],
                         "quote": {"price": 2000.0, "timestamp": now2}},
         }, now2)
@@ -542,8 +557,8 @@ def test_portfolio_weight_rebalance_trim_add_and_unscoreable_incumbent_preserved
         btc_scaled = session.scalar(select(SimulationTrade).where(
             SimulationTrade.symbol == "BTCUSDT", SimulationTrade.closed.is_(None),
         ))
-        assert btc_scaled.quantity * D("115") > D("400")
-        assert D("100") < btc_scaled.entry < D("115")
+        assert abs(btc_scaled.quantity - expected_btc_qty) < D("1e-8")
+        assert btc_scaled.entry == D("100")
         assert D(btc_scaled.profile["stop_price"]) >= D("101.05")
         open_all2 = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_(None))))
         gross2 = sum(abs(t.quantity) * D(t.profile["mark_price"]) for t in open_all2)
@@ -597,7 +612,7 @@ def test_sim_prefill_peak_ignored_climax_monotonic_long_short_and_regressed_quot
 
     with ProdSession() as session:
         btc = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "BTCUSDT"))
-        assert btc.closed is None and btc.stage == 0 and D(btc.profile["peak_price"]) == D("100")
+        assert btc.closed is None and btc.stage == 0 and D(btc.profile["peak_price"]) == D("101")
 
     # Review #11: Regressed quote (`opened + 2_000 < opened + 5_000`) at crash price 70.0 (within 15s of `opened + 10_000`)
     # MUST be rejected by ALL execution paths (neither STOP_LOSS nor MAX_LOSS may trigger!)
@@ -616,7 +631,7 @@ def test_sim_prefill_peak_ignored_climax_monotonic_long_short_and_regressed_quot
     # and the SECOND bar (`end + MINUTE`) already pulled back (`116` / `166`), PLUS 24*15m climax history (`meso_ext >= 3.2`).
     climax_long_bars = []
     climax_short_bars = []
-    base_start = end + 2 * sim.MINUTE - 360 * sim.MINUTE
+    base_start = end + 3 * sim.MINUTE - 360 * sim.MINUTE
     for i in range(358):
         ts = base_start + i * sim.MINUTE
         climax_long_bars.append({
@@ -628,14 +643,14 @@ def test_sim_prefill_peak_ignored_climax_monotonic_long_short_and_regressed_quot
             "volume": 5.0, "turnover": 1000.0, "closed": True,
         })
     climax_long_bars.extend([
-        {"timestamp": end, "open": 100.0, "high": 120.5, "low": 100.0, "close": 120.0, "volume": 20.0, "turnover": 2400.0, "closed": True},
-        {"timestamp": end + sim.MINUTE, "open": 120.0, "high": 120.0, "low": 115.5, "close": 116.0, "volume": 20.0, "turnover": 2320.0, "closed": True},
+        {"timestamp": end + sim.MINUTE, "open": 100.0, "high": 120.5, "low": 100.0, "close": 120.0, "volume": 20.0, "turnover": 2400.0, "closed": True},
+        {"timestamp": end + 2 * sim.MINUTE, "open": 120.0, "high": 120.0, "low": 115.5, "close": 116.0, "volume": 20.0, "turnover": 2320.0, "closed": True},
     ])
     climax_short_bars.extend([
-        {"timestamp": end, "open": 200.0, "high": 200.0, "low": 159.5, "close": 160.0, "volume": 20.0, "turnover": 3200.0, "closed": True},
-        {"timestamp": end + sim.MINUTE, "open": 160.0, "high": 166.5, "low": 160.0, "close": 166.0, "volume": 20.0, "turnover": 3320.0, "closed": True},
+        {"timestamp": end + sim.MINUTE, "open": 200.0, "high": 200.0, "low": 159.5, "close": 160.0, "volume": 20.0, "turnover": 3200.0, "closed": True},
+        {"timestamp": end + 2 * sim.MINUTE, "open": 160.0, "high": 166.5, "low": 160.0, "close": 166.0, "volume": 20.0, "turnover": 3320.0, "closed": True},
     ])
-    t_eval = end + 2 * sim.MINUTE + 5_000
+    t_eval = end + 3 * sim.MINUTE + 5_000
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, {
             "BTCUSDT": {"symbol": "BTCUSDT", "quote": {"price": 116.5, "timestamp": t_eval}, "bars": climax_long_bars, "daily": []},
@@ -645,20 +660,20 @@ def test_sim_prefill_peak_ignored_climax_monotonic_long_short_and_regressed_quot
     with ProdSession() as session:
         btc = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "BTCUSDT"))
         nvda = session.scalar(select(SimulationTrade).where(SimulationTrade.symbol == "NVDAUSDT"))
-        # Intermediate peaks (120.0 & 160.0) were captured despite not being the final bar!
-        assert btc.stage == 2 and D(btc.profile["peak_price"]) == D("120")
-        assert nvda.stage == 2 and D(nvda.profile["peak_price"]) == D("160")
+        # Intermediate peaks (120.5 & 159.5) were captured despite not being the final bar!
+        assert btc.stage == 2 and D(btc.profile["peak_price"]) == D("120.5")
+        assert nvda.stage == 2 and D(nvda.profile["peak_price"]) == D("159.5")
         # Climax tightens the 2.8R trail to 70% of its normal distance.
         btc_climax_stop = D(btc.profile["stop_price"])
         nvda_climax_stop = D(nvda.profile["stop_price"])
         assert btc_climax_stop > D("112.8")
-        assert nvda_climax_stop < D("170")
+        assert nvda_climax_stop == D("171.26")
 
     # Restart with marks that only breach the persisted, tighter climax stops.
     with ProdSession() as session, session.begin():
         sim.advance_portfolio(session, sim.CORR_SWING, {
             "BTCUSDT": {"symbol": "BTCUSDT", "quote": {"price": 112.5, "timestamp": t_eval + 5_000}, "bars": [], "daily": []},
-            "NVDAUSDT": {"symbol": "NVDAUSDT", "quote": {"price": 170.0, "timestamp": t_eval + 5_000}, "bars": [], "daily": []},
+            "NVDAUSDT": {"symbol": "NVDAUSDT", "quote": {"price": 172.0, "timestamp": t_eval + 5_000}, "bars": [], "daily": []},
         }, t_eval + 5_000)
 
     with ProdSession() as session:
@@ -746,7 +761,7 @@ def _channel_snapshot(end, side, price, *, minute=True):
     return {"daily": daily, "quote": {"price": price, "timestamp": end + 1000}, "bars": [bar] if minute else []}
 
 
-def test_turtle_long_and_short_pyramids_restart_stop_and_latch():
+def test_turtle_long_and_short_pyramids_restart_stop_and_reentry():
     from finance_analysis.contracts.metrics import DAY
 
     engine = create_engine("sqlite://")
@@ -763,18 +778,18 @@ def test_turtle_long_and_short_pyramids_restart_stop_and_latch():
             sim.advance_portfolio(session, sim.TURTLE, snaps, end + 2000)
             trades = list(session.scalars(select(SimulationTrade).order_by(SimulationTrade.symbol)))
             assert [t.symbol for t in trades] == ["BTCUSDT", "ETHUSDT"]
-            assert all(t.profile["units"] == min(3, index + 1) for t in trades)
+            assert [t.profile["units"] for t in trades] == [min(index + 1, 2)] * 2, (index, [t.profile for t in trades])
             assert trades[0].quantity > 0 > trades[1].quantity
-            assert all(abs(t.quantity) * D(t.profile["mark_price"]) <= 360 for t in trades)
+            assert all(abs(t.quantity) * D(t.profile["mark_price"]) <= 500 for t in trades)
     with sessions.begin() as session:
         for trade in session.scalars(select(SimulationTrade)):
             side = 1 if trade.quantity > 0 else -1
-            assert D(trade.profile["stop_price"]) == D(100 - 2 * side)
-    # Cross each existing stop with no daily or minute data. Keep the prior edge latched through restart.
+            assert D(trade.profile["stop_price"]) == D(100-4*side)
+    # Cross each existing stop with no daily or minute data. A new breakout can enter on a later bar.
     end += sim.MINUTE
     with sessions.begin() as session:
         sim.advance_portfolio(session, sim.TURTLE, {
-            sym: {"quote": {"price": price, "timestamp": end}} for sym, price in [("BTCUSDT", 97), ("ETHUSDT", 103)]
+            sym: {"quote": {"price": price, "timestamp": end}} for sym, price in [("BTCUSDT", 95), ("ETHUSDT", 105)]
         }, end)
     for index, price in enumerate((102, 98, 102)):
         end += sim.MINUTE
@@ -785,7 +800,7 @@ def test_turtle_long_and_short_pyramids_restart_stop_and_latch():
             assert len(closed) == 2 and all(t.reason == "CHANNEL_STOP" for t in closed)
             assert abs(session.get(SimulationAccount, sim.TURTLE).realized - sum(t.profit for t in closed)) < D("1e-8")
             positions = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_(None))))
-            assert len(positions) == int(index == 2)
+            assert len(positions) == 1
 
 
 def test_turtle_ignores_incomplete_days_minutes_and_pre_signal_quotes():
@@ -1054,7 +1069,7 @@ def _open_tradfi(session, monkeypatch, side, risk):
 @pytest.mark.parametrize("risk", [.007, .0085, .0099, .01, .13])
 def test_tradfi_initial_protection_on_next_mark(tradfi_session, monkeypatch, side, risk):
     account, trade = _open_tradfi(tradfi_session, monkeypatch, side, risk)
-    stop = 100 * (1 - side * 2 * D(str(risk)))
+    stop = 100 * (1 - side * min(D(".06"), 2 * D(str(risk))))
     assert D(trade.profile["stop_price"]) == stop
     now = trade.opened + 5000
     quote = {"price": str(stop - side * D(".01")), "timestamp": now}
@@ -1082,7 +1097,7 @@ def test_tradfi_closed_peaks_tighten_only_stops(tradfi_session, monkeypatch, sid
         _tradfi_tick(tradfi_session, now, {"QQQUSDT": snap})
         assert trade.stage == stage and D(trade.profile["peak_price"]) == peak
         assert "meso_ext" not in trade.profile
-        stop = 100 + side * D(".75") * D(".35") if stage == 1 else peak * (1 - side * D(".0075") * D("1.8"))
+        stop = 100 + side * D(".75") * D(".35") if stage == 1 else peak - side * D(".75") * D("1.8")
         assert D(trade.profile["stop_price"]) == stop and side * (stop - previous) > 0
         assert account.allocation["revision"] == revision
         assert account.allocation["targets"]["QQQUSDT"] == {**target, "stop_price": trade.profile["stop_price"]}
@@ -1097,7 +1112,7 @@ def test_tradfi_closed_peaks_tighten_only_stops(tradfi_session, monkeypatch, sid
 @pytest.mark.parametrize("reason", ["INITIAL_STOP", "RATCHET_LOCK", "RATCHET_TRAIL"])
 def test_tradfi_waiting_tick_protects_then_blocks_reentry_for_240_minutes(tradfi_session, monkeypatch, reason):
     assert sim.config(sim.TRADFI)["cooldown_minutes"] == 240
-    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, .0075)
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, 0.0075)
     end = TRADFI_END + 4 * HOUR
     now = end + 15_000
     high, mark = {"INITIAL_STOP": (100, 98), "RATCHET_LOCK": (102, 100), "RATCHET_TRAIL": (103, 101)}[reason]
@@ -1112,14 +1127,14 @@ def test_tradfi_waiting_tick_protects_then_blocks_reentry_for_240_minutes(tradfi
         assert bool(account.allocation["targets"]) == (window == 2)
 
 
-@pytest.mark.parametrize("hold,reason", [(-.10, None), (-.101, "TREND_EXIT"), (None, "OPPOSITE_SIGNAL")])
+@pytest.mark.parametrize("hold,reason", [(-0.10, None), (-0.101, "TREND_EXIT"), (None, "OPPOSITE_SIGNAL")])
 def test_tradfi_incumbent_threshold_and_reversal(tradfi_session, monkeypatch, hold, reason):
-    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, .0075)
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, 0.0075)
     now = TRADFI_END + 4 * HOUR + 20_000
     snap = _tradfi_snapshot(now, side=-1)
     if hold is not None:
         signal = sim.tradfi_trend_recovery.features("QQQUSDT", snap["hourly"], now - 20_000)
-        signal.update(hold_score=hold, allow_entry=False, entry_score=0.)
+        signal.update(hold_score=hold, allow_entry=False, entry_score=0.0)
         monkeypatch.setattr(sim.tradfi_trend_recovery, "features", lambda *args: signal)
     _tradfi_tick(tradfi_session, now, {"QQQUSDT": snap})
     assert account.decision == now - 20_000 and trade.reason == reason
@@ -1132,7 +1147,7 @@ def test_tradfi_incumbent_threshold_and_reversal(tradfi_session, monkeypatch, ho
 
 
 def test_tradfi_second_seat_preserves_first_quantity_leverage_and_lock(tradfi_session, monkeypatch):
-    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, .02)
+    account, trade = _open_tradfi(tradfi_session, monkeypatch, 1, 0.02)
     original = account.allocation["targets"]["QQQUSDT"]
     quantity = trade.quantity
     now = TRADFI_END + sim.MINUTE + 5000
@@ -1156,29 +1171,48 @@ def test_m02_holding_reprices_on_12h_boundary_and_only_resizes_at_deadband(monke
     symbol = "BTCUSDT"
     end = 22_000 * 720 * sim.MINUTE
     opened = end - sim.MINUTE
-    choices = iter([(3, .14), (3, .15333334), (3, .14)])
+    choices = iter([(3, 0.14), (3, 0.15333334), (3, 0.14)])
+
     def choose(scored, incumbents, settings, **kwargs):
         assert incumbents == {symbol: 1}
         assert kwargs["held_distances"][symbol] > 0
         level, weight = next(choices)
         kwargs["leverages"][symbol] = level
         return {symbol: weight}
+
     monkeypatch.setattr(sim.fa_core, "select_portfolio", choose)
     with sessions.begin() as session:
-        account = SimulationAccount(strategy=sim.CORR_SWING, started=opened, evaluated=opened,
-                                    realized=D(0), status="RUNNING")
-        profile = sim.fa_core.exit_profile(.03, sim.config(sim.CORR_SWING), D(100),
-                                           entry_time=opened, signed_quantity=D(2))
-        session.add_all([account, SimulationTrade(strategy=sim.CORR_SWING, symbol=symbol, opened=opened,
-                         quantity=D(2), entry=D(100), stage=0, profile={
-                             **profile, "mark_price": "100", "mark_time": opened, "leverage": 2,
-                         })])
+        account = SimulationAccount(
+            strategy=sim.CORR_SWING, started=opened, evaluated=opened, realized=D(0), status="RUNNING"
+        )
+        profile = sim.fa_core.exit_profile(
+            0.03, sim.config(sim.CORR_SWING), D(100), entry_time=opened, signed_quantity=D(2)
+        )
+        session.add_all(
+            [
+                account,
+                SimulationTrade(
+                    strategy=sim.CORR_SWING,
+                    symbol=symbol,
+                    opened=opened,
+                    quantity=D(2),
+                    entry=D(100),
+                    stage=0,
+                    profile={
+                        **profile,
+                        "mark_price": "100",
+                        "mark_time": opened,
+                        "leverage": 2,
+                    },
+                ),
+            ]
+        )
         sim.publish_allocation(session, sim.CORR_SWING, opened)
     for i, expected_units in enumerate([D(4), D("4.6000002"), D("4.6000002")]):
         boundary = end + i * 720 * sim.MINUTE
         now = boundary + 20_000
-        snap = _make_trending_snapshot(symbol, boundary, slope=0.)
-        snap["quote"] = {"price": 100., "timestamp": now}
+        snap = _make_trending_snapshot(symbol, boundary, slope=0.0)
+        snap["quote"] = {"price": 100.0, "timestamp": now}
         with sessions.begin() as session:
             sim.advance_portfolio(session, sim.CORR_SWING, {symbol: snap}, now)
             sim.publish_allocation(session, sim.CORR_SWING, now)
@@ -1205,13 +1239,141 @@ def test_first_v3_m02_publication_preserves_legacy_holding_instruction():
     symbol = "BTCUSDT"
     with _prod_session_factory(engine).begin() as session:
         target = {"weight": ".2", "leverage": 2, "price": "100", "stop_price": "95", "qty_revision": 100}
-        account = SimulationAccount(strategy=sim.CORR_SWING, started=50, decision=100, evaluated=200,
-                                    realized=D(0), status="RUNNING", allocation={
-                                        "revision": 100, "decision": 100, "quantities": {symbol: "2"}, "targets": {symbol: target}})
-        session.add_all([account, SimulationTrade(strategy=sim.CORR_SWING, symbol=symbol, opened=100,
-                         quantity=D(2), entry=D(100), stage=0, profile={
-                             "stop_price": "95", "mark_price": "101", "leverage": 2,
-                         })])
+        account = SimulationAccount(
+            strategy=sim.CORR_SWING,
+            started=50,
+            decision=100,
+            evaluated=200,
+            realized=D(0),
+            status="RUNNING",
+            allocation={"revision": 100, "decision": 100, "quantities": {symbol: "2"}, "targets": {symbol: target}},
+        )
+        session.add_all(
+            [
+                account,
+                SimulationTrade(
+                    strategy=sim.CORR_SWING,
+                    symbol=symbol,
+                    opened=100,
+                    quantity=D(2),
+                    entry=D(100),
+                    stage=0,
+                    profile={
+                        "stop_price": "95",
+                        "mark_price": "101",
+                        "leverage": 2,
+                    },
+                ),
+            ]
+        )
         sim.publish_allocation(session, sim.CORR_SWING, 200)
         assert account.allocation["flexible_targets"][symbol] == target
+    engine.dispose()
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_turtle_funding_blocks_crowding_and_persists_partial(side):
+    from finance_analysis.contracts.metrics import DAY
+
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    sessions = _prod_session_factory(engine)
+    day = 365 * DAY
+    symbol = "BTCUSDT"
+    end = day + sim.MINUTE
+    snap = _channel_snapshot(end, side, 100 + side * 2)
+    snap["funding_history"] = [dict(timestamp=t, rate=side * 0.0002) for t in range(day - 8 * DAY, day, 8 * HOUR)]
+    with sessions.begin() as session:
+        sim.advance_portfolio(session, sim.TURTLE, {symbol: snap}, end + 1000)
+        assert not session.scalar(select(SimulationTrade))
+    end += sim.MINUTE
+    snap = _channel_snapshot(end, side, 100 + side * 2)
+    snap["funding_history"] = [dict(timestamp=day, rate=side * 0.001)]
+    with sessions.begin() as session:
+        sim.advance_portfolio(session, sim.TURTLE, {symbol: snap}, end + 1000)
+        sim.publish_allocation(session, sim.TURTLE, end + 1000)
+        trade = session.scalar(select(SimulationTrade))
+        assert trade.profile["units"] == 1
+        original = D(trade.profile["flex_units"])
+    price = 100 + side * 14
+    for offset in (5000, 10000):
+        now = end + offset
+        with sessions.begin() as session:
+            snap["quote"] = dict(price=price, timestamp=now)
+            sim.advance_portfolio(session, sim.TURTLE, {symbol: snap}, now)
+            sim.publish_allocation(session, sim.TURTLE, now)
+            account = session.get(SimulationAccount, sim.TURTLE)
+            assert D(account.signal_state["flex_wallet"]) == 1000 + abs(original) * D(".4") * 12
+            for prefix in ("", "flexible_"):
+                target = account.allocation[prefix + "targets"][symbol]
+                assert target["guarded"] and float(target["reduce_fraction"]) == pytest.approx(0.4)
+            assert len(list(session.scalars(select(SimulationTrade)))) == 2
+
+
+def test_turtle_flexible_margin_stress_does_not_cross_liquidate_fixed():
+    from finance_analysis.crypto_strategy.turtle import _margin_breached
+
+    trade = SimulationTrade(
+        symbol="BTCUSDT", quantity=D(5), entry=D(100), profile=dict(mark_price="100", flex_units="22", leverage=5)
+    )
+    prices = {trade.symbol: D(54)}
+    assert not _margin_breached({trade.symbol: trade}, D(1000), prices)
+    assert _margin_breached({trade.symbol: trade}, D(1000), prices, flexible=True)
+    assert trade.profile["isolated_touch"]
+
+
+@pytest.mark.parametrize("fresh_beta", [True, False], ids=["beta-entry", "alpha-tp1"])
+def test_dual_guard_tracks_same_side_sleeves_on_trades_and_stop_updates(fresh_beta):
+    from finance_analysis.crypto_strategy.execution import order_delta
+
+    engine = create_engine("sqlite://")
+    _init_sim_schema(engine)
+    symbol = "BTCUSDT"
+    strategy = sim.DUAL_ALPHA_BETA
+    rule = {"filters": [{"filterType": "LOT_SIZE", "stepSize": ".001"}]}
+    alpha = dict(qty="1", leverage=1, mark_px="100", stop_px="95", stage=int(fresh_beta))
+    beta = dict(qty="1", leverage=1, mark_px="100", stop_px="90", stage=0)
+    with _prod_session_factory(engine).begin() as session:
+        account = SimulationAccount(strategy=strategy, started=100, realized=D(0), status="RUNNING")
+        trade = SimulationTrade(strategy=strategy, symbol=symbol, opened=100, entry=D(100), profile={})
+        session.add_all([account, trade])
+
+        def publish(now, include_beta=True):
+            sleeves = {
+                "alpha": {"positions": {symbol: dict(alpha)}},
+                "beta": {"positions": {symbol: dict(beta)} if include_beta else {}},
+            }
+            account.signal_state = {"sleeves": sleeves}
+            account.evaluated = now
+            trade.quantity = D(alpha["qty"]) + (D(beta["qty"]) if include_beta else 0)
+            sim.dual_alpha_beta._apply_fill_events_to_net_trades(session, account, [trade], [], sleeves, {}, now)
+            sim.publish_allocation(session, strategy, now)
+            return [account.allocation[k][symbol] for k in ("targets", "flexible_targets")]
+
+        initial = publish(100, include_beta=not fresh_beta)
+        assert all(t.get("guarded", False) == fresh_beta for t in initial)
+        if not fresh_beta:
+            alpha.update(qty=".6", stage=1, tp1_time=200, tp1_done=True)
+        for target in publish(200):
+            assert "guarded" not in target
+            assert D(target.get("reduce_fraction", 0)) == (0 if fresh_beta else D(".2"))
+            delta, reducing, _ = order_delta(
+                D(1),
+                D(target["weight"]),
+                sim.INITIAL_EQUITY,
+                D(100),
+                rule,
+                1,
+                guarded=target.get("guarded"),
+                reduce_fraction=target.get("reduce_fraction"),
+            )
+            assert (delta, reducing) == ((1, False) if fresh_beta else (D("-.2"), True))
+
+        beta.update(stop_px="92")
+        assert all("guarded" not in t for t in publish(300))
+        beta.update(stop_px="94", stage=1)
+        assert all(t["guarded"] for t in publish(400))
+        assert account.allocation["revision"] == 200
+        beta.update(qty=".6", tp1_done=True, tp1_time=500)
+        assert all(t["guarded"] for t in publish(500))
     engine.dispose()

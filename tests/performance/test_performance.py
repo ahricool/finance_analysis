@@ -1,3 +1,5 @@
+import csv
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -88,7 +90,20 @@ def test_metrics_mid_window_costs_and_attribution():
 @pytest.mark.parametrize("strategy", list(CATALOG))
 @pytest.mark.parametrize("mode", ["fixed", "flexible"])
 def test_audited_research(strategy, mode):
+    expected = {
+        DUAL_ALPHA_BETA: (445, 1044),
+        "tradfi_trend_recovery_4h_1x": (188, 188),
+        "fa_corr_swing_12h_1x": (904, 563),
+        "turtle_border_pyramid_1x": (107, 111),
+    }
+    path = Path(backtest.__file__).parent / "ledgers" / f"{strategy}-{mode}.csv"
+    with path.open(encoding="utf-8") as file:
+        reader = csv.reader(file)
+        assert next(reader) == ("opened closed symbol quantity entry exit gross fee funding slippage "
+                                "mfe mae leverage entry_reason exit_reason regime").split()
+        assert all(len(r) == 16 for r in reader)
     rows = backtest.ledger(strategy, mode)
+    assert len(rows) == expected[strategy][mode == "flexible"]
     assert rows and all(t.entry > 0 and t.closed >= t.opened and t.mfe >= 0 >= t.mae for t in rows)
     assert all(t.symbol in CATALOG[strategy]["declared_symbols"] for t in rows)
     assert all(t.gross == pytest.approx(t.quantity * (t.exit - t.entry), abs=1e-6) for t in rows)
@@ -274,7 +289,7 @@ def test_stock_cross_window_adjustment(db, market):
             reasons=["规则"],
         )
         # Same key, separate historical account. Only the reviewed version belongs in performance.
-        for version in (("1", "2") if market == "US" else ("1",)):
+        for version in ("1", "2"):
             db.add(
                 StockStrategyDay(
                     strategy_key=spec.key,
@@ -469,7 +484,10 @@ def test_current_performance_roster_excludes_unreviewed_versions(db):
     assert {(item["market"], item["key"]) for item in service.catalog()} == {
         ("US", "regression_dd20"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
         ("contract", DUAL_ALPHA_BETA), ("contract", "tradfi_trend_recovery_4h_1x"),
+        ("contract", "fa_corr_swing_12h_1x"), ("contract", "turtle_border_pyramid_1x"),
+        ("CN", "cn_dual20_s3_atr25"), ("CN", "cn_csi800_lowvol_core"), ("CN", "cn_etf_wheel_100m"),
+        ("US", "us_m3b_ndx100_p60"), ("US", "us_sp500_resid_mom"), ("US", "us_lowdbeta_quality"),
     }
-    for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "fa_corr_swing_12h_1x")):
+    for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "retired")):
         with pytest.raises(ValueError, match="策略或市场不存在"):
             service.report(db, market=market, key=inactive, start=start, end=end)

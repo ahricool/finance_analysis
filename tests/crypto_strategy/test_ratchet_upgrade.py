@@ -49,19 +49,19 @@ def test_reload_with_equivalent_decimal_scale_preserves_tightened_stop():
     assert triggered
 
 
-@pytest.mark.parametrize("qty,stage,price", [("4.52", 0, 100), ("1", 2, 110)])
+@pytest.mark.parametrize("qty,stage,price", [("4.52", 0, 100), ("1", 2, 103)])
 def test_rebalance_respects_hard_slot_cap_and_confirmed_peak(monkeypatch, qty, stage, price):
     engine = create_engine("sqlite://")
     for model in (FuturesContract, FuturesMetricSample, SimulationAccount, SimulationTrade):
         model.__table__.create(engine)
     now = 100 * fa.DAY + 30_000
-    symbol = "ETHUSDT"
+    symbol = "XRPUSDT"
     base_cfg = sim.config(sim.CORR_SWING)
     settings = {**base_cfg, "open_close_only": False, "max_slot_weight": 0.45}
     monkeypatch.setattr(sim, "config", lambda key: settings if key == sim.CORR_SWING else base_cfg)
     opened = now - fa.HOUR
     profile = fa.exit_profile(0.02, settings, 100, entry_time=opened, signed_quantity=1)
-    old_peak = 108 if stage == 2 else 100
+    old_peak = 104 if stage == 2 else 100
     profile.update(peak_price=str(old_peak), peak_bar=str(opened // fa.MINUTE * fa.MINUTE))
     with Session(engine) as session, session.begin():
         session.add(FuturesContract(symbol=symbol, category="test"))
@@ -77,6 +77,7 @@ def test_rebalance_respects_hard_slot_cap_and_confirmed_peak(monkeypatch, qty, s
     equity = Decimal(1000) + Decimal(qty) * (price - 100)
     with Session(engine) as session:
         position = session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_(None))).one()
-        assert abs(position.quantity * price - equity * Decimal("0.45")) < Decimal("0.000001")
+        expected = Decimal(qty) * price if stage else equity * Decimal("0.45")
+        assert abs(position.quantity * price - expected) < Decimal("0.000001")
         assert position.stage >= stage
         assert Decimal(position.profile["peak_price"]) == old_peak

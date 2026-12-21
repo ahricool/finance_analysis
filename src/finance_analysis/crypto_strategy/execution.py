@@ -88,9 +88,29 @@ def active_position(positions, symbol):
     return row
 
 
-def order_delta(actual, weight, equity, price, rule, leverage, leverage_mode="fixed", *, rebalance=False):
+def order_delta(
+    actual,
+    weight,
+    equity,
+    price,
+    rule,
+    leverage,
+    leverage_mode="fixed",
+    *,
+    rebalance=False,
+    guarded=False,
+    reduce_fraction=None,
+):
     if actual * weight < 0:
         return -actual, True, "exit"
+    if actual * weight > 0 and reduce_fraction:
+        fraction = D(reduce_fraction)
+        if not 0 < fraction < 1:
+            raise ValueError("无效的减仓比例")
+        size = sized_quantity(rule, abs(actual) * fraction * price, price)
+        return (-size if actual > 0 else size), True, "target"
+    if guarded and weight and not actual:
+        return D(0), False, "target"
     target = D(0)
     if weight:
         limit = 20 if leverage_mode == "flexible" else 10
@@ -101,6 +121,8 @@ def order_delta(actual, weight, equity, price, rule, leverage, leverage_mode="fi
             target = -target
     if rebalance and actual * weight > 0:
         target = rebalance_quantity(actual, target, price)
+    if guarded and abs(target) > abs(actual):
+        target = actual
     delta = target - actual
     return delta, actual * delta < 0, "target"
 
@@ -182,7 +204,7 @@ def check_margin(account, equity, positions, additional_margin):
 def check_flexible_budget(account, equity, positions, symbol, actual, price, leverage, increase, cap):
     equity = min(equity, D(account["totalMarginBalance"]))
     used = sum(position_notional(p) for p in positions if D(p["positionAmt"]))
-    if used + increase > equity * cap:
+    if used + increase > equity * D(str(cap)):
         raise ValueError("组合毛敞口达到策略上限")
     additional = increase / leverage
     if actual:
@@ -510,7 +532,9 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
         ref = D(targets.get(symbol, {}).get("price", 0))
         leverage = targets.get(symbol, {}).get("leverage") if mode == "flexible" else leverages.get(symbol)
         weight *= weight_scale
-        trim = leverage is not None and abs(current * ref) > abs(weight * sizing_equity(symbol) * leverage)
+        trim = targets.get(symbol, {}).get("reduce_fraction") or (
+            leverage is not None and abs(current * ref) > abs(weight * sizing_equity(symbol) * leverage)
+        )
         return (0 if current and (current * weight <= 0 or trim) else 1, symbol)
 
     for symbol in sorted(set(targets) | set(owned), key=priority):
@@ -554,6 +578,11 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                 if type(level) is not int or not 1 <= level <= 20:
                     raise ValueError("等待策略发布有效杠杆")
                 leverage = min(level, symbol_cap(symbol))
+            if target.get("guarded") and weight and not closing:
+                if not actual:
+                    continue
+                if mode == "flexible" and leverages.get(symbol):
+                    leverage = min(leverage, leverages[symbol])
             qty_rev = target.get("qty_revision")
             quantity_filled = (actual * weight > 0 and qty_rev is not None
                                and sym_filled_rev.get(symbol, 0) >= int(qty_rev))
@@ -565,10 +594,13 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
             # Its quantity is final, but a still-current leverage instruction needs reconciliation.
             rebalance = flexible_target and target.get("rebalance", False)
             hold_quantity = flexible_target and actual and (quantity_filled or target.get("hold_quantity"))
+            resizing = dict(
+                rebalance=rebalance, guarded=target.get("guarded"), reduce_fraction=target.get("reduce_fraction")
+            )
             if hold_quantity:
                 delta, reducing, leg = D(0), False, "target"
             else:
-                delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, rebalance=rebalance)
+                delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, **resizing)
             can_increase = model["enabled"] and symbol not in model.get("entry_blocked", ())
             if not reducing and not can_increase:
                 continue
@@ -595,7 +627,9 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                         client, rule, target, symbol, leverage, weight, equity, price, actual, latest,
                     )
                     if not hold_quantity:
-                        delta, reducing, leg = order_delta(actual, weight, equity, price, rule, leverage, mode, rebalance=rebalance)
+                        delta, reducing, leg = order_delta(
+                            actual, weight, equity, price, rule, leverage, mode, **resizing
+                        )
                     adjust = confirmed != leverage
                     if adjust or (delta and not reducing):
                         increase = abs(delta) * price if not reducing else D(0)

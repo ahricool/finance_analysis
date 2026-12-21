@@ -2,13 +2,26 @@
 
 from pathlib import Path
 import csv
-import json
+import os
+import shutil
+import tempfile
 import sys
 import numpy as np
 import pandas as pd
 
 OUTPUT = Path("src/finance_analysis/performance/ledgers")
-REASONS = {1: "策略信号", 2: "保护止损", 3: "金字塔加仓", 4: "强平", 5: "再平衡"}
+REASONS = {
+    1: "策略信号",
+    2: "金字塔加仓",
+    20: "初始止损",
+    21: "锁盈止损",
+    22: "追踪止损",
+    23: "提前退出",
+    24: "分批止盈",
+    3: "金字塔加仓",
+    4: "强平",
+    5: "再平衡",
+}
 
 
 def export(panel, trades, key, mode, benchmark):
@@ -20,7 +33,8 @@ def export(panel, trades, key, mode, benchmark):
         close = pd.Series(np.where(valid, panel.c[:, j], np.nan)).ffill().to_numpy()
         mark = np.where(panel.fm[:, j] > 0, panel.fm[:, j], np.where(valid, panel.o[:, j], np.roll(close, 1)))
         carry = np.nan_to_num(panel.fr[:, j] * mark)
-        qty = 0.0
+        qty = basis = funding = mfe = mae = 0.0
+        last = 0
         for fill in group.itertuples():
             t = panel.ms.searchsorted(fill.ms)
             dq, px = fill.signed_qty, fill.price
@@ -85,29 +99,37 @@ def regimes(panel):
 
 
 def main(root):
-    sys.path.insert(0, str(root / "experiments/2026-12-11-codex-fa-1to20x-refactor/v3"))
-    import export_v3_final as v
+    """The research modules create output directories on import. Isolate those side effects."""
+    source = root / "data/runs/2026-12-21-three-markets-4x3/perp"
+    if (source / "r2_research_v2_export.json").read_bytes() != (
+        OUTPUT.parents[1] / "crypto_strategy/research_v2.json"
+    ).read_bytes():
+        raise ValueError("Research snapshot does not match the FA catalog")
+    with tempfile.TemporaryDirectory() as work:
+        sys.dont_write_bytecode = True
+        os.environ["NUMBA_CACHE_DIR"] = str(Path(work) / "cache")
+        for module in source.glob("*.py"):
+            shutil.copyfile(module, Path(work) / module.name)
+        sys.path.insert(0, work)
+        import r2_final_lock as v
 
-    benchmark = regimes(v.c.load15(["BTCUSDT"], v.c.END))
-    cfg = v.lock()
-    catalog = json.loads(Path("src/finance_analysis/crypto_strategy/research_v2.json").read_text())
-    for i, key in enumerate(v.c.KEYS):
-        p = v.c.load15(v.c.POOLS[i][: cfg[key]["variant"]] if i == 2 else v.c.POOLS[i], v.c.END)
-        prep = v.engines.prepare(p, i, cfg[key]["variant"])
-        for mode in ["fixed", "flexible"]:
-            ms, r = (
-                v.engines.execute(p, prep, i, cfg[key], v.c.START, 1)
-                if mode == "fixed"
-                else v.e3.execute(p, prep, i, {**cfg[key], **v.WINNERS[key]}, v.c.START, record=True)
-            )
-            tr = v.s2.trades(p, r)
-            _, rec = v.s2.reconcile(p, ms, r, tr)
-            met = v.s2.measures(ms, r, 15)
-            ref = catalog[key]
-            print(key, mode, met["cagr_pct"], rec["max_abs_daily_equity_diff"], len(tr), tr.reason.unique(), flush=True)
-            assert abs(met["cagr_pct"] - ref[("fixed_1x" if mode == "fixed" else mode) + "_cagr_pct"]) < 1e-8
-            assert rec["max_abs_daily_equity_diff"] < 1e-6
-            export(p, tr, key, mode, benchmark)
+        signals, cash = v.pdt.load_2026_1m()
+        assert cash.symbols[0] == "BTCUSDT"
+        benchmark = regimes(cash)
+        for index, spec in enumerate(v.LOCKED_SPECS, 1):
+            panel = v.pdt.slice_panel_syms(cash, spec["syms"])
+            for mode, label in (("1x", "fixed"), ("flex", "flexible")):
+                trades = pd.read_parquet(source / f"ledgers/trades_perp-{index}_1m_{mode}.parquet")
+                trades["sleeve"] = 0
+                if index == 1:
+                    # The parquet omits the sleeve id. Recover it only after verifying fill alignment.
+                    sig = v.pdt.slice_panel_syms(signals, spec["syms"])
+                    _, raw, _ = v.run_raw(spec["name"], sig, panel, v.pdt.START_2026, mode=mode)
+                    fields = ("ms", "side", "qty", "price", "fee", "realized_pnl", "reason", "leverage")
+                    for name, column in zip(fields, (23, 25, 26, 27, 28, 29, 30, 31), strict=True):
+                        np.testing.assert_allclose(trades[name], raw[column], rtol=1e-10, atol=1e-8)
+                    trades["sleeve"] = raw[34]
+                export(panel, trades, spec["fa_key"], label, benchmark)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.cache import key, read_strategy_minutes
-from finance_analysis.crypto_strategy import dual_alpha_beta, tradfi_trend_recovery, turtle, venue_model
+from finance_analysis.crypto_strategy import dual_alpha_beta, protection, tradfi_trend_recovery, turtle, venue_model
 from finance_analysis.crypto_strategy.catalog import (
     ACTIVE_CATALOG,
     CATALOG,
@@ -234,22 +234,6 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     # Retired legs still receive marks and exits. Only declared symbols may enter ranking or new orders.
     held = {t.symbol for t in open_trades}
     snapshots = {s: snap for s, snap in snapshots.items() if s in declared or s in held}
-    # Advance post-fill closed 1m peaks even if a tick has missing quotes so peaks are never skipped
-    for t in open_trades:
-        prof = dict(t.profile or {})
-        if not fa_core.valid_profile(prof, risk_bounds=settings.get("risk_bounds")):
-            continue
-        bars_sym = snapshots.get(t.symbol, {}).get("bars") or []
-        prof, t.stage = fa_core.advance_peaks_from_bars(
-            prof, t.stage, t.entry, bars_sym, t.quantity, entry_time=int(t.opened), now=now,
-        )
-        ext = fa_core.trailing_meso_extension(bars_sym, (now // MINUTE) * MINUTE)
-        if strategy != TRADFI and ext is not None:
-            prof["meso_ext"] = f"{ext:.3f}"
-        else:
-            prof.pop("meso_ext", None)
-        t.profile = prof
-
     watermarks = _symbol_quote_watermarks(
         session, ledger, account, open_trades, is_new_account=is_new_account,
     )
@@ -272,7 +256,12 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         or _has_pending_max_loss(open_trades)
     )
 
-    if not valid_quotes:
+    if not valid_quotes and (strategy != TURTLE or not open_trades or in_max_loss):
+        # Confirmed bars still carry stop and TP events during a quote outage.
+        if not in_max_loss and strategy in (CORR_SWING, TRADFI):
+            for t in open_trades:
+                if fa_core.valid_profile(t.profile or {}, risk_bounds=settings.get("risk_bounds")):
+                    protection.monitor(session, account, t, strategy, snapshots.get(t.symbol, {}), None, now)
         account.status = "MAX_LOSS" if in_max_loss else "WAITING_QUOTE"
         session.flush()
         return
@@ -362,24 +351,10 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     closed_protective_now: set[str] = set()
     for t in open_trades:
         q = valid_quotes.get(t.symbol)
-        if q is None:
-            continue
-        m_px = D(q["price"])
-        q_ts = int(q["timestamp"])
-        fl = t.quantity * (m_px - t.entry)
         prof = dict(t.profile or {})
         if not fa_core.valid_profile(prof, risk_bounds=settings.get("risk_bounds")):
             continue
-        climax = float(prof.get("meso_ext", 0.0) or 0.0) >= 3.2
-        t.stage, triggered, reason, prof = fa_core.ratchet_check(
-            prof, t.stage, t.entry, m_px, t.quantity, climax=climax,
-        )
-        t.profile = prof
-        if triggered:
-            prof.update({"mark_price": str(m_px), "mark_time": q_ts, "exit_quote_time": q_ts})
-            t.profile = prof
-            t.closed, t.exit, t.reason, t.profit = now, m_px, reason, fl
-            account.realized += fl
+        if protection.monitor(session, account, t, strategy, snapshots.get(t.symbol, {}), q, now):
             closed_protective_now.add(t.symbol)
 
     # Explicit flush so autoflush=False production sessions persist stops before window queries
@@ -607,10 +582,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     # contract count separately so Mode B can resize without changing fixed accounts.
     flex_scale = D(1)
     if strategy == CORR_SWING:
+        for sym, trade in rebalanceable.items():
+            if sym in levels and protection.protected(trade.profile or {}, trade.stage):
+                levels[sym] = min(levels[sym], int((trade.profile or {}).get("leverage", 0)))
         gross = sum((abs(D(str(w))) * levels.get(sym, 0) for sym, w in targets.items()), D(0))
         frozen_units_gross = sum(abs(D((t.profile or {}).get("flex_units", t.quantity * int((t.profile or {}).get("leverage", 0)))))
                                  * _trade_mark_price(t) for t in frozen_trades)
-        available_gross = max(D(0), equity * FLEX_GROSS_CAP[strategy] - frozen_units_gross)
+        available_gross = max(D(0), equity * D(FLEX_GROSS_CAP[strategy]) - frozen_units_gross)
         if gross and equity > 0:
             flex_scale = min(D(1), available_gross / (equity * gross))
         for sym, trade in rebalanceable.items():
@@ -622,10 +600,11 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             basis = D(profile.get("flex_basis", trade.entry))
             level = min(levels.get(sym, 0), holding_ceiling(side, mark, basis, D(profile["stop_price"]),
                                                            dual_alpha_beta.SLIP_RATE))
+            guarded = protection.protected(profile, trade.stage)
             if level:
                 held_units = D(profile.get("flex_units", trade.quantity * int(profile.get("leverage", 0))))
                 desired_units = side * desired_notional[sym] * flex_scale * level / mark
-                units = rebalance_quantity(held_units, desired_units, mark)
+                units = rebalance_quantity(held_units, desired_units, mark, allow_increase=not guarded)
                 basis = resized_basis(held_units, units, basis, mark * (1 + side * dual_alpha_beta.SLIP_RATE))
                 trade.profile = {**profile, "leverage": level, "flex_units": str(units), "flex_basis": str(basis)}
     reserved = frozen_gross
@@ -708,7 +687,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             max_allowed = min(slot_caps[sym] * equity, max(cur_notional, max_gross * equity - other_gross))
             tgt_notional = min(final_notional[sym], max_allowed)
             diff = tgt_notional - cur_notional
-            if diff <= D("0.01"):
+            if diff <= D("0.01") or (strategy == CORR_SWING and protection.protected(t.profile or {}, t.stage)):
                 continue
             if not _contract_tradable_in_db(session, sym):
                 continue
@@ -854,6 +833,32 @@ def _with_directory_status(allocation, eligible):
     return updated
 
 
+def _update_guards(strategy, rows, sleeves, allocation):
+    for row in rows:
+        guarded = _allocation_guarded(strategy, row, sleeves)
+        for key in ("targets", "flexible_targets"):
+            target = allocation.get(key, {}).get(row.symbol)
+            if target is None:
+                continue
+            if guarded:
+                target["guarded"] = True
+            elif sleeves:
+                # A copied target may still carry an earlier all-protected state.
+                target.pop("guarded", None)
+
+
+def _allocation_guarded(strategy, row, sleeves):
+    if strategy == DUAL_ALPHA_BETA and sleeves:
+        # The net stage is the maximum. A fresh sleeve can still increase the position.
+        same_side = [
+            leg
+            for sleeve in sleeves.values()
+            if (leg := sleeve["positions"].get(row.symbol)) and D(leg["qty"]) * row.quantity > 0
+        ]
+        return bool(same_side) and all(protection.protected(leg) for leg in same_side)
+    return strategy != TRADFI and protection.protected(row.profile or {}, row.stage)
+
+
 def publish_allocation(session, strategy, now, *, ledger=None):
     """Freeze signed NAV weights when the model trades, completes a rebalance window, or tightens a stop."""
     ledger = ledger or strategy
@@ -869,14 +874,14 @@ def publish_allocation(session, strategy, now, *, ledger=None):
     directory = session.info.get("eligible_symbols")
     sleeves = (account.signal_state or {}).get("sleeves") if strategy == DUAL_ALPHA_BETA else None
     flex_positions = dual_alpha_beta.flexible_sleeve_positions(sleeves) if sleeves else {}
-    if strategy == CORR_SWING:
+    if strategy in (CORR_SWING, TURTLE):
         for row in rows:
             profile = row.profile or {}
             level = int(profile.get("leverage", 0))
             if level and profile.get("stop_price"):
                 units = D(profile.get("flex_units", row.quantity * level))
                 flex_positions[row.symbol] = (units / level, _trade_mark_price(row), D(profile["stop_price"]), level)
-    separate_flex = bool(sleeves) or strategy == CORR_SWING
+    separate_flex = bool(sleeves) or strategy in (CORR_SWING, TURTLE)
     flex_quantities = {s: str(q.normalize()) for s, (q, _, _, _) in flex_positions.items()}
     quantities = {r.symbol: str(D(r.quantity).normalize()) for r in rows}
     window_changed = strategy == CORR_SWING and old.get("decision") != account.decision
@@ -915,7 +920,9 @@ def publish_allocation(session, strategy, now, *, ledger=None):
                                               for s, t in old.get("flexible_targets", {}).items()}}
             changed = True
         if changed:
-            account.allocation = {**old, "targets": updated_targets}
+            allocation = {**old, "targets": updated_targets}
+            _update_guards(strategy, rows, sleeves, allocation)
+            account.allocation = allocation
         return
     # On upgrade, existing holdings are valuable history, not fresh entry instructions.
     revision = now if old or account.started == now else (account.decision or account.started)
@@ -938,6 +945,8 @@ def publish_allocation(session, strategy, now, *, ledger=None):
         previous = old_targets.get(row.symbol, {})
         changed = old_quantities.get(row.symbol) != quantities[row.symbol]
         target["qty_revision"] = revision if changed else int(previous.get("qty_revision") or old_rev or revision)
+        if not changed and previous.get("reduce_fraction"):
+            target["reduce_fraction"] = previous["reduce_fraction"]
         targets[row.symbol] = target
     allocation = {"revision": revision, "decision": account.decision, "quantities": quantities, "targets": targets}
     if separate_flex:
@@ -949,15 +958,16 @@ def publish_allocation(session, strategy, now, *, ledger=None):
         # An unavailable directory must not turn surviving legs into liquidation instructions.
         # Retain only previously published symbols that are still held by the model.
         flex_eligible = session.info.get("eligible_symbols", flex_positions) or prior_targets
+        flex_equity = D((account.signal_state or {}).get("flex_equity", equity)) if strategy == TURTLE else equity
         for symbol, (qty, px, stop, level) in flex_positions.items():
-            if equity <= 0 or symbol not in flex_eligible:
+            if flex_equity <= 0 or symbol not in flex_eligible:
                 continue
             previous = prior_targets.get(symbol, {})
             previous_qty = prior_quantities.get(symbol)
             if previous_qty == flex_quantities[symbol] and level == previous.get("leverage"):
                 flex_targets[symbol] = {**previous, "stop_price": str(stop)}
                 continue
-            weight = str(qty * px / equity)
+            weight = str(qty * px / flex_equity)
             flex_targets[symbol] = {"weight": weight, "price": str(px), "stop_price": str(stop), "leverage": level,
                                     "qty_revision": revision}
             if previous_qty is not None and previous.get("leverage"):
@@ -973,6 +983,23 @@ def publish_allocation(session, strategy, now, *, ledger=None):
             # Legacy holdings without a usable stop retain their target until the next scored decision.
             flex_targets.update({s: t for s, t in targets.items() if s not in flex_positions and not t["flexible_eligible"]})
         allocation.update(flexible_targets=flex_targets, flexible_quantities=flex_quantities)
+    _update_guards(strategy, rows, sleeves, allocation)
+    for row in rows:
+        if (row.profile or {}).get("tp1_time") != now:
+            continue
+        for prefix in ("", "flexible_"):
+            target = allocation.get(prefix + "targets", {}).get(row.symbol)
+            # A legacy M02 flexible target can alias its fixed target without independent units.
+            if not target or row.symbol not in allocation[prefix + "quantities"]:
+                continue
+            previous = old.get(prefix + "targets", {}).get(row.symbol, {})
+            before = D(old.get(prefix + "quantities", {}).get(row.symbol, 0))
+            after = D(allocation[prefix + "quantities"][row.symbol])
+            if prefix:
+                before *= previous.get("leverage", 1)
+                after *= target["leverage"]
+            if before * after > 0 and abs(after) < abs(before):
+                target["reduce_fraction"] = str(1 - after / before)
     if "manual_exits" in old:
         allocation["manual_exits"] = old["manual_exits"]
     account.allocation = _with_directory_status(allocation, directory)

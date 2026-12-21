@@ -1,13 +1,24 @@
 """Frozen v3 pre-order leverage policy. Zero means the protective distance precludes an increase."""
+
 import math
 from decimal import Decimal
 
-
 CLUSTERS = {
-    "BTCUSDT": 0, "ETHUSDT": 0, "SOLUSDT": 0, "BNBUSDT": 0, "XRPUSDT": 0,
-    "XAUUSDT": 1, "XAGUSDT": 1, "CLUSDT": 2,
-    "QQQUSDT": 3, "SPYUSDT": 3, "EWYUSDT": 3,
-    "NVDAUSDT": 4, "MUUSDT": 4, "SNDKUSDT": 4, "SKHYNIXUSDT": 4,
+    "BTCUSDT": 0,
+    "ETHUSDT": 0,
+    "SOLUSDT": 0,
+    "BNBUSDT": 0,
+    "XRPUSDT": 0,
+    "XAUUSDT": 1,
+    "XAGUSDT": 1,
+    "CLUSDT": 2,
+    "QQQUSDT": 3,
+    "SPYUSDT": 3,
+    "EWYUSDT": 3,
+    "NVDAUSDT": 4,
+    "MUUSDT": 4,
+    "SNDKUSDT": 4,
+    "SKHYNIXUSDT": 4,
 }
 
 
@@ -19,46 +30,83 @@ def safety_ceiling(distance):
     d = float(distance)
     if not math.isfinite(d) or d <= 0:
         return 0
-    return min(20, math.floor(.95 / (2 * d)), math.floor(1 / (.01 * (1 + 2 * d) + 2 * d + .001)))
+    return min(20, math.floor(0.95 / (2 * d)), math.floor(1 / (0.01 * (1 + 2 * d) + 2 * d + 0.001)))
 
 
-def drawdown_brake(drawdown, start=.05, full=.22, floor=.25):
-    return 1. - (1. - floor) * min(1., max(0., (drawdown - start) / (full - start)))
+def drawdown_brake(drawdown, start=0.05, full=0.22, floor=0.25):
+    return 1.0 - (1.0 - floor) * min(1.0, max(0.0, (drawdown - start) / (full - start)))
 
 
-def flexible_leverage(symbol, distance, *, score, threshold, aligned=0., correlation=1., extension=0.,
-                      max_ext=0., drawdown=0., risk_budget_sl=.34, brake_start=.05, brake_full=.22,
-                      brake_floor=.25, exchange_max_leverage=20):
+def flexible_leverage(
+    symbol,
+    distance,
+    *,
+    score,
+    threshold,
+    aligned=0.0,
+    correlation=1.0,
+    extension=0.0,
+    max_ext=0.0,
+    drawdown=0.0,
+    risk_budget_sl=0.34,
+    brake_start=0.05,
+    brake_full=0.22,
+    brake_floor=0.25,
+    exchange_max_leverage=20,
+    sizing_distance=None,
+):
     if not math.isfinite(distance) or distance <= 0:
         return 0
-    d = max(.008, float(distance))
+    d = max(0.008, float(distance))
     ceiling = min(safety_ceiling(d), symbol_cap(symbol), exchange_max_leverage)
     if ceiling < 1:
         return 0
-    confidence = .65 + .95 * min(1., max(0., (score - threshold) / .55))
-    confidence *= 1.30 if aligned >= .15 else .70 if aligned <= -.15 else 1.
-    if max_ext > .5:
-        excess = max(0., abs(extension) / max_ext - .55)
-        confidence *= 1. - min(.30, excess / .45 * .30)
-    if correlation > .1:
-        confidence *= min(1.45, max(.60, 1. + .50 * (1. / correlation - 1.)))
+    confidence = 0.65 + 0.95 * min(1.0, max(0.0, (score - threshold) / 0.55))
+    confidence *= 1.30 if aligned >= 0.15 else 0.70 if aligned <= -0.15 else 1.0
+    if max_ext > 0.5:
+        excess = max(0.0, abs(extension) / max_ext - 0.55)
+        confidence *= 1.0 - min(0.30, excess / 0.45 * 0.30)
+    if correlation > 0.1:
+        confidence *= min(1.45, max(0.60, 1.0 + 0.50 * (1.0 / correlation - 1.0)))
+    if sizing_distance is not None:
+        if not math.isfinite(sizing_distance) or sizing_distance <= 0:
+            return 0
+        d = max(d, float(sizing_distance))
     raw = risk_budget_sl / d * confidence * drawdown_brake(drawdown, brake_start, brake_full, brake_floor)
-    return min(ceiling, max(1, int(raw + .5)))
+    return min(ceiling, max(1, int(raw + 0.5)))
 
 
-def turtle_leverage(symbol, distance, *, unit, channel_strength, drawdown, basis_distance=None, risk_budget_sl=.24,
-                    brake_start=.05, brake_full=.22, brake_floor=.25, exchange_max_leverage=20):
-    stage = (.65, 1.15, 1.50)[unit - 1]
-    quality = .65 + .95 * min(1., max(0., (channel_strength - .8) / 2.8))
-    raw = risk_budget_sl * 7.2 * stage * quality * drawdown_brake(drawdown, brake_start, brake_full, brake_floor)
+def turtle_leverage(
+    symbol,
+    distance,
+    *,
+    channel_strength,
+    drawdown,
+    sizing_distance=None,
+    basis_distance=None,
+    risk_budget_sl=0.26,
+    brake_start=0.04,
+    brake_full=0.16,
+    brake_floor=0.25,
+    exchange_max_leverage=20,
+):
+    momentum = 0.8 + 0.4 * min(1.0, abs(channel_strength))
+    raw = (
+        risk_budget_sl
+        / max(0.01, float(sizing_distance or distance))
+        * momentum
+        * drawdown_brake(drawdown, brake_start, brake_full, brake_floor)
+    )
     ceiling = safety_ceiling(distance)
     if basis_distance is not None and basis_distance > 0:
         ceiling = min(ceiling, safety_ceiling(basis_distance))
-    return min(ceiling, symbol_cap(symbol), exchange_max_leverage, max(1, int(raw + .5)))
+    return min(ceiling, symbol_cap(symbol), exchange_max_leverage, max(1, int(raw + 0.5)))
 
 
-def rebalance_quantity(current, desired, mark):
+def rebalance_quantity(current, desired, mark, *, allow_increase=True):
     """Signed contract units after applying Mode B's band to marked gross notional."""
+    if not allow_increase and current * desired >= 0 and abs(desired) > abs(current):
+        return current
     held = abs(current * mark)
     if current * desired > 0 and abs((desired - current) * mark) < Decimal(".15") * max(held, Decimal(1)):
         return current
@@ -104,7 +152,7 @@ def _pairwise_corr_signed(z_a: dict[int, float], z_b: dict[int, float], da: int,
     mb = sb / n
     va = max(sa2 - n * ma * ma, 1e-8)
     vb = max(sb2 - n * mb * mb, 1e-8)
-    rho_r = max(-.95, min(.95, (sab - n * ma * mb) / math.sqrt(va * vb)))
+    rho_r = max(-0.95, min(0.95, (sab - n * ma * mb) / math.sqrt(va * vb)))
     rho_signed = rho_r * da * db
     return cov_shrink * rho_signed + (1.0 - cov_shrink) * rho_prior
 

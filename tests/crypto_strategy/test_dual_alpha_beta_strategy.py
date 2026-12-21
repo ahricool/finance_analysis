@@ -413,7 +413,7 @@ def test_p1_1_intrabar_rally_no_retroactive_false_stop_and_latest_hourly_ext_atr
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
         assert "BTCUSDT" not in acct.signal_state["sleeves"]["alpha"]["positions"]
         closed = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_not(None))))
-        assert len(closed) == 1 and closed[0].reason == "RATCHET_TRAIL"
+        assert sorted(t.reason for t in closed) == ["PARTIAL_TP1","RATCHET_TRAIL"]
         _assert_ledger_conserved(session, acct, {"BTCUSDT": {"price": "121.0", "timestamp": t_11 + 5 * MINUTE + 9_000}})
 
 
@@ -1281,6 +1281,8 @@ def test_chronology_opening_minute_stop_boundary_exit_and_forming_open(db):
         advance_portfolio(session, DUAL_ALPHA_BETA, snaps_go, t_24 + MINUTE + 5_000)
         acct = session.get(SimulationAccount, DUAL_ALPHA_BETA)
         closed = list(session.scalars(select(SimulationTrade).where(SimulationTrade.closed.is_not(None)).order_by(SimulationTrade.id)))
+        assert any(t.reason == "PARTIAL_TP1" for t in closed)
+        closed = [t for t in closed if t.reason != "PARTIAL_TP1"]
         assert closed[-1].reason in ("OPPOSITE_SIGNAL", "TREND_EXIT")
         assert abs(closed[-1].exit - dab.exec_price_with_slip(Decimal(str(px24)), -1)) < Decimal("1e-9")
         _assert_ledger_conserved(session, acct, {"BTCUSDT": snaps_go["BTCUSDT"]["quote"]})

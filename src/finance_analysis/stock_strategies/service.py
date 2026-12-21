@@ -129,7 +129,10 @@ class StockStrategyService:
         specs = [parameters(s, market) for s in self.definitions if market in s.markets and (not key or s.key == key)]
         # The anchor persists before input checks, so late-ready strategies share the same starting session.
         try:
-            launch, universe = self.repo.launch(end, market, lambda: self.loader.freeze(market))
+            options = {}
+            if any(s.risk_engine == "20261222" for s in specs) and hasattr(self.loader, "extend_frozen"):
+                options["extend"] = self.loader.extend_frozen
+            launch, universe = self.repo.launch(end, market, lambda: self.loader.freeze(market), **options)
         except DataNotReady as exc:
             for spec in specs:
                 self.repo.attempt(spec, market, end, "waiting", str(exc))
