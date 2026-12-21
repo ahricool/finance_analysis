@@ -6,11 +6,12 @@ from math import isfinite
 import numpy as np
 
 from finance_analysis.stocks.display import stock_label
-from finance_analysis.stock_strategies.cn_raw import PARK_ATR, TILT, preempt
+from finance_analysis.stock_strategies.cn_raw import MFE, PARK_ATR, TILT, preempt
 from finance_analysis.stock_strategies.cn_raw_panel import PARK_GROUPS
 from finance_analysis.stock_strategies.features import DataNotReady, finite, stop_breached
 from finance_analysis.stock_strategies.registry import INITIAL_CAPITAL
 from finance_analysis.stock_strategies.signals import decide
+from finance_analysis.stock_strategies.us_raw import PARK_SLOTS, budgets
 
 
 def native_scalars(value):
@@ -97,33 +98,43 @@ def rebase(position, data, code):
 def _open_buys(plan, positions, traded, data, free, blocked):
     # Resolve the executable prefix using only the frozen plan and open, before sizing.
     selected = []
-    seen = set(positions) | traded
-    park_groups = {PARK_GROUPS[c] for c, pos in positions.items() if pos.get("leg") == "park"}
+    held = set(positions)
+    seen = held | traded
+    park_groups = {PARK_GROUPS[c] for c, pos in positions.items() if data.market == "CN" and pos.get("leg") == "park"}
     for candidate in plan["candidates"]:
         if len(selected) >= free:
             break
         code = candidate["code"]
         if code in seen or plan["exits"].get(code):
             continue
-        group = PARK_GROUPS[code] if candidate.get("leg") == "park" else None
+        if held.intersection(candidate.get("conflicts", ())):
+            continue
+        group = PARK_GROUPS[code] if data.market == "CN" and candidate.get("leg") == "park" else None
         if group in park_groups:
             blocked.append(dict(code=code, name=candidate["name"], action="BUY", reason="同风险组防御ETF仍占用仓位"))
             continue
         if not executable(data, code, "BUY"):
-            blocked.append(dict(code=code, name=candidate["name"], action="BUY", reason="买入开盘不可交易；本次候选不成交"))
+            blocked.append(
+                dict(code=code, name=candidate["name"], action="BUY", reason="买入开盘不可交易；本次候选不成交")
+            )
             continue
         if group is not None:
             park_groups.add(group)
         selected.append(candidate)
+        held.add(code)
         seen.add(code)
     return selected
 
 
 def _atr_multiple(spec, item):
+    if spec.family in MFE and item.get("leg") == "stock" and "entry_price" in item:
+        mfe = item["peak"] / item["entry_price"] - 1
+        return min([spec.atr] + [m for threshold, m in MFE[spec.family] if mfe >= threshold])
     return PARK_ATR if spec.raw_db and item.get("leg") == "park" else spec.atr
 
 
 def advance(spec, previous, data, start_date):
+    us = spec.raw_db and data.market == "US"
     state = deepcopy(previous)
     positions = state["positions"]
     fills, adjustments, blocked, warnings = [], [], [], []
@@ -152,7 +163,9 @@ def advance(spec, previous, data, start_date):
                 continue
             if not executable(data, code, "SELL"):
                 pos["pending_exit"] = reasons
-                blocked.append(dict(code=code, name=pos["name"], action="SELL", reason="卖出开盘不可交易，保留待卖出状态"))
+                blocked.append(
+                    dict(code=code, name=pos["name"], action="SELL", reason="卖出开盘不可交易，保留待卖出状态")
+                )
                 continue
             price, quantity = data.features[code]["open"], pos["quantity"]
             pnl = quantity * (price - pos["entry_price"])
@@ -190,12 +203,23 @@ def advance(spec, previous, data, start_date):
             # October 23 research resumes only when already flat at the open.
             # A delayed liquidation after cooldown must wait until the next open.
             can_buy = can_buy and not positions and spec.risk_engine != "20261023"
+        free = spec.slots - len(positions)
+        if us:
+            parking = plan["market"]["park_on"]
+            stocks = sum(p["leg"] == "stock" for p in positions.values())
+            if parking:
+                can_buy = not stocks and state["cash"] > 0.15 * opening
+                free = PARK_SLOTS - len(positions)
+            else:
+                can_buy = not paused and (not state["stopped"] or not stocks)
         if can_buy:
-            free = spec.slots - len(positions)
             available = state["cash"]
             selected = _open_buys(plan, positions, traded, data, free, blocked)
-            tilt = spec.family == "dual20" and free == len(selected) == 2 and all(
-                item["leg"] == "stock" for item in selected
+            amounts = budgets(spec, selected, free, available, opening) if us else []
+            tilt = (
+                spec.family == "dual20"
+                and free == len(selected) == 2
+                and all(item["leg"] == "stock" for item in selected)
             )
             for index, candidate in enumerate(selected):
                 code = candidate["code"]
@@ -206,7 +230,9 @@ def advance(spec, previous, data, start_date):
                     raise DataNotReady(f"缺少{code}信号日复权锚点")
                 scale = signal_close / candidate["signal_close"]
                 atr = candidate["atr"] * scale
-                if spec.family == "dual20":
+                if us:
+                    budget = min(state["cash"], amounts[index])
+                elif spec.family == "dual20":
                     weight = (TILT if index == 0 else 1 - TILT) if tilt else 1 / free
                     budget = min(state["cash"], available * weight)
                 else:
@@ -214,7 +240,7 @@ def advance(spec, previous, data, start_date):
                 role = dict(leg=candidate["leg"], opened_date=data.day.isoformat()) if spec.raw_db else {}
                 if budget <= 0.000001:
                     continue
-                if state["stopped"]:
+                if state["stopped"] and not (us and parking):
                     state["cycle_peak"] = opening
                     state["stopped"] = False
                 quantity = budget / price
@@ -242,7 +268,9 @@ def advance(spec, previous, data, start_date):
                         amount=budget,
                         pnl=None,
                         **role,
-                        reasons=([f"{candidate['score_label']} 排名入场"] if spec.raw_db else ["上一交易日收盘候选入场"]),
+                        reasons=(
+                            [f"{candidate['score_label']} 排名入场"] if spec.raw_db else ["上一交易日收盘候选入场"]
+                        ),
                         signal_date=plan["signal_date"],
                     )
                 )
@@ -259,6 +287,9 @@ def advance(spec, previous, data, start_date):
         raise ValueError("模拟账户净值或现金守恒校验失败")
     state["nav"] = nav
     state["turnover_ratio"] += sum(f["amount"] for f in fills) / nav
+    if spec.risk_engine == "20261222":
+        for p in positions.values():
+            p["held_sessions"] = p.get("held_sessions", 0) + 1
     decision = decide(spec, state, data)
     # Compare with the existing stop before incorporating this close's peak/ATR.
     for code, pos in positions.items():
@@ -273,10 +304,11 @@ def advance(spec, previous, data, start_date):
     if not state["stopped"]:
         state["cycle_peak"] = max(state["cycle_peak"], nav)
         threshold = state["cycle_peak"] * (1 - spec.account_dd)
-        triggered = nav <= threshold if spec.risk_engine == "20261020" else nav < threshold
-        if spec.account_dd and positions and triggered:
+        triggered = nav <= threshold if us or spec.risk_engine == "20261020" else nav < threshold
+        exposed = [c for c, p in positions.items() if not us or p.get("leg") == "stock"]
+        if spec.account_dd and exposed and triggered:
             state["stopped"], state["pause_remaining"] = True, spec.cooldown
-            for code in positions:
+            for code in exposed:
                 decision["exits"].setdefault(code, []).append("账户回撤触发清仓与暂停")
     state["macro_bad"], state["breadth_bad"] = decision["macro_bad"], decision["breadth_bad"]
     for item in decision["candidates"]:
@@ -286,7 +318,7 @@ def advance(spec, previous, data, start_date):
         for c in positions
     }
     candidates = [r for r in decision["candidates"] if not decision["exits"].get(r["code"])]
-    if spec.family == "dual20":
+    if spec.family in ("dual20", "dual_s3"):
         preempt(positions, exits, candidates, spec.slots)
     state["plan"] = dict(
         **({"market": decision["market"]} if spec.raw_db else {}),
@@ -314,7 +346,9 @@ def advance(spec, previous, data, start_date):
     if cagr is not None and not isfinite(cagr):
         cagr = None
     if stale:
-        warnings.append("以下持仓缺少有效收盘，暂用最后估值：" + ", ".join(stock_label(c, positions[c].get("name")) for c in stale))
+        warnings.append(
+            "以下持仓缺少有效收盘，暂用最后估值：" + ", ".join(stock_label(c, positions[c].get("name")) for c in stale)
+        )
     payload = dict(
         cash=state["cash"],
         positions=positions,
@@ -355,16 +389,24 @@ def settlement_alert(spec, market, day, snapshot):
     lines = ["历史补算" if payload.get("replayed") else "盘后结算"]
     for f in payload["fills"]:
         side = "开仓" if f["action"] == "BUY" else "平仓"
-        lines.append(f"{side} {stock_label(f['code'], f.get('name'))} · {f['quantity']:.4f} 股 × {f['price']:.4f} {currency}"
-                     f" · 成交额 {f['amount']:.2f} · 信号日 {f['signal_date']} · {'、'.join(f['reasons'])}")
+        lines.append(
+            f"{side} {stock_label(f['code'], f.get('name'))} · {f['quantity']:.4f} 股 × {f['price']:.4f} {currency}"
+            f" · 成交额 {f['amount']:.2f} · 信号日 {f['signal_date']} · {'、'.join(f['reasons'])}"
+        )
         if f["pnl"] is not None:
             lines.append(f"本笔已实现盈亏 {f['pnl']:+.2f} {currency}")
-    lines.extend([f"账户权益 {snapshot['nav']:.2f} {currency} · 现金 {payload['cash']:.2f} {currency}",
-                  f"累计总收益 {snapshot['nav'] - INITIAL_CAPITAL:+.2f} {currency}（{snapshot['total_return']:+.2%}）",
-                  "当前持仓"])
+    lines.extend(
+        [
+            f"账户权益 {snapshot['nav']:.2f} {currency} · 现金 {payload['cash']:.2f} {currency}",
+            f"累计总收益 {snapshot['nav'] - INITIAL_CAPITAL:+.2f} {currency}（{snapshot['total_return']:+.2%}）",
+            "当前持仓",
+        ]
+    )
     for code, p in payload["positions"].items():
-        lines.append(f"{stock_label(code, p.get('name'))} · {p['quantity']:.4f} 股 · 成本 {p['entry_price']:.4f} "
-                     f"· 估值 {p['mark']:.4f}（{p['mark_date']}）")
+        lines.append(
+            f"{stock_label(code, p.get('name'))} · {p['quantity']:.4f} 股 · 成本 {p['entry_price']:.4f} "
+            f"· 估值 {p['mark']:.4f}（{p['mark_date']}）"
+        )
     if not payload["positions"]:
         lines.append("空仓")
     return title, lines

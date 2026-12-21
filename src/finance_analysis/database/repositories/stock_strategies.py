@@ -35,7 +35,7 @@ class StockStrategyRepository:
             db_manager = DatabaseManager.get_instance()
         self.db = db_manager
 
-    def launch(self, day, market, freeze):
+    def launch(self, day, market, freeze, *, extend=None):
         with self.db.session_scope() as session:
             query_budget(session)
             session.execute(
@@ -48,6 +48,10 @@ class StockStrategyRepository:
             row = session.scalar(select(StockStrategyLaunch).where(StockStrategyLaunch.id == 1).with_for_update())
             if market not in row.universes:
                 row.universes = dict(row.universes, **{market: freeze()})
+            elif extend is not None:
+                extended = extend(market, row.universes[market])
+                if extended != row.universes[market]:
+                    row.universes = {**row.universes, market: extended}
             return row.launch_date, deepcopy(row.universes[market])
 
     def initialize(self, spec, market, start):

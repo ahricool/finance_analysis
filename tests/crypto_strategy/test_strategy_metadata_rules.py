@@ -32,7 +32,7 @@ REQUIRED_RULE_KEYS = {"entry", "exit", "stop_loss", "take_profit", "sizing", "ex
 def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
     payload = backtests()
     items = payload["items"]
-    assert {item["key"] for item in items} == {DUAL_ALPHA_BETA, TRADFI}
+    assert {item["key"] for item in items} == {DUAL_ALPHA_BETA, TRADFI, CORR_SWING, TURTLE}
 
     by_key = {item["key"]: item for item in items}
     for key in CATALOG:
@@ -40,6 +40,7 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
         rules = strategy_rules(key)
         assert REQUIRED_META_KEYS.issubset(meta.keys())
         assert meta["strategy_key"] == key
+        assert meta["research_url"] == "https://data.ahri.cool/research/2026-12-21-three-markets-4x3/"
         assert all(str(meta[k]).strip() for k in REQUIRED_META_KEYS)
         assert {r["key"] for r in rules} == REQUIRED_RULE_KEYS
         assert all(r["label"].strip() and r["text"].strip() for r in rules)
@@ -47,11 +48,11 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
             assert by_key[key]["metadata"] == meta
             assert by_key[key]["rules"] == rules
 
-    assert "S1_DualAlphaBeta_50_50" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_id"]
-    assert "2026-12-11-codex-fa-1to20x-refactor/v3" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
-    assert "M02_RealizedCorr_Only" in strategy_metadata(CORR_SWING)["research_id"]
-    assert "2026-12-11-codex-fa-1to20x-refactor/v3" in strategy_metadata(CORR_SWING)["research_round"]
-    assert "B2_Channel_Pyramid" in strategy_metadata(TURTLE)["research_id"]
+    assert "PERP1_Dual_v2" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_id"]
+    assert "2026-12-21-three-markets-4x3" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
+    assert "PERP3_M02_v2" in strategy_metadata(CORR_SWING)["research_id"]
+    assert "2026-12-21-three-markets-4x3" in strategy_metadata(CORR_SWING)["research_round"]
+    assert "PERP4_Turtle_v3" in strategy_metadata(TURTLE)["research_id"]
 
 
 def test_all_stock_strategies_expose_complete_metadata_and_standardized_rules():

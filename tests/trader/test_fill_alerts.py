@@ -120,12 +120,12 @@ def test_strategy_detail_switches_are_independent_and_admin_only():
 
     app.dependency_overrides[get_db] = session
     paths = ["/stocks/CN/cn_allmarket_p60_n5/trade-alerts", "/stocks/US/regression_dd20/trade-alerts",
-             f"/contracts/{DUAL_ALPHA_BETA}/trade-alerts"]
+             f"/contracts/{DUAL_ALPHA_BETA}/trade-alerts",f"/contracts/{TURTLE}/trade-alerts"]
     from finance_analysis.interfaces.api.deps import require_admin
     with TestClient(app) as client:
         assert client.put(paths[0], json={"enabled": True}).status_code in (401, 403)
         app.dependency_overrides[require_admin] = lambda: admin
-        for inactive in ("/stocks/CN/breadth", "/stocks/US/momentum60", f"/contracts/{TURTLE}"):
+        for inactive in ("/stocks/CN/breadth", "/stocks/US/momentum60"):
             assert client.put(inactive + "/trade-alerts", json={"enabled": True}).status_code == 404
         for path in paths:
             assert client.get(path).json() == {"enabled": False, "editable": True}

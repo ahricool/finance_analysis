@@ -77,7 +77,10 @@ def test_views_validate_contract_and_get_never_initializes_ledger(repository):
     with TestClient(app) as client:
         response = client.get("/strategies?market=US")
         assert response.status_code == 200
-        assert [item["strategy"]["key"] for item in response.json()["items"]] == ["regression_dd20"]
+        assert [item["strategy"]["key"] for item in response.json()["items"]] == [
+            "regression_dd20", "us_m3b_ndx100_p60", "us_sp500_resid_mom", "us_lowdbeta_quality"]
+        assert [item["strategy"]["key"] for item in client.get("/strategies?market=CN").json()["items"]] == [
+            "cn_allmarket_p60_n5", "cn_dual20_s3_atr25", "cn_csi800_lowvol_core", "cn_etf_wheel_100m"]
         assert client.get("/strategies/ma_dd30?market=US").status_code == 404
         assert client.get("/strategies/momentum60?market=US").status_code == 404
         assert response.json()["items"][0]["status"] == "not_started"

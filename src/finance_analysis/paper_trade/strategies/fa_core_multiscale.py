@@ -784,11 +784,20 @@ def select_portfolio(
                 distance = float(settings["sl_r"]) * item["r_unit"]
                 if side == incumbents.get(s) and held_distances and s in held_distances:
                     distance = held_distances[s]
+                sizing = distance if "max_stop" in settings else None
+                distance = min(distance, settings.get("max_stop", distance))
                 leverages[s] = flexible_leverage(
-                    s, distance, score=strength, threshold=entry_th,
-                    aligned=side * item.get("peer", item.get("macro_score", 0.) / 100), correlation=corr,
-                    extension=item.get("meso_ext", 0.), max_ext=settings.get("max_ext_atr", 99.),
-                    drawdown=drawdown, **settings["leverage_parameters"],
+                    s,
+                    distance,
+                    sizing_distance=sizing,
+                    score=strength,
+                    threshold=entry_th,
+                    aligned=side * item.get("peer", item.get("macro_score", 0.0) / 100),
+                    correlation=corr,
+                    extension=item.get("meso_ext", 0.0),
+                    max_ext=settings.get("max_ext_atr", 99.0),
+                    drawdown=drawdown,
+                    **settings["leverage_parameters"],
                 )
         return result
 
@@ -875,7 +884,7 @@ def exit_profile(
     t1_lock = decimal(settings.get("t1_lock_r", "0.35"))
     t2_trig = decimal(settings.get("t2_trig_r", "3.65"))
     trail_r = decimal(settings.get("trail_r", "1.55"))
-    init_stop = ru * sl_r
+    init_stop = min(ru * sl_r, decimal(settings.get("max_stop", 1)))
     ep = decimal(entry_price)
     prof = {
         "r_unit": str(ru),

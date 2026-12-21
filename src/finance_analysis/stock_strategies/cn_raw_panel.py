@@ -79,7 +79,7 @@ def _trend(c, benchmark, n, slope, r2, percentile):
         weight * _quality((c[-1] / c[-k - 1] - 1) - (benchmark[-1] / benchmark[-k - 1] - 1), scale)
         for k, weight, scale in ((recent, 0.25, 0.08), (short, 0.45, 0.12), (n, 0.30, 0.18))
     )
-    return dict(trend_score=round(trend, 4), rs_score=round(rs, 4), weighted_r2=r2)
+    return dict(trend_score=round(trend, 4), rs_score=round(rs, 4), weighted_r2=r2, raw_trend=trend)
 
 
 def _clip(value):
@@ -210,6 +210,7 @@ def raw_inputs(data):
         # Stock ranks are stock-only. ETF ranks use the combined frozen cross-section.
         stock_rank = _rank({code: fit[0] for code, fit in fits.items() if code in stocks}) if n != 20 else {}
         combined = _rank({code: fit[0] for code, fit in fits.items()}) if n != 60 else {}
+        isolated = _rank({code: fit[0] for code, fit in fits.items() if code in etfs}) if n == 40 else {}
         trends[n] = {}
         for code, (slope, r2) in fits.items():
             if n == 20 and code in stocks:
@@ -217,6 +218,8 @@ def raw_inputs(data):
                 continue
             rank = stock_rank[code] if code in stocks else combined[code]
             trends[n][code] = _trend(ready[code], benchmark, n, slope, r2, rank)
+            if code in isolated:
+                trends[n][code]["wheel_trend"] = _trend(ready[code], benchmark, n, slope, r2, isolated[code])["raw_trend"]
     return replace(
         data,
         trends=trends,

@@ -26,6 +26,9 @@ def _market_exits(family, regime, etf_regime, market_off, benchmark_ok, force_al
 
 def decide(spec, state, data):
     if spec.raw_db:
+        if data.market == "US":
+            from .us_raw import decide_us
+            return decide_us(spec, state, data)
         from .cn_raw import decide_raw
 
         return decide_raw(spec, state, data)

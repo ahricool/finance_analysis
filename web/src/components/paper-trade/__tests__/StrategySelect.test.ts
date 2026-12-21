@@ -86,3 +86,18 @@ it('blocks enabling on a slow or failed catalog and discards a stale refresh res
   expect(toggle.attributes('disabled')).toBeUndefined();
   wrapper.unmount();
 });
+
+it.each(['paper', 'live'] as const)('offers all four reviewed presets in %s', async (environment) => {
+  const keys = ['fa_dual_alpha_beta_1x', 'tradfi_trend_recovery_4h_1x', 'fa_corr_swing_12h_1x', 'turtle_border_pyramid_1x'];
+  vi.mocked(loadCatalog).mockResolvedValueOnce({
+    selected: { paper: keys[2]!, live: keys[3]! }, interval_seconds: 5,
+    items: keys.map(key => ({ key, name: key, selectable: true, description: '', backtest: null, paper: null, live: null, periods: [] })),
+  });
+  const wrapper = mount(StrategySelect, { props: { environment }, global: { stubs: { FieldSelect: true } } });
+  await flushPromises();
+  expect(wrapper.getComponent(FieldSelect).props('options')).toEqual(
+    keys.map(key => ({ value: key, label: key, disabled: false })),
+  );
+  expect(wrapper.text()).not.toContain('待验证');
+  wrapper.unmount();
+});

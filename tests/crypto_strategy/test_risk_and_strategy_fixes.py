@@ -1073,6 +1073,7 @@ def test_round2_no_double_period_rollover_on_downtime_deposit_and_stop_retry_cap
 def test_pending_period_continues_without_public_alerts_until_switched(risk_db, monkeypatch, env, control, key):
     from finance_analysis.crypto_strategy import service
 
+    monkeypatch.delitem(sim.ACTIVE_CATALOG,key)
     with pytest.raises(ValueError, match="待验证"):
         service.switch(env, key, 1)
     with risk_db() as session:
@@ -1083,7 +1084,7 @@ def test_pending_period_continues_without_public_alerts_until_switched(risk_db, 
     view = service.overview()
     assert view["selected"][env] == key
     assert {item["key"]: item["selectable"] for item in view["items"]} == {
-        sim.DUAL_ALPHA_BETA: True, sim.TRADFI: True, key: False,
+        **dict.fromkeys(sim.ACTIVE_CATALOG,True), key: False,
     }
     monkeypatch.setattr(sim.DatabaseManager, "get_instance", lambda: SimpleNamespace(session_scope=risk_db))
     advance, publish, detached, notify = Mock(), Mock(), Mock(), Mock()

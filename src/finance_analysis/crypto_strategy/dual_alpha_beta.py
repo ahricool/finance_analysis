@@ -14,7 +14,15 @@ import logging
 import math
 import time
 
-from finance_analysis.crypto_strategy.catalog import RESEARCH_ROUND, CATALOG, DUAL_ALPHA_BETA, FLEX_GROSS_CAP, leverage_parameters
+from finance_analysis.crypto_strategy.protection import partial_price, protected
+from finance_analysis.crypto_strategy.catalog import (
+    TP_FRACTION,
+    RESEARCH_ROUND,
+    CATALOG,
+    DUAL_ALPHA_BETA,
+    FLEX_GROSS_CAP,
+    leverage_parameters,
+)
 from finance_analysis.crypto_strategy.dual_specs import ALPHA_SPEC, BETA_SPEC, SLEEVE_SPECS, SleeveSpec
 from finance_analysis.crypto_strategy.flexible_leverage import (
     CLUSTERS, flexible_leverage, holding_ceiling, rebalance_quantity, resized_basis, realized_corr_mult as _realized_corr_mult,
@@ -965,6 +973,10 @@ def _update_stop_from_peak(
     gain_r = float((peak_px - entry) / r_px) if side > 0 else float((entry - peak_px) / r_px)
     stop = cur_stop
     stage = cur_stage
+    partial = partial_price(DUAL_ALPHA_BETA, side, entry, r_px, peak_px)
+    if partial:
+        stop = _tighter_stop(stop, partial[1], side)
+        stage = max(stage, 1)
     if gain_r >= spec.t1_trig_r:
         lock_stop = entry + D(side) * D(str(spec.t1_lock_r)) * r_px
         stop = _tighter_stop(stop, lock_stop, side)
@@ -1253,6 +1265,35 @@ def _advance_sleeve_stops_and_funding(
         hit_time = now
         hit_quote_time = now
 
+        def take_partial(peak, stamp):
+            nonlocal qty
+            result = partial_price(DUAL_ALPHA_BETA, side, entry, r_px, peak)
+            if not result or pos.get("tp1_done"):
+                return
+            price, _ = result
+            fraction = D(TP_FRACTION)
+            part = qty * fraction
+            price = exec_price_with_slip(price, -side)
+            fee = abs(part) * price * fee_rate_for(sym)
+            _record_pending_funding_claim(
+                s_state, sym, part, int(pos.get("last_funding_min", opened_min)), _floor_min(stamp), price, stamp
+            )
+            s_state["realized"] = str(D(s_state["realized"]) + part * (price - entry) - fee)
+            qty -= part
+            pos.update(tp1_done=True, tp1_time=now, flex_units=str(_flex_units(pos) * (1 - fraction)), qty=str(qty))
+            fills.append(
+                FillEvent(
+                    sleeve=spec.key,
+                    symbol=sym,
+                    dq=-part,
+                    exec_price=price,
+                    fee=fee,
+                    reason="PARTIAL_TP1",
+                    event_time=stamp,
+                    quote_time=stamp,
+                )
+            )
+
         # 1) Replay strictly closed 1m bars after `peak_bar` up to `max_bar_ts` using start-of-minute `bar_stop`.
         for bts, bo, bh, blo, bc, _bv, bq in closed_bars:
             if max_bar_ts is not None and bts > max_bar_ts:
@@ -1281,6 +1322,7 @@ def _advance_sleeve_stops_and_funding(
                 bar_peak = D(bh)
             elif side < 0 and D(blo) < bar_peak:
                 bar_peak = D(blo)
+            take_partial(bar_peak, bts + MINUTE - 1)
             bar_ext = _ext_atr_at(ext_map, bts, latest_ext)
             bar_stop, bar_stage = _update_stop_from_peak(
                 side, entry, bar_peak, r_px, bar_ext, spec, bar_stop, bar_stage,
@@ -1314,6 +1356,7 @@ def _advance_sleeve_stops_and_funding(
                         else:
                             if (side > 0 and m_px > live_peak) or (side < 0 and m_px < live_peak):
                                 live_peak = m_px
+                            take_partial(live_peak, q_ts)
                             live_stop, live_stage = _update_stop_from_peak(
                                 side, entry, live_peak, r_px, latest_ext, spec, live_stop, live_stage,
                             )
@@ -1392,6 +1435,8 @@ def _adjust_sleeve(sleeves, sleeve_key, symbol, mark, proposed, desired_margin_u
         if leg is not pos and not _flex_units(leg):
             continue
         side = 1 if D(leg["qty"]) > 0 else -1
+        if protected(leg):
+            level = min(level, int(leg.get("leverage", 0)))
         level = min(level, holding_ceiling(side, mark, D(leg.get("flex_basis", leg["entry"])), D(leg["stop_px"]), SLIP_RATE))
     if level < 1:
         return
@@ -1431,7 +1476,7 @@ def _adjust_sleeve(sleeves, sleeve_key, symbol, mark, proposed, desired_margin_u
         room = held + headroom / (1 + limit * cost if headroom >= 0 else 1 - limit * cost)
         desired = min(desired, max(D(0), room))
     side = 1 if D(pos["qty"]) > 0 else -1
-    units = rebalance_quantity(current, side * desired / mark, mark)
+    units = rebalance_quantity(current, side * desired / mark, mark, allow_increase=not protected(pos))
     if not current and not units:
         return
     delta = abs(units) * mark - held
@@ -1647,6 +1692,8 @@ def _apply_fill_events_to_net_trades(
         prof.pop("deadband", None)
         trade.profile = prof
         trade.stage = _net_stage(sleeves, sym, net_side)
+        if any(s["positions"].get(sym, {}).get("tp1_time") == now for s in sleeves.values()):
+            trade.profile = {**trade.profile, "tp1_time": now}
 
 
 def _hourly_is_fresh_for(snap: dict, end_s: int) -> bool:
@@ -1911,6 +1958,11 @@ def advance(
             frozen_flex = sum(abs(_flex_units(s_state["positions"][sym])) * D(s_state["positions"][sym]["mark_px"])
                               for sym in frozen_syms)
             available_gross = max(0., FLEX_GROSS_CAP[DUAL_ALPHA_BETA] - float(frozen_flex / eq_s)) if eq_s > 0 else 0.
+            for sym in targets:
+                for sleeve in sleeves.values():
+                    leg = sleeve["positions"].get(sym)
+                    if leg and protected(leg):
+                        audit[sym]["leverage"] = min(audit[sym]["leverage"], int(leg.get("leverage", 0)))
             desired_gross = sum(abs(w) * audit[sym]["leverage"] for sym, w in targets.items())
             gross_scale = min(1., available_gross / desired_gross) if desired_gross else 1.
             for sym in incumbents:

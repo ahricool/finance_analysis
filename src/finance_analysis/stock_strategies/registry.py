@@ -25,11 +25,16 @@ class StrategyDefinition:
     observation_start: date | None = None
 
     def source_id(self, market):
+        if self.risk_engine == "20261222":
+            return ROUND_IDS[self.family]
         return SOURCE_IDS[(self.key, market)] + ("_trend_periods_v2" if self.version == "2" else "")
 
     def describe(self, market):
         if self.raw_db:
-            from .cn_raw import describe
+            if self.risk_engine == "20261222":
+                from .round_rules import describe
+            else:
+                from .cn_raw import describe
 
             return dict(asdict(self), source_id=self.source_id(market), **describe(self, INITIAL_CAPITAL))
         regression = self.family == "regression" or (self.family == "breadth" and market == "US")
@@ -322,11 +327,43 @@ STRATEGIES = tuple(
     if spec.family in {"trend_quality", "ma_market", "hybrid", "regression", "breadth"} else spec
     for spec in STRATEGIES
 )
-# Keep frozen definitions for discovery replays. Only reviewed versions run by default.
-ACTIVE_STRATEGIES = tuple(
-    spec for spec in STRATEGIES
-    if (spec.key, spec.version) in {("regression_dd20", "2"), ("cn_allmarket_p60_n5", "1")}
+HISTORICAL_STRATEGIES = STRATEGIES
+ROUND_IDS = {
+    "allmarket": "CN1_v2_br40",
+    "dual_s3": "CN2_dual20_s3_atr25",
+    "core": "CN3_csi800_4f_soft97",
+    "wheel": "CN4_etf_wheel_s2",
+    "ndx": "US2_m3b_ndx100_p60_e2",
+    "residual": "US3B_sp500_resid_j15",
+    "quality": "US4_lowdbeta_pure",
+}
+
+
+def _raw(key, name, family, slots, **kwargs):
+    return StrategyDefinition(
+        key,
+        name,
+        (key[:2].upper(),),
+        family,
+        slots,
+        risk_engine="20261222",
+        raw_db=True,
+        observation_start=date(2026, 12, 22),
+        **kwargs,
+    )
+
+
+_ROUND = (
+    _raw("cn_allmarket_p60_n5", "全市场长周期趋势轮动", "allmarket", 5, version="2", atr=3),
+    _raw("cn_dual20_s3_atr25", "双创平滑突破与 ETF 防御", "dual_s3", 3, atr=2.5),
+    _raw("cn_csi800_lowvol_core", "中证800低波核心", "core", 8),
+    _raw("cn_etf_wheel_100m", "高流动 ETF 攻防轮动", "wheel", 2, atr=2.5),
+    _raw("us_m3b_ndx100_p60", "纳指100四因子趋势", "ndx", 5, account_dd=0.18, cooldown=15),
+    _raw("us_sp500_resid_mom", "标普500残差动量", "residual", 8, account_dd=0.20, cooldown=20),
+    _raw("us_lowdbeta_quality", "标普500低下行贝塔品质", "quality", 8, account_dd=0.18, cooldown=15),
 )
+STRATEGIES = tuple(s for s in STRATEGIES if s.key != _ROUND[0].key) + _ROUND
+ACTIVE_STRATEGIES = tuple(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2") + _ROUND
 SOURCE_IDS = {
     ("cn_dual20_r2_etf", "CN"): "M4_A_4_2",
     ("cn_allmarket_p60_n5", "CN"): "HIST_1020_CN2",
