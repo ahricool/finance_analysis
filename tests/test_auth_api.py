@@ -282,6 +282,7 @@ class AuthApiTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         cookie_header = response.headers["set-cookie"]
         self.assertIn(f"{auth.COOKIE_NAME}=", cookie_header)
+        self.assertIn(f"Max-Age={15 * 24 * 3600}", cookie_header.split("; "))
         session_cookie = cookie_header.split(f"{auth.COOKIE_NAME}=", 1)[1].split(";", 1)[0]
         self.assertTrue(auth.verify_session(session_cookie))
 

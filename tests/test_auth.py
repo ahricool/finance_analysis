@@ -60,7 +60,7 @@ class AuthSessionTestCase(unittest.TestCase):
             payload = auth._jwt_decode(tok, auth._load_secret_key(), verify_signature=False)
             self.assertEqual(payload["uid"], 2)
             self.assertEqual(set(payload.keys()), {"uid", "iat", "exp"})
-            self.assertEqual(payload["exp"] - payload["iat"], auth.JWT_EXPIRE_SECONDS)
+            self.assertEqual(payload["exp"] - payload["iat"], 15 * 24 * 3600)
 
         self._patch_env_and_run(test_fn=run)
 
@@ -78,6 +78,21 @@ class AuthSessionTestCase(unittest.TestCase):
                 mock_time.time.return_value = past
                 tok = auth.create_session(uid=4)
             self.assertFalse(auth.verify_session(tok), "expired token should be rejected")
+
+        self._patch_env_and_run(test_fn=run)
+
+    def test_legacy_session_is_valid_only_for_first_15_days(self) -> None:
+        def run():
+            issued_at = int(time.time()) - 14 * 24 * 3600
+            with patch.object(auth, "JWT_EXPIRE_SECONDS", 180 * 24 * 3600), patch.object(auth, "time") as clock:
+                clock.time.return_value = issued_at
+                token = auth.create_session(uid=5)
+
+            with patch.object(auth, "time") as clock:
+                clock.time.return_value = issued_at + 15 * 24 * 3600 - 1
+                self.assertEqual(auth.parse_session_uid(token), 5)
+                clock.time.return_value += 1
+                self.assertIsNone(auth.parse_session_uid(token))
 
         self._patch_env_and_run(test_fn=run)
 
