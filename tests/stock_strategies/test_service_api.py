@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from finance_analysis.interfaces.api.deps import require_admin, require_current_user
 from finance_analysis.interfaces.api.v1.endpoints import stock_strategies as api
 from finance_analysis.stock_strategies.features import DataNotReady
-from finance_analysis.stock_strategies.registry import STRATEGIES
+from finance_analysis.stock_strategies.registry import STRATEGIES, definition
 from finance_analysis.stock_strategies.service import StockStrategyService
 from .helpers import inputs
 
@@ -78,9 +78,9 @@ def test_views_validate_contract_and_get_never_initializes_ledger(repository):
         response = client.get("/strategies?market=US")
         assert response.status_code == 200
         assert [item["strategy"]["key"] for item in response.json()["items"]] == [
-            "regression_dd20", "us_resid_reg_5", "us_ndx100_p60_s4", "us_high52w_reg_5"]
+            "us_sp500_idio_beta_s4", "us_ndx_amihud_idio_s4", "us_ndx_rvol_accel_idio_s4", "us_ndx_amihud_upvol_barbell_s4"]
         assert [item["strategy"]["key"] for item in client.get("/strategies?market=CN").json()["items"]] == [
-            "cn_dual20_s2_tilt65", "cn_allmarket_20cm_bonus", "cn_allmarket_p60_n5", "cn_largecap_s2_150m"]
+            "cn_dual20_s2_tilt65", "cn_allmarket_20cm_bonus", "cn_dual20_amihud_idio_s2", "cn_allmarket_p60_n5"]
         ndx = client.get("/strategies/us_ndx100_p60_s4?market=US").json()["strategy"]
         assert ndx["metadata"]["cadence"] == "每日补仓，每周最后一个交易日复核"
         rules = {row["key"]: row["text"] for row in ndx["rules"]}
@@ -96,7 +96,8 @@ def test_views_validate_contract_and_get_never_initializes_ledger(repository):
         assert repository.state(service.definitions[0], "US") is None
         assert client.get("/strategies/ma_dd30?market=CN").status_code == 404
         assert client.get("/strategies?market=HK").status_code == 422
-        service.run("US", now=datetime(2026, 11, 6, 4, tzinfo=timezone.utc))
+        legacy = StockStrategyService(repository, Loader(), (definition("regression_dd20","US"),), lock)
+        legacy.run("US", now=datetime(2026, 11, 6, 4, tzinfo=timezone.utc))
         response = client.get("/strategies/regression_dd20?market=US")
         assert response.status_code == 200, response.text
         assert response.json()["latest"]["payload"]["plan"]["execution_date"] == "2026-11-06"
@@ -117,13 +118,13 @@ def test_run_requires_admin_and_dispatches_only_the_single_task(repository, monk
     app.include_router(api.router, prefix="/strategies")
     app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1)
     with TestClient(app) as client:
-        for key in ("hybrid_breakout", "ma_dd30", "momentum60", "us_m3b_ndx100_p60"):
+        for key in ("regression_dd20", "hybrid_breakout", "ma_dd30", "momentum60", "us_m3b_ndx100_p60"):
             response = client.post("/strategies/run", json={"market": "US", "strategy_key": key})
             assert response.status_code == 422
-        response = client.post("/strategies/run", json={"market": "US", "strategy_key": "regression_dd20"})
+        response = client.post("/strategies/run", json={"market": "US", "strategy_key": "us_sp500_idio_beta_s4"})
         assert response.json()["task_id"] == "task"
     assert len(recorded) == 1
-    assert recorded[0]["kwargs"]["strategy_key"] == "regression_dd20"
+    assert recorded[0]["kwargs"]["strategy_key"] == "us_sp500_idio_beta_s4"
     assert recorded[0]["queue"] == "analysis"
 
 

@@ -67,6 +67,7 @@ describe('绩效分析', () => {
     await router.push('/strategies/performance?market=' + market + '&key=winner&env=backtest');
     const range = market === 'contract' ? { start: '2026-01-01', end: '2026-12-09' } : { start: '2022-10-10', end: '2026-12-11' };
     vi.spyOn(api,'catalog').mockResolvedValue([strategy, { ...strategy, market, key: 'winner', backtest_range: range,
+      research_id: 'R12', research: { cagr_pct: 102.03, maxdd_pct: -24.21, long_cagr_pct: 16.37 },
       factors: [{ market: factorMarket, name: '回归', formula: 'R²', category: '趋势', key: 'fit' }] }]);
     const series = result.reports[0]!;
     const report = vi.spyOn(api,'report').mockResolvedValue({ ...result, reports: [{ ...series, environment: 'backtest',
@@ -78,9 +79,12 @@ describe('绩效分析', () => {
       start: market === 'contract' ? '2025-12-31T16:00:00.000Z' : '2022-10-09T16:00:00.000Z' });
     expect(wrapper.text()).toContain('主回测区间');
     expect(wrapper.text()).toContain('核心因子构成');
+    for (const text of ['R12', '102.03%', '-24.21%', market === 'contract' ? '5 年灵活年化' : '15 年年化']) {
+      expect(wrapper.text()).toContain(text);
+    }
     if (market !== 'contract') {
-      expect(wrapper.text()).toContain('六套股票策略已与审计原型对齐');
-      expect(wrapper.text()).toContain('单边成本 10bp，线上模拟零费用');
+      expect(wrapper.text()).toContain('单边成本 10bp');
+      expect(wrapper.text()).not.toContain('线上模拟零费用');
       expect(wrapper.text()).toContain('静态成分存在幸存者偏差，2026 年数据仅供回顾');
     }
     expect(wrapper.get('a').attributes('href')).toBe('/strategies/factors?market=' + factorMarket + '&factor=fit');

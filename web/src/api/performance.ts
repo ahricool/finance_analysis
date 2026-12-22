@@ -4,6 +4,7 @@ export interface StrategyFactor { key: string; name: string; market: string; cat
 export interface DateRange { start: string; end: string }
 export interface Strategy {
   market: string; key: string; name: string; symbols: string[];
+  research_id?: string | null; research?: Record<string, number> | null; core_factors?: string[];
   factors?: StrategyFactor[]; backtest_range?: DateRange | null;
 }
 type Amount = number | null;

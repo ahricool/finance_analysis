@@ -41,8 +41,9 @@ def test_v3_catalog(key, size, fixed, flex, dd, h2):
 def test_v3_receipt_and_winner_parameters():
     from finance_analysis.crypto_strategy import catalog
     receipt = Path(catalog.__file__).with_name("research_v2.json")
-    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "db8c734ddf391a55ef15be5cd3c0b511f7f335cce0224700e485aec5dc0a94cd"
-    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.8}
+    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "d1162fad5766e427ea82d3f6ec251f584d8d8c149a56c6288caafc941f0c962e"
+    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.8,
+                              catalog.AD402: 3.8, catalog.M01: 4.6, catalog.Y107: 3.6}
     for key, budget, mode in ((DUAL_ALPHA_BETA, .52, "B"), (CORR_SWING, .50, "B"),
                               (TURTLE, .34, "A"), (TRADFI, .33, "A")):
         start, full = (.04, .16) if key in (TRADFI,TURTLE) else (.05, .20 if key==CORR_SWING else .25)

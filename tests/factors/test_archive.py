@@ -41,7 +41,7 @@ def test_archive_migration_and_authenticated_reads(monkeypatch):
                 app.dependency_overrides[require_current_user] = lambda: object()
                 out = client.get("/factors").json()
                 assert out["record"]["market"] == "CN"
-                assert len(out["record"]["result"]["correlation"]["keys"]) == 9
+                assert len(out["record"]["result"]["correlation"]["keys"]) == 23
                 us = client.get("/factors?market=US").json()["record"]
                 assert us["market"] == "US"
                 catalog = {f["key"]: f for f in us["catalog"]}

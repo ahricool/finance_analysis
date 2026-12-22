@@ -14,7 +14,7 @@ it.each(['CN','US','PERP'])('focuses a linked %s factor and switches markets', a
   await router.push('/strategies/factors?market=' + market + '&factor=fit');
   const target = market === 'PERP' ? 'contract' : market;
   const catalog = ['first','fit'].map(key => ({ key, name: key, version: 1, category: '趋势', mode: 'cross' as const,
-    inputs: ['close'], params: {}, formula: 'R²', description: '', markets: [market], strategies: [target + '/alpha'] }));
+    inputs: ['close'], params: {}, formula: 'R²', description: '', markets: [market], strategies: [target + '/alpha', (target === 'US' ? 'CN' : 'US') + '/other'] }));
   const fetch = vi.spyOn(factors,'fetchLibrary').mockResolvedValue({
     catalog, more: false, history: [], record: { id: '1', market, catalog, created: '2026-12-22T00:00:00Z',
       failure: null, environment: {}, plan: { hypothesis: '', start: '', split: '', horizons: [1], cost: 10, params: {} } },
@@ -24,6 +24,7 @@ it.each(['CN','US','PERP'])('focuses a linked %s factor and switches markets', a
   expect(fetch).toHaveBeenCalledWith(market, 0, undefined);
   expect(wrapper.get('article h2').text()).toContain('fit');
   expect(wrapper.text()).toContain('关联活跃策略');
+  expect(wrapper.findAll('article a')).toHaveLength(1);
   expect(wrapper.get('article a').attributes('href')).toBe('/strategies/performance?market=' + target + '&key=alpha&env=backtest');
   const selector = wrapper.findComponent(FieldSelect);
   expect(selector.props('options').map(o => o.label)).toEqual(['A 股','美股','合约']);

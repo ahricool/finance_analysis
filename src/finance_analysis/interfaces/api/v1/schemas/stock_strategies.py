@@ -97,6 +97,9 @@ class Position(BaseModel):
 
 
 class Fill(BaseModel):
+    fee: float | None = None
+    entry_score: float | None = None
+    factor_bucket: str | None = None
     leg: Leg | None = None
     opened_date: date | None = None
     code: str

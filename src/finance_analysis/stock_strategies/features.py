@@ -66,7 +66,7 @@ def indicators(rows, sessions, *, raw_db=False):
     tr = pd.concat([h - lo, (h - prev).abs(), (lo - prev).abs()], axis=1).max(axis=1, skipna=False).where(valid)
     amounts = frame.amount.where(frame.amount > 0, c * v)
     result = {k: frame[k].iloc[-1] for k in fields}
-    for n in (20, 50, 100, 200):
+    for n in (20, 50, 100, 150, 200):
         result[f"ma{n}"] = c.rolling(n).mean().iloc[-1]
     result.update(
         valid=bool(valid.iloc[-1]),
@@ -91,6 +91,15 @@ def indicators(rows, sessions, *, raw_db=False):
     if raw_db:
         returns = c.pct_change(fill_method=None)
         result.update(
+            panel=tuple(y.to_numpy()[-127:] for y in (c, frame.open, h, lo, v, frame.amount.where(frame.amount > 0))),
+            return20=c.iloc[-1] / c.iloc[-21] - 1 if len(c) > 20 else np.nan,
+            min_ret126=returns.rolling(126).min().iloc[-1],
+            vq20=100
+            * np.exp(
+                -0.5
+                * (max(tr.iloc[-5:].mean(skipna=False) / max(tr.iloc[-20:].mean(skipna=False), 1e-8) - 1.1, 0) / 0.8)
+                ** 2
+            ),
             raw_adv20=frame.amount.where(frame.amount > 0).rolling(20).mean().iloc[-1],
             reg126_r2=result["regression"],
             high52w_prox=c.iloc[-1] / h.where(valid).rolling(252).max().iloc[-1],

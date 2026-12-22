@@ -13,7 +13,7 @@ from .helpers import inputs
 from .test_cn_raw import A, B, ETFS, STOCKS, bear, panel
 
 START = date(2026, 12, 22)
-SPECS = {s.family: s for s in (*HISTORICAL_STRATEGIES, *ACTIVE_STRATEGIES)}
+SPECS = {s.family: s for s in (*HISTORICAL_STRATEGIES, *STRATEGIES, *ACTIVE_STRATEGIES)}
 
 
 def test_active_metadata_and_historical_baseline():
@@ -28,10 +28,12 @@ def test_active_metadata_and_historical_baseline():
                 assert spec == definition(spec.key, market, HISTORICAL_STRATEGIES)
             else:
                 assert spec.observation_start == START and spec.raw_db
-                assert description["metadata"]["research_round"] == "2026-12-22-high-cagr-factors"
+                source = ("2026-12-22-evolution-3markets" if market=="US" or spec.family=="r9x4_fuse"
+                          else "2026-12-22-high-cagr-factors")
+                assert description["metadata"]["research_round"] == source
                 assert (
                     description["metadata"]["research_url"]
-                    == "https://data.ahri.cool/research/2026-12-22-high-cagr-factors/"
+                    == f"https://data.ahri.cool/research/{source}/"
                 )
     assert definition("cn_allmarket_p60_n5", "CN", HISTORICAL_STRATEGIES).version == "1"
     assert SPECS["allmarket"].version == "2"
@@ -49,7 +51,7 @@ def test_breadth_floor_entry_only_and_capacity_dual():
     state["positions"][A] = dict(leg="stock", stop=80)
     state["breadth_bad"] = 1
     result = decide(SPECS["allmarket"], state, data)
-    assert result["candidates"] == [] and result["exits"][A] == []
+    assert result["candidates"] == [] and result["exits"][A] == ["连续两日广度不足"]
     assert decide(SPECS["dual_s3"], state, data)["exits"][A]
     for family in ("dual20_tilt", "all20_bonus", "largecap_s2"):
         result = decide(SPECS[family], state, data)
@@ -315,8 +317,8 @@ def test_cn_breadth_keeps_missing_ma50_out_of_numerator_only():
 
 def test_active_roster_excludes_retired_families_and_projects_rules():
     assert [s.family for s in ACTIVE_STRATEGIES] == [
-        "dual20_tilt", "all20_bonus", "allmarket", "largecap_s2",
-        "regression", "resid_reg", "ndx_p60_s4", "high52_reg",
+        "dual20_tilt", "all20_bonus", "r9x4_fuse", "allmarket",
+        "idio_beta_mh", "amihud_idio_60", "rvol_accel_idio_126", "amihud_upvol_60",
     ]
     for family in ("dual_s3", "core", "wheel", "ndx", "residual", "quality"):
         assert SPECS[family] in HISTORICAL_STRATEGIES and SPECS[family] not in ACTIVE_STRATEGIES
@@ -354,7 +356,7 @@ def test_new_cn_preemption_and_weights(family, hold, first):
     assert queue[0]["score"] == {"dual20_tilt": 73.5, "all20_bonus": 83.5, "largecap_s2": 76}[family]
     assert (MAIN in [r["code"] for r in queue]) == (family != "dual20_tilt")
     state, _ = advance(spec, state, panel(data.next_day), START)
-    assert state["positions"][A]["quantity"] == pytest.approx(10000 * first)
+    assert state["positions"][A]["quantity"] == (5000 if family=="largecap_s2" else int(10000 * first / 1.001))
     assert PARK_MIN_HOLD[family] == hold
     for age in (4, 5):
         pos = {ETFS[0]: dict(leg="park", held_sessions=age, opened_date=START.isoformat())}

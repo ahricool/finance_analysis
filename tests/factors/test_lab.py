@@ -12,11 +12,11 @@ from finance_analysis.factors.simulation import simulate, targets
 
 @pytest.fixture
 def data():
-    idx = pd.bdate_range("2024-01-01", periods=90)
+    idx = pd.bdate_range("2024-01-01", periods=500)
     rng = np.random.default_rng(23)
 
     def random():
-        return pd.DataFrame(rng.uniform(1, 2, (90, 8)), index=idx)
+        return pd.DataFrame(rng.uniform(1, 2, (500, 8)), index=idx)
 
     c = random() + 10
     return dict(
@@ -25,6 +25,7 @@ def data():
         high=c + 0.4,
         low=c - 0.4,
         volume=random(),
+        amount=random()*1e8,
         eligible=c > 0,
         benchmark=random(),
         sector=random(),

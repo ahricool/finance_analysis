@@ -15,6 +15,8 @@ export interface StrategyResearch {
   fixed_1x_cagr_pct?: number; fixed_1x_max_dd_pct?: number; fixed_1x_sharpe?: number; fixed_1x_calmar?: number;
   flexible_cagr_pct?: number; flexible_max_dd_pct?: number; flexible_avg_leverage?: number; flexible_max_leverage?: number;
   flexible_sharpe?: number; flexible_calmar?: number; flexible_liquidations?: number;
+  historical_cagr_pct?: number; historical_liquidations?: number; double_cost_cagr_pct?: number;
+  peak_margin_pct?: number; intrabar_margin_pct?: number; core_factors?: string[];
   historical_max_dd_pct?: Record<'fixed_1x' | 'flexible', number>;
   windows_3_5_10d?: Record<'fixed_1x' | 'flexible', Record<number, ResearchWindow>>;
   h2_oos_flexible_return_pct?: number; h2_oos_flexible_max_dd_pct?: number; asof_utc?: string;

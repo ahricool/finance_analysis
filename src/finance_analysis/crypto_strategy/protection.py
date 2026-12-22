@@ -4,7 +4,18 @@ from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.paper_trade.strategy import D, MINUTE
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa
 
-from .catalog import CORR_SWING, GIVEBACK, TP, TP_FRACTION, TRADFI, TURTLE, TURTLE_TRAIL, config
+from .catalog import (
+    EVOLUTION,
+    EVOLUTION_GIVEBACK,
+    CORR_SWING,
+    GIVEBACK,
+    TP,
+    TP_FRACTION,
+    TRADFI,
+    TURTLE,
+    TURTLE_TRAIL,
+    config,
+)
 
 
 def protected(profile, stage=0):
@@ -80,7 +91,7 @@ def monitor(session, account, trade, strategy, snap, quote, now, levels=None):
     def tighter(value):
         return fa.tighten_stop_price(stop, value, side)
 
-    cap = entry * (1 - side * D(config(strategy)["max_stop"])) if strategy in (TRADFI, CORR_SWING) else None
+    cap = entry * (1 - side * D(config(strategy)["max_stop"])) if strategy in (TRADFI, CORR_SWING, *EVOLUTION) else None
     if cap is not None:
         stop = tighter(cap)
     for bar, stamp, opening, high, low in observations(snap, trade.opened, p, now, quote):
@@ -130,8 +141,8 @@ def monitor(session, account, trade, strategy, snap, quote, now, levels=None):
                     climax = extension is not None and extension >= 3.2
                 stop = tighter(peak - side * entry * D(p["trail_dist"]) * (D(".7") if climax else 1))
                 trade.stage = 2
-            trigger, giveback, minimum = map(D, GIVEBACK)
-            if strategy == CORR_SWING and gain >= trigger:
+            trigger, giveback, minimum = map(D, EVOLUTION_GIVEBACK if strategy in EVOLUTION else GIVEBACK)
+            if strategy in (CORR_SWING, *EVOLUTION) and gain >= trigger:
                 stop = tighter(entry + side * max(minimum, (1 - giveback) * gain) * risk)
                 trade.stage = 2
         if bar:

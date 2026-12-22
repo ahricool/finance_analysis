@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from .high_cagr import register_round
+from .evolution import LABELS, register_evolution
 
 Panel = dict[str, pd.DataFrame]
 MARKETS = ("CN", "US", "CRYPTO", "PERP")
@@ -94,7 +95,7 @@ class Engine:
         if old is not None and spec.history:
             start = max(0, len(old) - spec.history(**params))
         inputs = {k: self._frames[k].iloc[start:].copy() for k in spec.inputs}
-        result = spec.compute(inputs, **params)
+        result = spec.compute(inputs, market=self.market) if key in LABELS else spec.compute(inputs, **params)
         if not result.index.equals(base.index[start:]) or not result.columns.equals(base.columns):
             raise ValueError("factor must preserve both axes")
         if start:
@@ -381,3 +382,5 @@ _add(
 )
 
 register_round(_add, _breadth)
+
+register_evolution(_add)

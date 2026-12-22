@@ -171,11 +171,10 @@ def yang_zhang_vol(x, n):
 
 
 def register_round(add, breadth):
-    cn = ("CN/cn_dual20_s2_tilt65", "CN/cn_allmarket_20cm_bonus", "CN/cn_largecap_s2_150m")
+    cn = ("CN/cn_dual20_s2_tilt65", "CN/cn_allmarket_20cm_bonus", "CN/cn_dual20_amihud_idio_s2")
     all_cn = (*cn, "CN/cn_allmarket_p60_n5")
-    reg, resid, ndx, high = ("US/regression_dd20", "US/us_resid_reg_5", "US/us_ndx100_p60_s4", "US/us_high52w_reg_5")
-    dual, swing = "contract/fa_dual_alpha_beta_1x", "contract/fa_corr_swing_12h_1x"
-    turtle, tradfi = "contract/turtle_border_pyramid_1x", "contract/tradfi_trend_recovery_4h_1x"
+    from .evolution import US
+    tradfi = "contract/tradfi_trend_recovery_4h_1x"
     add(
         "volatility_quality",
         "波动质量",
@@ -198,7 +197,7 @@ def register_round(add, breadth):
         weighted_r2,
         40,
         markets=("CN",),
-        strategies=cn,
+        strategies=cn[:2],
     )
     add(
         "trend_composite",
@@ -297,7 +296,7 @@ def register_round(add, breadth):
         lambda x, n: x["close"].rolling(n).apply(regression, raw=True),
         126,
         markets=("US",),
-        strategies=(reg, resid, high),
+        strategies=(),
     )
     add(
         "jump_filter",
@@ -309,7 +308,7 @@ def register_round(add, breadth):
         jump_filter,
         126,
         markets=("US",),
-        strategies=(reg, resid, ndx, high),
+        strategies=(),
     )
     add(
         "path_quality",
@@ -321,7 +320,7 @@ def register_round(add, breadth):
         path_quality,
         60,
         markets=("US",),
-        strategies=(ndx, high),
+        strategies=(),
     )
     add(
         "p60_four_factor",
@@ -333,7 +332,7 @@ def register_round(add, breadth):
         p60_four_factor,
         60,
         markets=("US",),
-        strategies=(ndx,),
+        strategies=(),
     )
     add(
         "resid_mom_126",
@@ -345,7 +344,7 @@ def register_round(add, breadth):
         resid_mom_126,
         126,
         markets=("US",),
-        strategies=(resid,),
+        strategies=(),
     )
     add(
         "atr_pct",
@@ -357,7 +356,7 @@ def register_round(add, breadth):
         lambda x, n: atr(x, n) / x["close"],
         14,
         markets=("US",),
-        strategies=(ndx, resid, high),
+        strategies=tuple(US.values()),
     )
     add(
         "high52w_prox",
@@ -369,7 +368,7 @@ def register_round(add, breadth):
         lambda x, n: x["close"] / x["high"].rolling(n).max(),
         252,
         markets=("US",),
-        strategies=(high,),
+        strategies=(),
     )
     add(
         "spy_ma200_regime",
@@ -381,7 +380,7 @@ def register_round(add, breadth):
         spy_ma200_regime,
         200,
         markets=("US",),
-        strategies=(reg, resid, ndx, high),
+        strategies=tuple(US.values()),
         mode="time",
     )
     add(
@@ -394,7 +393,7 @@ def register_round(add, breadth):
         tsmom_multi,
         20,
         markets=("PERP",),
-        strategies=(dual, swing),
+        strategies=(),
         history=lambda n: 2 * n,
     )
     add(
@@ -407,7 +406,7 @@ def register_round(add, breadth):
         ewmac_multi,
         20,
         markets=("PERP",),
-        strategies=(dual, swing),
+        strategies=(),
         history=recursive,
     )
     add(
@@ -420,7 +419,7 @@ def register_round(add, breadth):
         dual_supertrend,
         14,
         markets=("PERP",),
-        strategies=(dual,),
+        strategies=(),
         history=recursive,
     )
     add(
@@ -433,7 +432,7 @@ def register_round(add, breadth):
         taker_ofi,
         10,
         markets=("PERP",),
-        strategies=(dual, swing),
+        strategies=(),
     )
     add(
         "net_carry_sharpe",
@@ -445,7 +444,7 @@ def register_round(add, breadth):
         net_carry_sharpe,
         7,
         markets=("PERP",),
-        strategies=(dual, swing),
+        strategies=(),
     )
     add(
         "funding_crowd_7d",
@@ -457,7 +456,7 @@ def register_round(add, breadth):
         lambda x, n: x["funding_rate"].rolling(n).mean() * 365.25,
         7,
         markets=("PERP",),
-        strategies=(turtle, dual),
+        strategies=(),
     )
     add(
         "ema72_recovery",
@@ -482,7 +481,7 @@ def register_round(add, breadth):
         donchian_20_edge,
         20,
         markets=("PERP",),
-        strategies=(turtle,),
+        strategies=(),
     )
     add(
         "sortino_semivol",
@@ -494,7 +493,7 @@ def register_round(add, breadth):
         lambda x, n: np.sqrt(x["close"].pct_change(fill_method=None).clip(upper=0).pow(2).rolling(n).mean()),
         20,
         markets=("PERP",),
-        strategies=(dual,),
+        strategies=(),
     )
     add(
         "yang_zhang_vol",
@@ -506,5 +505,5 @@ def register_round(add, breadth):
         yang_zhang_vol,
         20,
         markets=("PERP",),
-        strategies=(dual,),
+        strategies=(),
     )

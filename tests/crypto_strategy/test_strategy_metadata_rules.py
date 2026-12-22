@@ -32,7 +32,7 @@ REQUIRED_RULE_KEYS = {"entry", "exit", "stop_loss", "take_profit", "sizing", "ex
 def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
     payload = backtests()
     items = payload["items"]
-    assert {item["key"] for item in items} == {DUAL_ALPHA_BETA, TRADFI, CORR_SWING, TURTLE}
+    assert {item["key"] for item in items} == {"perp_gk_exp_ccgk_early_8h_1x", TRADFI, "perp_macro_squeeze_8h_1x", "perp_vchan_semivol_8h_1x"}
 
     by_key = {item["key"]: item for item in items}
     for key in CATALOG:
@@ -40,7 +40,7 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
         rules = strategy_rules(key)
         assert REQUIRED_META_KEYS.issubset(meta.keys())
         assert meta["strategy_key"] == key
-        assert meta["research_url"] == "https://data.ahri.cool/research/2026-12-22-high-cagr-factors/"
+        assert meta["research_url"] == f"https://data.ahri.cool/research/{meta['research_round']}/"
         assert all(str(meta[k]).strip() for k in REQUIRED_META_KEYS)
         assert {r["key"] for r in rules} == REQUIRED_RULE_KEYS
         assert all(r["label"].strip() and r["text"].strip() for r in rules)
@@ -48,8 +48,8 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
             assert by_key[key]["metadata"] == meta
             assert by_key[key]["rules"] == rules
 
-    assert "PERP1_Dual_v3_D05" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_id"]
-    assert "2026-12-22-high-cagr-factors" in by_key[DUAL_ALPHA_BETA]["metadata"]["research_round"]
+    assert "PERP1_Dual_v3_D05" in strategy_metadata(DUAL_ALPHA_BETA)["research_id"]
+    assert "2026-12-22-high-cagr-factors" in strategy_metadata(DUAL_ALPHA_BETA)["research_round"]
     assert "PERP3_M02_v3_M27" in strategy_metadata(CORR_SWING)["research_id"]
     assert "2026-12-22-high-cagr-factors" in strategy_metadata(CORR_SWING)["research_round"]
     assert "PERP4_Turtle_v4_U16" in strategy_metadata(TURTLE)["research_id"]

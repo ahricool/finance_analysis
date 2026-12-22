@@ -91,6 +91,7 @@ def test_metrics_mid_window_costs_and_attribution():
 @pytest.mark.parametrize("mode", ["fixed", "flexible"])
 def test_audited_research(strategy, mode):
     expected = {
+        "perp_gk_exp_ccgk_early_8h_1x": (116,120), "perp_macro_squeeze_8h_1x": (169,171), "perp_vchan_semivol_8h_1x": (151,155),
         DUAL_ALPHA_BETA: (380, 1009),
         "tradfi_trend_recovery_4h_1x": (188, 188),
         "fa_corr_swing_12h_1x": (852, 505),
@@ -346,7 +347,7 @@ def test_public_api_never_queries_admin_tables(db):
     client = TestClient(app)
     path = "/api/v1/performance"
     params = dict(market="contract", key=key, start=start.isoformat(), end=end.isoformat())
-    assert client.get(path + "/strategies").json()[0]["key"] == key
+    assert client.get(path + "/strategies").json()[0]["key"] == "perp_gk_exp_ccgk_early_8h_1x"
     for env in ("paper", "live"):
         assert client.get(path, params={**params, "environment": env}).status_code == 403
     assert client.get(path, params={**params, "start": "2026-01-01"}).status_code == 422
@@ -482,11 +483,11 @@ def test_exchange_missing_opening_equity_never_uses_transfer_contaminated_period
 
 def test_current_performance_roster_excludes_unreviewed_versions(db):
     assert {(item["market"], item["key"]) for item in service.catalog()} == {
-        ("US", "regression_dd20"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
-        ("contract", DUAL_ALPHA_BETA), ("contract", "tradfi_trend_recovery_4h_1x"),
-        ("contract", "fa_corr_swing_12h_1x"), ("contract", "turtle_border_pyramid_1x"),
-        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_largecap_s2_150m"),
-        ("US", "us_resid_reg_5"), ("US", "us_ndx100_p60_s4"), ("US", "us_high52w_reg_5"),
+        ("US", "us_sp500_idio_beta_s4"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
+        ("contract", "perp_gk_exp_ccgk_early_8h_1x"), ("contract", "tradfi_trend_recovery_4h_1x"),
+        ("contract", "perp_macro_squeeze_8h_1x"), ("contract", "perp_vchan_semivol_8h_1x"),
+        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_dual20_amihud_idio_s2"),
+        ("US", "us_ndx_amihud_idio_s4"), ("US", "us_ndx_rvol_accel_idio_s4"), ("US","us_ndx_amihud_upvol_barbell_s4"),
     }
     for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "retired")):
         with pytest.raises(ValueError, match="策略或市场不存在"):
@@ -509,6 +510,10 @@ def test_backtest_profiles_and_range_api(db, market):
     since, until, base = backtest.window(market)
     assert since.tzinfo == until.tzinfo == UTC
     for spec in specs:
+        assert spec["core_factors"] == [f["key"] for f in spec["factors"]]
+        assert spec["research_id"] and spec["research"]["maxdd_pct"] < 0
+        if market != "CN":
+            assert spec["research"]["long_maxdd_pct"] < 0
         assert spec["factors"] and all(f["market"] == ("PERP" if market == "contract" else market)
                                        for f in spec["factors"])
         assert spec["backtest_range"] == backtest.range_dates(market)
@@ -536,3 +541,31 @@ def test_backtest_profiles_and_range_api(db, market):
     assert client.get("/performance", params=params).status_code == 200
     assert client.get("/performance", params={**params, "environment":"simulation"}).status_code == 422
     assert client.get("/performance", params={**params, "start":(until-timedelta(days=1831)).isoformat()}).status_code == 422
+
+
+def test_full_nav_receipts_and_legacy_archive():
+    expected = {
+        "H1_p5_b35_f1_B": (112.02, -19.71),
+        "H2_s2_w65_b35_A": (111.46, -21.38),
+        "AA1_03_dual_6040_a20_mh8": (73.38, -29.99),
+        "CN1_v2_br40": (72.56, -12.72),
+        "M2": (116.43, -24.07),
+        "T1": (103.00, -23.55),
+        "Y3_7": (102.31, -21.74),
+        "AD1_6": (102.03, -24.21),
+        "AD402": (704.94, -29.31),
+        "PERP2_TradFi_v3_T11_g28_b33": (679.54, -23.83),
+        "M01": (601.65, -27.10),
+        "Y107": (558.33, -26.93),
+    }
+    items = [s for s in service.catalog() if s["market"] != "options"]
+    assert {s["research_id"] for s in items} == set(expected)
+    for item in items:
+        r = item["research"]
+        assert (r["cagr_pct"], r["maxdd_pct"]) == pytest.approx(expected[item["research_id"]], abs=.005)
+        if item["market"] == "contract":
+            assert r["liquidations"] == r["long_liquidations"] == 0
+            assert CATALOG[item["key"]]["research"]["core_factors"] == item["core_factors"]
+    for market, key in [("contract", DUAL_ALPHA_BETA), ("CN", "cn_largecap_s2_150m"), ("US", "regression_dd20")]:
+        assert backtest.ledger_version(market, key) == "2026-12-22-high-cagr-factors"
+        assert backtest.ledger(market, key, "fixed")

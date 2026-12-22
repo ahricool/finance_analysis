@@ -453,12 +453,10 @@ Streamer 页面行情只读 Redis；CN/US 共用日内方向状态，US 1min 使
 ## Stock Strategies
 
 `stock_strategies/` 是共享股票/ETF研究模拟，独立于真实portfolio。常规模拟由 ACTIVE_STRATEGIES 控制，CN 和 US 各四套。
-CN 为 cn_dual20_s2_tilt65、cn_allmarket_20cm_bonus、cn_allmarket_p60_n5 v2、cn_largecap_s2_150m。
-US 为 regression_dd20 v2、us_resid_reg_5、us_ndx100_p60_s4、us_high52w_reg_5。
-除美股基线沿用原账本外，其他七套从 2026-12-22 起独立空仓观察，使用原始日线自算。历史版本保留。
-`scheduled.stock_strategies` 单任务在盘后读取DB日线与同日正式Trend/ETF状态，逐策略事务隔离失败。
-统一启动日空仓、每账户100万本币、收盘信号/次开盘成交、零费用；每日指标和计划持久化，GET不回算。
-首次运行冻结Universe，US广度为标普500成分；细节及适配差异见`docs/stock-strategies.md`。
+CN 为 H1、H2、AA1_03、CN1_v2，US 为 M2、T1、Y3_7、AD1_6。历史版本保留。
+`scheduled.stock_strategies` 单任务在盘后读取 DB 日线自算，逐策略事务隔离失败。
+2026-12-22 独立空仓观察，每账户 100 万本币，收盘信号、次开盘成交、单边成本 10bp。GET 不回算。
+首次运行冻结 Universe，美股广度为趋势池。见 `docs/stock-strategies.md`。
 迁移`0076_stock_strategies`，页面`/strategies`，离线测试`tests/stock_strategies/`。
 10/23新增CN趋势质量/市场35退出与US均线市场开关/DD30暂停3交易日；独立观察起点不早于2026-10-23，
 只读同日正式Trend10及CN Trend40 Path/趋势条件，不请求外部API。
@@ -533,7 +531,7 @@ GET只读，全天六个滚动形态按确认质量排序，排除缺线、延�
 由独立 Trader leader 驱动，API GET 只读 DB/Redis。迁移 `0113_contract_risk_state` 已彻底退役旧单合约策略/意图执行框架（删除 `paper_strategy`、`paper_intent` 与历史持仓保护逻辑）；若旧表存在记录，迁移自动关闭 Paper 开关并触发强制全仓清仓，由 Trader 撤销全部挂单/保护单并市价平仓。
 Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目标仓位与止损。仅允许空仓且无挂单或待核对委托时开启自动交易。既有清仓流程完成后由管理员重新开启。
 管理员不在 FA 上进行任何手动开仓、平仓或撤单操作（已删除所有手动平仓/撤单接口与 UI 入口），保留自动交易总开关、杠杆模式切换与固定模式的统一杠杆调整。
-合约公开模拟和新选择以 ACTIVE_CATALOG 为准，开放宏观双引擎、TradFi、M02 与海龟。模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
+合约公开模拟和新选择以 ACTIVE_CATALOG 为准，开放 AD402、T11、M01 与 Y107。模拟、Paper 与 Live 共用目标仓位百分比。页面 `/crypto/paper-trade`。配置、运行和限制见 `docs/binance-paper-trade.md`。
 
 ## Binance Live Trade
 
@@ -557,9 +555,9 @@ Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目�
 
 ## 合约策略声明池与杠杆
 
-ACTIVE_CATALOG 启用双引擎 v3、TradFi v3、M02 v3 和海龟 v4，2026-12-22 研究账本采用 1 分钟回放。
+ACTIVE_CATALOG 启用 AD402、T11、M01 和 Y107，2026-12-22 研究账本采用 1 分钟回放。
 每套策略在 `crypto_strategy/catalog.py` 声明有序的 `declared_symbols`。所有成员必须登记于 `futures_contract`，同时覆盖已有库迁移与空库种子，供 Streamer 采集 1min K 和 daily sync 采集闭合日 K。策略只在自己的声明池评分及选仓；加密仅头部币，全部策略排除杠杆或反向 ETF。
-Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约决定 1–20×，持仓中可直接调整。双引擎与 M02 在决策时重估，名义偏差达到 15% 才调整数量。海龟和 TradFi 在入场时定档，海龟加仓沿用原杠杆。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。调低倍数前保证金不足时先减仓，再核对杠杆。全平和反手的平仓腿优先执行。灵活保证金上限 78%，双引擎、M02、海龟、TradFi 毛敞口上限分别为 4.5×、5.5×、3.5×、2.8×，账户硬上限 6×。
+Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约决定 1–20×，持仓中可直接调整。双引擎与 M02 在决策时重估，名义偏差达到 15% 才调整数量。海龟和 TradFi 在入场时定档，海龟加仓沿用原杠杆。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。调低倍数前保证金不足时先减仓，再核对杠杆。全平和反手的平仓腿优先执行。AD402、T11、M01、Y107 入场定档，灵活保证金上限依次为 74%、78%、76%、76%，毛敞口上限依次为 3.8×、2.8×、4.6×、3.6×。账户硬上限 6×。
 策略卡片与详情展示声明池、固定 1× 和灵活年化及最大回撤、平均及最高杠杆、历史最大回撤、Sharpe / Calmar 和 3/5/10 日尾窗收益与最大回撤及滚动统计。
 
 ## 策略绩效

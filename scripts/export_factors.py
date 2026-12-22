@@ -15,12 +15,17 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "src/finance_analysis/factors"
 ROUND = "2026-12-22-high-cagr-factors"
+EVOLUTION = "2026-12-22-evolution-3markets"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "src"))
 
 
 def panels(run, market, tmp):
     """Keep research imports and any JIT cache outside the read-only archive."""
+    from finance_analysis.factors.evolution import KEYS, equities
+    from finance_analysis.factors.perp_evolution import panels as hourly_panels
+
+    evolution = run.parent / EVOLUTION / market.lower()
     if market == "CN":
         sys.path.insert(0, str(run / "cn"))
         import run_cn_high_cagr as cn
@@ -33,7 +38,26 @@ def panels(run, market, tmp):
                 z, a = cn.diagnostic_panel(x, key, ix)
                 scores[key] = (a, x.o[ix, z])
         scores["breadth50"] = (x.breadth[ix, None], x.o[ix, x.b, None])
-        return x.d[ix], x.c[ix, x.b], scores, len(x.codes)
+        dates, prices, count = x.d[ix], x.c[ix, x.b], len(x.codes)
+        del x
+        sys.path.insert(0, str(evolution / "round_9"))
+        import run_round9 as audit
+
+        x = audit.build_panel()
+        n = len(x.s)
+        raw = {
+            k: pd.DataFrame(getattr(x, col)[:, :n])
+            for k, col in zip("open high low close volume amount".split(), "ohlcva")
+        }
+        raw["benchmark"] = pd.DataFrame(np.broadcast_to(x.c[:, x.b, None], x.liquid.shape))
+        values = equities(raw, market)
+        for k in KEYS[market]:
+            v = values[k].to_numpy()
+            ref = x.f.get("R9X4_fuse" if k == "r9x4_fuse" else k)
+            if ref is not None:
+                np.testing.assert_allclose(v, ref, atol=1e-9, err_msg=k)
+            scores[k] = (np.where(x.liquid[ix], v[ix], np.nan), x.o[ix, :n])
+        return dates, prices, scores, count
     if market == "US":
         sys.path.insert(0, str(run / "us"))
         import run_us_high_cagr as us
@@ -46,6 +70,21 @@ def panels(run, market, tmp):
         scores["spy_ma200_regime"] = (x.up[ix, None].astype(float), x.o[ix, x.j["SPY.US"], None])
         subset = x.masks["ndx"][cols]
         scores = {k: (*v, subset) for k, v in scores.items()}
+        sys.path.insert(0, str(evolution / "round_12"))
+        import run_us_round12 as audit
+        from run_us_round7 import load_raw_ohlcv
+
+        z = audit.load()
+        assert list(x.codes[: x.n]) == list(z.codes[: x.n])
+        raw = {
+            k: pd.DataFrame(a[:, : x.n]) for k, a in zip("open high low close volume amount".split(), load_raw_ohlcv(z))
+        }
+        raw["benchmark"] = pd.DataFrame(np.broadcast_to(z.c[:, z.j["SPY.US"], None], raw["close"].shape))
+        values = equities(raw, market)
+        for k in KEYS[market]:
+            v = values[k].to_numpy()
+            np.testing.assert_allclose(v, z.F[k][:, : x.n], atol=1e-9, err_msg=k)
+            scores[k] = (np.where(z.eligible[ix, : x.n], v[ix], np.nan), op, subset)
         return x.d[ix], x.spy[ix], scores, x.n
 
     # Copy Python modules and the required reference receipt. bootstrap.py locates its dependencies relative to this tree.
@@ -65,6 +104,14 @@ def panels(run, market, tmp):
     dates = pd.to_datetime(decision[ix] - 86400000, unit="ms").strftime("%Y-%m-%d").to_numpy()
     rows = p.ms.searchsorted(decision[ix])
     op = np.where(p.valid[rows], p.o[rows], np.nan)
+    h = factors.c.hourly(p)
+    raw = {
+        k: pd.DataFrame(getattr(h, col + "_1h")).where(h.valid_1h)
+        for k, col in zip("open high low close".split(), "ohlc")
+    }
+    raw["funding_rate"] = pd.DataFrame(h.ann_fr_1h)
+    for k, v in hourly_panels(raw).items():
+        feats[k] = v.to_numpy()[h.ms.searchsorted(decision) - 1]
     return dates, close[ix, 0], {k: (v[ix], op, close[ix]) for k, v in feats.items()}, len(p.symbols)
 
 
@@ -161,7 +208,7 @@ def metric(market, key, panel, dates, ix, h, stats, daily, pool):
         assert np.array_equal(daily.date.to_numpy(), dates[rows])
         col = "rank_ic" if market == "US" else "ic"
         assert np.isclose(daily[col].mean(), stats["rank_ic"], atol=1e-8)
-    size = 36 if market == "US" else 60
+    size = 12 if market == "US" else 22
     curve = [
         dict(day=dates[rows[i]], ic=number(track.iloc[i], 6), groups=[number(v, 7) for v in groups[i]])
         for i in np.linspace(0, n - 1, min(n, size), dtype=int)
@@ -194,8 +241,14 @@ def export(run, market, panel):
     diag = json.loads(path.read_bytes())
     parquet = folder / "factor_daily.parquet"
     daily = pd.read_parquet(parquet).rename(columns={"signal_day": "date"})
+    from finance_analysis.factors.evolution import KEYS
+
     digest = hashlib.sha256(
-        path.read_bytes() + parquet.read_bytes() + (folder / "inputs.json").read_bytes()
+        (OUTPUT / "evolution.py").read_bytes()
+        + (OUTPUT / "perp_evolution.py").read_bytes()
+        + path.read_bytes()
+        + parquet.read_bytes()
+        + (folder / "inputs.json").read_bytes()
     ).hexdigest()
     perp = market == "PERP"
     split = "2026-07-01" if perp else "2025-01-01"
@@ -204,10 +257,31 @@ def export(run, market, panel):
     items = []
     for key, values in scores.items():
         item = dict(key=key, members=[key])
-        for pool in (["trend", "ndx"] if market == "US" else ["main"]):
+        for pool in ["trend", "ndx"] if market == "US" else ["main"]:
             target = item if pool != "ndx" else item.setdefault("ndx", {})
             for phase, ix in parts.items():
                 target[phase] = []
+                if key in KEYS[market]:
+                    from finance_analysis.factors.evaluation import evaluate
+
+                    a, op = values[:2]
+                    if pool == "ndx":
+                        a, op = a[:, values[2]], op[:, values[2]]
+                    # PERP decision is the open immediately following the completed UTC day.
+                    price = pd.DataFrame(op, index=dates)
+                    if perp:
+                        price = price.shift(1)
+                    metrics = evaluate(
+                        pd.DataFrame(a, index=dates).iloc[ix],
+                        price.iloc[ix],
+                        horizons=horizons,
+                        cost=5.5 if perp else 10,
+                    )
+                    for result in metrics:
+                        curve = result["curve"]
+                        result["curve"] = [curve[i] for i in np.linspace(0, len(curve) - 1, 10, dtype=int)]
+                    target[phase] = metrics
+                    continue
                 for h in horizons:
                     day = daily[(daily.factor == key) & (daily.split == phase) & (daily.horizon == h)]
                     if perp:
@@ -221,7 +295,7 @@ def export(run, market, panel):
                         stats = diag[phase][key][str(h)]
                     target[phase].append(metric(market, key, values, dates, ix, h, stats, day, pool))
         m = item["test"][0]
-        item["conclusion"] = f"验证段 Rank IC {m['rank_ic']:+.4f}。"
+        item["conclusion"] = f"验证段 Rank IC {m['rank_ic']:+.4f}。" if m["rank_ic"] is not None else "有效截面不足。"
         if m["net"] is not None:
             item["conclusion"] += f"计费后平均差额 {m['net']:+.3%}。"
         else:
@@ -237,14 +311,14 @@ def export(run, market, panel):
     }[market]
     warning = (
         f"{dates[0]} 至 {dates[-1]}，{split} 起验证。静态标的池存在幸存者偏差，多日收益重叠，已见样本不构成独立盲测。"
-        f"基准按 {benchmark_name} 分段收盘持有，不计成本。统计沿用研究原型，部分定义与当前版本不同。{notes}"
+        f"基准按 {benchmark_name} 分段收盘持有，不计成本。原有指标沿用研究统计。新增因子按次期开盘至开盘评估，分组不拆并列，不含资金费。{notes}"
     )
     data = dict(
         id=digest[:32],
         digest=digest,
         created=datetime.fromtimestamp(max(path.stat().st_mtime, parquet.stat().st_mtime), UTC).isoformat(),
         market=market,
-        environment=dict(round=ROUND, python=sys.version.split()[0], pandas=pd.__version__),
+        environment=dict(round=EVOLUTION, python=sys.version.split()[0], pandas=pd.__version__),
         catalog=[REGISTRY[k].metadata() for k in scores],
         plan=dict(
             start=dates[0],
@@ -295,6 +369,6 @@ def export(run, market, panel):
 if __name__ == "__main__":
     np.seterr(divide="ignore", invalid="ignore")
     archive = Path(sys.argv[1]).resolve() / "data/runs" / ROUND
-    for name in ("CN", "US", "PERP"):
+    for name in sys.argv[2:] or ("CN", "US", "PERP"):
         with tempfile.TemporaryDirectory() as work:
             export(archive, name, panels(archive, name, Path(work)))

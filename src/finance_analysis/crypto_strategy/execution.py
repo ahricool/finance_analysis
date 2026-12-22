@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
 from finance_analysis.crypto_strategy import commands, risk
-from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP, MARGIN_ROOM
+from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP, MARGIN_ROOM, leverage_parameters
 from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, rebalance_quantity, safety_ceiling, symbol_cap
 from finance_analysis.crypto_strategy.leverage import exchange_leverages
 from finance_analysis.integrations.crypto.binance_demo import DemoError
@@ -201,7 +201,7 @@ def check_margin(account, equity, positions, additional_margin):
         raise ValueError("账户可用保证金不足")
 
 
-def check_flexible_budget(account, equity, positions, symbol, actual, price, leverage, increase, cap):
+def check_flexible_budget(account, equity, positions, symbol, actual, price, leverage, increase, cap, room=MARGIN_ROOM):
     equity = min(equity, D(account["totalMarginBalance"]))
     used = sum(position_notional(p) for p in positions if D(p["positionAmt"]))
     if used + increase > equity * D(str(cap)):
@@ -210,7 +210,7 @@ def check_flexible_budget(account, equity, positions, symbol, actual, price, lev
     if actual:
         held = active_position(positions, symbol)
         additional += max(D(0), max(position_notional(held), abs(actual * price)) / leverage - D(held["positionInitialMargin"]))
-    check_margin(account, equity * D(MARGIN_ROOM), positions, additional)
+    check_margin(account, equity * D(room), positions, additional)
 
 
 async def record_order(env, row, order):
@@ -512,7 +512,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     pool = CATALOG[model["strategy"]]["declared_symbols"]
     targets = {s: t for s, t in model["targets"].items() if s in pool and s not in released}
     cap = min(6, FLEX_GROSS_CAP[model["strategy"]])
-    weight_scale = flexible_weight_scale(targets, cap) if mode == "flexible" else D(1)
+    room = leverage_parameters(model["strategy"])["margin_room"]
+    weight_scale = flexible_weight_scale(targets, cap, room) if mode == "flexible" else D(1)
     sym_filled_rev = {}
     if owned and any("qty_revision" in target for target in targets.values()):
         sym_filled_rev = await asyncio.to_thread(commands.filled_revisions, env, model["period"])
@@ -633,7 +634,7 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
                     adjust = confirmed != leverage
                     if adjust or (delta and not reducing):
                         increase = abs(delta) * price if not reducing else D(0)
-                        check_flexible_budget(view["account"], total, latest, symbol, actual, price, leverage, increase, cap)
+                        check_flexible_budget(view["account"], total, latest, symbol, actual, price, leverage, increase, cap, room)
                 except (ValueError, ArithmeticError, KeyError):
                     if not reducing:
                         raise

@@ -1,4 +1,4 @@
-import type { Series, Trade } from '@/api/performance';
+import type { Series, Strategy, Trade } from '@/api/performance';
 import { formatDateTime } from '@/utils/format';
 
 export const environments: Record<string, string> = {
@@ -25,3 +25,23 @@ export const tradeFields = (t: Trade) => [
   ['开仓杠杆', t.leverage ? t.leverage + '×' : '—'], ['市场环境', t.regime],
   ['方向', t.quantity > 0 ? '做多' : '做空'], ['开仓原因', t.entry_reason], ['退出原因', t.exit_reason],
 ];
+
+/** Audited NAV returns are already percentage points. */
+export function researchMetrics(strategy: Strategy) {
+  const r = strategy.research;
+  if (!r) return [];
+  const contract = strategy.market === 'contract';
+  const fields = [
+    ['cagr_pct', contract ? '灵活年化' : '年化收益'], ['maxdd_pct', '最大回撤'],
+    ['sharpe', 'Sharpe'], ['calmar', 'Calmar'],
+    ['fixed_1x_cagr_pct', '固定 1× 年化'], ['fixed_1x_maxdd_pct', '固定 1× 回撤'],
+    ['long_cagr_pct', contract ? '5 年灵活年化' : '15 年年化'], ['long_maxdd_pct', contract ? '5 年灵活回撤' : '15 年回撤'],
+    ['t2_cagr_pct', 'T+2 年化'], ['t2_maxdd_pct', 'T+2 回撤'], ['double_cost_cagr_pct', '双倍成本年化'],
+    ['u10_cagr_pct', 'U10 年化'], ['top5_removed_cagr_pct', '剔除前五年化'],
+    ['avg_hold_days', '平均持有天数'], ['avg_hold_hours', '平均持有小时'],
+    ['intrabar_margin_pct', '盘中保证金峰值'], ['liquidations', '主期强平次数'], ['long_liquidations', '5 年强平次数'],
+  ] as const;
+  return fields.flatMap(([key, title]) => r[key] == null ? [] : [{
+    key, title, value: num(r[key], key.endsWith('liquidations') ? 0 : 2) + (key.endsWith('_pct') ? '%' : ''),
+  }]);
+}

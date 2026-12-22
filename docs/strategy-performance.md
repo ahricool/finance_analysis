@@ -2,9 +2,11 @@
 
 入口为「策略 → 绩效分析」(`/strategies/performance`)。页面默认近 90 天，按所选时区把开始日期和结束日期的次日零时转换成 UTC。可点击对比行更换指标卡、归因和明细的分析对象。图例可单独隐藏曲线，缩放不重算指标。普通用户只能读取共享研究与模拟。Paper 和 Live 只对管理员开放。
 
-股票和合约的可选项与当前公开模拟名单一致，A 股与美股各四套，见[股票策略观察名单](stock-strategies.md)。合约为宏观双引擎、TradFi、M02 与海龟，见[合约策略](binance-paper-trade.md#自动策略)。历史归档数据不删除，期权入口不变。存量 Paper / Live 账户仍可在账户页查看执行期及切换记录。
+股票和合约的可选项与当前公开模拟名单一致，A 股与美股各四套，见[股票策略观察名单](stock-strategies.md)。合约为AD402、T11、M01 与 Y107，见[合约策略](binance-paper-trade.md#自动策略)。历史归档数据不删除，期权入口不变。存量 Paper / Live 账户仍可在账户页查看执行期及切换记录。
 
 用 `?market=CN&key=cn_dual20_s2_tilt65&env=backtest` 直达主回测。股票研究范围为 2022-10-10 至 2026-12-11，成交按交易所当地 09:30 换算 UTC，单边摩擦 10 bp。按原始成交的入场评分和因子分组归因，口径差异见[股票策略](stock-strategies.md)。合约按首次入场信号绝对值分为低于 0.5、0.5 至不足 1、至少 1 三组，分批减仓沿用原分。缺评分留空，缺分组记未知。策略目录的 factors 取自因子定义，合约链接映射为 PERP。
+
+目录中的 `research_id`、`research` 和 `core_factors` 表示冻结配置、完整净值指标与因子键。指标来自 `performance/research.json` 和 `crypto_strategy/research_v2.json`，收益与负回撤均以百分点传给绩效页。长窗口分别为美股 15 年和永续 5 年分钟回放。完整净值包含浮盈，不随页面筛选变化。下方按 16 份活跃 CSV 中的已实现交易计算。新增股票账本的 MFE、MAE 按持仓收盘价及成交价格取样。历史策略可用原键查询，不能新选。
 
 ## 统一口径
 
@@ -28,7 +30,7 @@
 
 ## 调用与验证
 
-- 登录后 `GET /api/v1/performance/strategies` 获取 market 和 key，`GET /api/v1/performance?market=contract&key=fa_dual_alpha_beta_1x&environment=backtest&start=2026-01-01T00:00:00Z&end=2026-12-10T00:00:00Z` 获取只读结果。environment 可为 all、simulation、backtest、paper、live。可选 symbol 用完整代码，start/end 为带时区的左闭右开时间点。响应按环境、版本、开仓模式、运行期独立分组，比例为小数。分组为 groups，曲线为 curve，逐笔为 trades。
+- 登录后 `GET /api/v1/performance/strategies` 获取 market 和 key，`GET /api/v1/performance?market=contract&key=perp_gk_exp_ccgk_early_8h_1x&environment=backtest&start=2026-01-01T00:00:00Z&end=2026-12-10T00:00:00Z` 获取只读结果。environment 可为 all、simulation、backtest、paper、live。可选 symbol 用完整代码，start/end 为带时区的左闭右开时间点。响应按环境、版本、开仓模式、运行期独立分组，比例为小数。分组为 groups，曲线为 curve，逐笔为 trades。
 - 研究程序可直接调用 `finance_analysis.performance.metrics.calculate(trades, base, start, end)`。接口采用日期和标的索引、空仓边界、查询上限和只读回测缓存。单独回测最多 1830 天，其他环境最多 366 天，均允许夏令时多一小时，最多 5,000 笔平仓，超限返回 422，不截断结果。表格先排序再分页。
 - 在 FA 仓库根目录使用对应 finance_discovery 研究环境运行 `python scripts/export_performance.py /path/to/finance_discovery` 可从锁定参数和研究面板重新导出。脚本检查研究快照，按分仓重放八份 1 分钟成交，另转换八份股票日线成交，共生成 16 份 19 列 CSV。运行时仅使用随包发布的精简 CSV，不依赖研究项目路径。
 - 聚焦验证用 `uv run pytest tests/performance tests/crypto_strategy -q`，前端在 web 目录运行 `pnpm exec vitest run src/pages/__tests__/PerformancePage.test.ts`。

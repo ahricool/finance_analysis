@@ -100,6 +100,8 @@ const current = computed(() => table.sorted.find(r => r.key === selected.value) 
 const finding = computed(() => current.value?.finding);
 const metric = computed(() => current.value?.metric);
 const factor = computed(() => current.value?.factor);
+const linkedStrategies = computed(() => (factor.value?.strategies ?? [])
+  .filter(id => id.split('/')[0] === (market.value === 'PERP' ? 'contract' : market.value)));
 const simulation = computed(() => finding.value?.simulation);
 const combos = computed(() => rows.value.filter(r => r.finding?.simulation));
 const metrics = computed(() => {
@@ -333,12 +335,12 @@ function focus(key: string) {
                   > · {{ k }} = {{ v }}</span>
                 </p>
                 <div
-                  v-if="factor.strategies?.length"
+                  v-if="linkedStrategies.length"
                   class="flex flex-wrap items-center gap-2"
                 >
-                  <span class="text-xs text-muted-foreground">关联活跃策略</span>
+                  <span class="text-xs text-muted-foreground">关联活跃策略 · {{ markets[market] }} ({{ linkedStrategies.length }})</span>
                   <RouterLink
-                    v-for="id in factor.strategies"
+                    v-for="id in linkedStrategies"
                     :key="id"
                     :to="strategyLink(id)"
                     class="max-w-full rounded-full bg-muted px-3 py-1 font-mono text-xs break-all hover:text-brand"

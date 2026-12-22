@@ -1,22 +1,56 @@
 """Immutable research ledgers, scoped by key/mode, indexed by close time once per worker."""
 
 import csv
+import json
 from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 from functools import lru_cache
 from pathlib import Path
 
-from finance_analysis.crypto_strategy.catalog import CATALOG, RESEARCH_ROUND
-from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, definition
+from finance_analysis.crypto_strategy.catalog import CATALOG, RESEARCH_ROUND, strategy_metadata
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, RETIRED, definition
 from .metrics import Trade, UNKNOWN
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 END = datetime(2026, 12, 9, 7, tzinfo=UTC)
-VERSION = "2026-12-22-high-cagr-factors"
+VERSION = "2026-12-22-evolution-3markets"
 
 
 ZONES = {"CN": "Asia/Shanghai", "US": "America/New_York", "contract": "UTC"}
+
+
+LEDGER_STRATEGIES = (*ACTIVE_STRATEGIES, *RETIRED)
+STOCK_RESEARCH = json.loads(Path(__file__).with_name("research.json").read_text())
+
+
+def contract_research(key):
+    r = CATALOG[key]["research"]
+    return dict(
+        cagr_pct=r["flexible_cagr_pct"],
+        maxdd_pct=-r["flexible_max_dd_pct"],
+        sharpe=r["flexible_sharpe"],
+        calmar=r["flexible_calmar"],
+        fixed_1x_cagr_pct=r["fixed_1x_cagr_pct"],
+        fixed_1x_maxdd_pct=-r["fixed_1x_max_dd_pct"],
+        long_cagr_pct=r["historical_cagr_pct"],
+        long_maxdd_pct=-r["historical_max_dd_pct"]["flexible"],
+        liquidations=r["flexible_liquidations"],
+        long_liquidations=r["historical_liquidations"],
+        double_cost_cagr_pct=r["double_cost_cagr_pct"],
+        intrabar_margin_pct=r["intrabar_margin_pct"],
+        avg_hold_hours=r["avg_hold_hours"],
+        avg_daily_trades=r["avg_daily_trades"],
+    )
+
+
+def ledger_version(market, key):
+    if market == "contract":
+        return strategy_metadata(key)["research_round"]
+    spec = definition(key, market, LEDGER_STRATEGIES)
+    if spec in RETIRED:
+        return "2026-12-22-high-cagr-factors"
+    return spec.describe(market)["metadata"]["research_round"]
 
 
 def window(market):
@@ -43,7 +77,7 @@ def ledger(market, strategy, mode):
         if RESEARCH_ROUND != VERSION or strategy not in CATALOG or mode not in ("fixed", "flexible"):
             return ()
         prefix = ""
-    elif market in ("CN", "US") and mode == "fixed" and definition(strategy, market, ACTIVE_STRATEGIES):
+    elif market in ("CN", "US") and mode == "fixed" and definition(strategy, market, LEDGER_STRATEGIES):
         prefix = f"{market}-"
     else:
         return ()

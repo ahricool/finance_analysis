@@ -20,6 +20,9 @@ class Strategy(BaseModel):
     market: str
     name: str
     symbols: list[str]
+    research_id: str | None = None
+    research: dict[str, float] | None = None
+    core_factors: list[str] = Field(default_factory=list)
     factors: list[StrategyFactor] = Field(default_factory=list)
     backtest_range: DateRange | None = None
 

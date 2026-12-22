@@ -7,6 +7,7 @@ import pandas as pd
 from finance_analysis.market_review.price_limits import resolve_price_limit_rule
 
 from .cn_raw_panel import PARK_GROUPS
+from .evolution import AA, HOLD
 from .features import DataNotReady, finite, stop_breached
 
 
@@ -32,6 +33,7 @@ ALL_MARKET = Rules(60, 40, 65, 60, 1, 50_000_000)
 CAPACITY = replace(DUAL, etf_period=40)
 STRICT_CAPACITY = replace(CAPACITY, strict=True)
 BREAKOUT = {
+    AA: replace(STRICT_CAPACITY, min_med=0),
     "dual20_tilt": STRICT_CAPACITY,
     "all20_bonus": STRICT_CAPACITY,
     "largecap_s2": replace(STRICT_CAPACITY, stock_period=60, amount=150_000_000, min_med=0, r2_weight=20.0),
@@ -41,7 +43,7 @@ TILTED = ("dual20", "dual20_tilt", "all20_bonus")
 BONUS = 10.0
 ENTRY_BREADTH = {**dict.fromkeys(BREAKOUT, 0.35), "allmarket": 0.40, "dual_s3": 0.35}
 DUAL_EXIT_BREADTH = 0.25
-MFE = {"dual_s3": ((0.12, 1.8), (0.22, 1.3)), "wheel": ((0.10, 1.8), (0.18, 1.2))}
+MFE = {AA: ((0.12, 1.5), (0.22, 1.1)), "dual_s3": ((0.12, 1.8), (0.22, 1.3)), "wheel": ((0.10, 1.8), (0.18, 1.2))}
 MFE.update(dict.fromkeys(("dual20_tilt", "largecap_s2"), MFE["dual_s3"]))
 DEFENSIVE = (*PARK_GROUPS, "512400.SH", "159928.SZ", "159996.SZ")
 RANK_EXIT = {"core": (20, 80), "wheel": (5, 6)}
@@ -116,6 +118,24 @@ def _stocks(data, rules, positions, family=None):
     candidates = []
     for code in data.stocks:
         f = data.features.get(code, {})
+        if family == AA:
+            score = data.trends["evolution"][AA].get(code)
+            if (
+                code not in positions
+                and code.startswith(("688", "300", "301"))
+                and finite(score)
+                and f.get("valid")
+                and finite(f.get("atr"))
+                and _liquid(f, rules)
+                and _clean(data, code, f, True)
+                and f["close"] > f["ma20"]
+                and f["close"] >= f["low20"]
+                and f["vq20"] >= QUALITY
+                and f["close"] > f["previous_high"]
+                and f.get("return20", float("nan")) > 0
+            ):
+                candidates.append(_candidate(data, code, "stock", score, "R9X4"))
+            continue
         row = data.trends[rules.stock_period].get(code, {})
         if (
             code in positions
@@ -165,6 +185,8 @@ def _funds(data, rules, positions, exits, force_on, park_on):
     }
     for code in data.etfs:
         f = data.features.get(code, {})
+        if rules is BREAKOUT[AA] and code == "159565.SZ":
+            continue
         if code in positions or not f.get("valid") or not finite(f.get("atr")):
             continue
         if rules is not ALL_MARKET and not _clean(data, code, f, rules.strict):
@@ -195,7 +217,7 @@ def _funds(data, rules, positions, exits, force_on, park_on):
             ):
                 candidates.append(_candidate(data, code, "park", row["composite_score"], "ETF 轮动综合分"))
     for item in sorted(candidates, key=_order):
-        if item["leg"] == "park":
+        if item["leg"] == "park" and rules is not BREAKOUT[AA]:
             group = PARK_GROUPS[item["code"]]
             if group in groups:
                 continue
@@ -219,7 +241,9 @@ def decide_raw(spec, state, data):
     thin = breadth is not None and breadth < ENTRY_BREADTH[spec.family]
     narrow = (
         state["breadth_bad"] + 1
-        if spec.family == "dual_s3" and breadth is not None and breadth < DUAL_EXIT_BREADTH
+        if (spec.family == "dual_s3" or (spec.family == "allmarket" and spec.version == "2"))
+        and breadth is not None
+        and breadth < DUAL_EXIT_BREADTH
         else 0
     )
     score = data.require_context(20).get("score")
@@ -229,7 +253,7 @@ def decide_raw(spec, state, data):
     bear = b["close"] <= b["ma200"]
     force_on = not bear and b["mom126"] > 0
     stock_on = data.etf_regime == "RISK_ON" and score >= rules.entry
-    park_on = rules is not ALL_MARKET and bear and (not stock_on or (thin and not rules.strict))
+    park_on = rules is not ALL_MARKET and bear and (not stock_on or (thin and (not rules.strict or spec.family == AA)))
     stock_on = stock_on and not thin
     weak = data.etf_regime != "RISK_ON" or score < rules.exit
     bad = state["macro_bad"] + 1 if weak else 0
@@ -240,7 +264,12 @@ def decide_raw(spec, state, data):
         reasons = exits[code] = []
         valid = f.get("valid")
         if pos["leg"] == "stock":
-            if valid and narrow >= 2:
+            if spec.family == AA:
+                if breadth < DUAL_EXIT_BREADTH:
+                    reasons.append("广度低于25%")
+                if pos["held_sessions"] >= HOLD:
+                    reasons.append(f"持有满{HOLD}个交易日")
+            if narrow >= 2:
                 reasons.append("连续两日广度不足")
             if rules.weak_days > 1 and data.etf_regime == "RISK_OFF":
                 reasons.append("ETF市场RISK_OFF，立即退出股票")
@@ -263,8 +292,15 @@ def decide_raw(spec, state, data):
     stocks = _stocks(data, rules, positions, spec.family) if stock_on else []
     force_on = force_on and not thin
     funds = list(_funds(data, rules, positions, exits, force_on, park_on)) if force_on or park_on else []
+    if spec.family == "allmarket" and spec.version == "2":
+        # CN1_v2 applies strict execution filters to the frozen, finite queue.
+        strict_rules = replace(rules, strict=True)
+        for item in stocks + funds:
+            code = item["code"]
+            f = data.features[code]
+            item["blocked_at_signal"] = not (_liquid(f, strict_rules) and _clean(data, code, f, True))
     return dict(
-        candidates=stocks[:STOCK_LIMIT] + funds[:FUND_LIMIT],
+        candidates=stocks[:STOCK_LIMIT] + (funds if spec.family == AA else funds[:FUND_LIMIT]),
         exits=exits,
         macro_bad=bad,
         breadth_bad=narrow,
@@ -289,11 +325,7 @@ def preempt(positions, exits, candidates, slots):
     live = [code for code in positions if not exits[code]]
     demand = sum(item["leg"] == "stock" for item in candidates)
     needed = max(0, demand - (slots - len(live)))
-    parks = sorted(
-        (positions[c]["opened_date"], c)
-        for c in live
-        if positions[c]["leg"] == "park"
-    )
+    parks = sorted((positions[c]["opened_date"], c) for c in live if positions[c]["leg"] == "park")
     for _, code in parks[:needed]:
         exits[code].append("防御ETF让位给强势股票")
 

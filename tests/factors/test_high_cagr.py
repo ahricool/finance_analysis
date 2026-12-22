@@ -9,7 +9,7 @@ from finance_analysis.interfaces.api.v1.schemas.factors import Record
 from finance_analysis.performance.service import catalog
 
 
-@pytest.mark.parametrize("market,count", [("CN", 9), ("US", 8), ("PERP", 10)])
+@pytest.mark.parametrize("market,count", [("CN", 23), ("US", 26), ("PERP", 19)])
 def test_frozen_record_and_prefixes(market, count):
     payload = files("finance_analysis.factors").joinpath(f"round_{market}.json").read_bytes()
     record = Record.model_validate_json(payload)
@@ -19,13 +19,14 @@ def test_frozen_record_and_prefixes(market, count):
     assert all(len(b.ledger) > 100 and b.ledger[0].nav == 1 for b in result.benchmark.values())
     assert record.plan.horizons == ([1, 3, 5] if market == "PERP" else [1, 5, 10, 20])
     rng = np.random.default_rng(72)
-    c = pd.DataFrame(np.exp(rng.normal(0, 0.02, (300, 3)).cumsum(axis=0)))
+    c = pd.DataFrame(np.exp(rng.normal(0, 0.02, (550, 3)).cumsum(axis=0)))
     frames = dict(
         close=c,
         high=c * 1.05,
         low=c * 0.95,
         open=c * 0.99,
         volume=c * 100,
+        amount=c * 2e8,
         benchmark=c.iloc[:, [0, 0, 0]].set_axis(c.columns, axis=1),
         eligible=c > 0,
         taker_buy_ratio=c * 0.45,
@@ -38,7 +39,7 @@ def test_frozen_record_and_prefixes(market, count):
             assert all(0 < len(m.curve) <= 120 and m.paired > 0 and m.rank_ic is not None for m in metrics)
         key = item.key
         assert set(REGISTRY[key].strategies) == {s for s in links if key in links[s]}
-        engine.check(key, [1, 55, 160, 275])
+        engine.check(key, [1, 55, 160, 275, 480])
         assert engine.get(key).notna().any().any()
     partial = Engine(market, {k: v.iloc[:275] for k, v in frames.items()})
     partial.batch(record.plan.keys)

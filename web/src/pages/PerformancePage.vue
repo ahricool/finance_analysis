@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import PerformanceTable from '@/components/performance/PerformanceTable.vue';
 import Attribution from '@/components/performance/Attribution.vue';
-import { contributionBasis, duration, environments, label, num, pct, version } from '@/components/performance/display';
+import { contributionBasis, duration, environments, label, num, pct, researchMetrics, version } from '@/components/performance/display';
 
 const Curves = defineAsyncComponent(() => import('@/components/performance/Curves.vue'));
 const route = useRoute();
@@ -217,6 +217,31 @@ onBeforeUnmount(() => { disposed = true; clear(); });
       </p>
     </section>
     <section
+      v-if="active?.research && (env === 'backtest' || env === 'all')"
+      class="space-y-3 rounded-xl border bg-card p-4"
+    >
+      <h2 class="flex flex-wrap items-center gap-2 text-sm font-semibold">
+        {{ active.name }}
+        <span class="rounded bg-muted px-2 py-1 font-mono text-xs">{{ active.research_id }}</span>
+      </h2>
+      <p class="text-xs text-muted-foreground">
+        审计回测 · 完整组合净值含浮盈浮亏，独立于下方筛选区间和已平仓归因。历史结果仅供研究。
+      </p>
+      <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-6">
+        <div
+          v-for="metric in researchMetrics(active)"
+          :key="metric.key"
+        >
+          <dt class="text-xs text-muted-foreground">
+            {{ metric.title }}
+          </dt>
+          <dd class="font-semibold tabular-nums">
+            {{ metric.value }}
+          </dd>
+        </div>
+      </dl>
+    </section>
+    <section
       v-if="active?.factors?.length"
       class="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-4"
     >
@@ -319,7 +344,7 @@ onBeforeUnmount(() => { disposed = true; clear(); });
             回测为 2026 年 1 分钟研究账本，含未平仓头寸的原研究净值与此处口径不同。浮盈浮亏按回测收盘、模拟报价或账户标记价采样。市场环境按开仓前 BTCUSDT 20 日涨跌幅 ±3% 划分。
           </p>
           <p v-else>
-            <span v-if="active?.market !== 'options'">12 月 22 日新增的六套股票策略已与审计原型对齐。回测按 2022-10-10 至 2026-12-11 日线研究账本归因，单边成本 10bp，线上模拟零费用。静态成分存在幸存者偏差，2026 年数据仅供回顾。</span>
+            <span v-if="active?.market !== 'options'">股票主回测按 2022-10-10 至 2026-12-11 日线研究账本归因，单边成本 10bp。静态成分存在幸存者偏差，2026 年数据仅供回顾。</span>
             模拟市场环境按开仓前{{ active?.market === 'CN' ? '510300.SH - 华泰柏瑞沪深300ETF' : 'SPY.US - SPDR 标普500 ETF' }} 20 个交易日涨跌幅 ±3% 划分。{{ active?.market === 'options' ? '标的每股模拟，未计算期权权利金和组合收益。' : '开仓价已换算为平仓日复权尺度。' }}
           </p>
         </div>

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from .evolution import AD402, M01, Y107, SIGNALS
 from finance_analysis.crypto_strategy.dual_specs import ALPHA_SPEC, BETA_SPEC
 
 INTERVAL_SECONDS = 5
@@ -13,7 +14,7 @@ TURTLE = "turtle_border_pyramid_1x"
 DUAL_ALPHA_BETA = "fa_dual_alpha_beta_1x"
 
 TRADFI = "tradfi_trend_recovery_4h_1x"
-RESEARCH_ROUND = "2026-12-22-high-cagr-factors"
+RESEARCH_ROUND = "2026-12-22-evolution-3markets"
 RESEARCH_URL = f"https://data.ahri.cool/research/{RESEARCH_ROUND}/"
 _METRICS = json.loads(Path(__file__).with_name("research_v2.json").read_text())
 
@@ -102,7 +103,57 @@ CATALOG = {
     ),
 }
 # Full definitions also serve historical ledgers and already running Paper/Live periods.
-ACTIVE_CATALOG = dict(CATALOG)
+LEAD15 = CATALOG[DUAL_ALPHA_BETA]["declared_symbols"] + ("XRPUSDT", "NVDAUSDT", "MUUSDT", "SNDKUSDT", "SKHYNIXUSDT")
+EVOLUTION = {
+    AD402: dict(
+        id="AD402",
+        name="GK 扩张与早期突破",
+        room=0.74,
+        budget=0.38,
+        gross=3.8,
+        full=0.14,
+        slots=3,
+        slot=0.42,
+        sl=2.8,
+        cap=0.075,
+        tp=2.5,
+        entry="168小时通道绝对值≥1.8，趋势同向，GK方向强度≥0.15，半波动同向，CC/GK对数比≥−0.30。早期扩张加分。",
+    ),
+    M01: dict(
+        id="M01",
+        name="宏观挤压突破",
+        room=0.76,
+        budget=0.50,
+        gross=4.6,
+        full=0.17,
+        slots=3,
+        slot=0.5,
+        sl=2.6,
+        cap=0.07,
+        tp=2.0,
+        entry="过去24小时布林带宽分位低点≤35%，突破此前72小时区间或顺向通道>1.2，效率≥0.18或超过12小时前。",
+    ),
+    Y107: dict(
+        id="Y107",
+        name="波动通道与半波动确认",
+        room=0.76,
+        budget=0.36,
+        gross=3.6,
+        full=0.14,
+        slots=4,
+        slot=0.42,
+        sl=2.4,
+        cap=0.065,
+        tp=2.5,
+        entry="168小时顺向通道≥1.7且效率≥0.18，或满足挤压突破，均需72小时半波动同向确认。",
+    ),
+}
+EVOLUTION_GIVEBACK = (3.2, 0.40, 0.50)
+for key, params in EVOLUTION.items():
+    CATALOG[key] = _preset(key, params["name"], params["entry"], LEAD15, 480)
+    TP[key] = (params["tp"], 0.30)
+    POOL_NAMES[key] = "LEAD15"
+ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, M01, Y107)}
 
 
 def require_selectable(strategy: str) -> None:
@@ -200,10 +251,51 @@ FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.
 RISK_BUDGET_SL = {DUAL_ALPHA_BETA: 0.52, CORR_SWING: 0.50, TURTLE: 0.34, TRADFI: 0.33}
 
 
+for key, params in EVOLUTION.items():
+    FLEX_GROSS_CAP[key] = params["gross"]
+    RISK_BUDGET_SL[key] = params["budget"]
+    _PRESET_OVERRIDES[key] = dict(
+        portfolio=True,
+        scope_symbol="LEAD15",
+        eval_minutes=480,
+        max_loss="1000",
+        top_k=params["slots"],
+        cluster_cap=2,
+        max_gross_weight=1.0,
+        max_slot_weight=params["slot"],
+        target_port_vol=0.40,
+        entry_th=0.35,
+        hold_th=-0.18,
+        incumbent_bonus=0.30,
+        max_stop=params["cap"],
+        sl_r=str(params["sl"]),
+        t1_trig_r="2.5",
+        t1_lock_r=".35",
+        t2_trig_r="4",
+        trail_r="2",
+        require_hold_align=False,
+        risk_bounds=(0.0, None),
+        open_close_only=True,
+        cooldown_minutes=720,
+        sizing_multiple=2.0,
+        universe_policy="declared",
+    )
+
+
 def leverage_parameters(key):
+    if key in EVOLUTION:
+        p = EVOLUTION[key]
+        return dict(
+            risk_budget_sl=p["budget"], brake_start=0.04, brake_full=p["full"], brake_floor=0.25, margin_room=p["room"]
+        )
     start, full = {DUAL_ALPHA_BETA: (0.05, 0.25), CORR_SWING: (0.05, 0.20)}.get(key, (0.04, 0.16))
-    return {"risk_budget_sl": RISK_BUDGET_SL[key], "brake_start": start, "brake_full": full, "brake_floor": 0.25,
-            "margin_room": MARGIN_ROOM}
+    return {
+        "risk_budget_sl": RISK_BUDGET_SL[key],
+        "brake_start": start,
+        "brake_full": full,
+        "brake_floor": 0.25,
+        "margin_room": MARGIN_ROOM,
+    }
 
 
 def config(key):
@@ -220,6 +312,7 @@ def config(key):
 
 
 _IDENTITY = {
+    **{k: (p["id"], p["name"]) for k, p in EVOLUTION.items()},
     DUAL_ALPHA_BETA: ("PERP1_Dual_v3_D05_g45_b52", "双袖套趋势"),
     CORR_SWING: ("PERP3_M02_v3_M27_h10_b50", "相关性风险预算波段"),
     TURTLE: ("PERP4_Turtle_v4_U16_g35_b34", "通道突破"),
@@ -234,15 +327,19 @@ def strategy_metadata(key):
     seats = (
         f"Alpha {ALPHA_SPEC.top_k} 席 / Beta {BETA_SPEC.top_k} 席"
         if key == DUAL_ALPHA_BETA
-        else f"每合约最多 {TURTLE_UNITS} 单元" if key == TURTLE else f"最多 {cfg['top_k']} 席"
+        else f"每合约最多 {TURTLE_UNITS} 单元"
+        if key == TURTLE
+        else f"最多 {cfg['top_k']} 席"
     )
     return {
         "strategy_key": key,
         "version": cfg["version"],
         "name": preset["name"],
         "research_id": _IDENTITY[key][0],
-        "research_round": RESEARCH_ROUND,
-        "research_url": RESEARCH_URL,
+        "research_round": RESEARCH_ROUND if key in SIGNALS else "2026-12-22-high-cagr-factors",
+        "research_url": RESEARCH_URL
+        if key in SIGNALS
+        else "https://data.ahri.cool/research/2026-12-22-high-cagr-factors/",
         "category": _IDENTITY[key][1],
         "direction": "多空双向",
         "cadence": (
@@ -252,7 +349,7 @@ def strategy_metadata(key):
         ),
         "declared_symbols": symbols,
         "universe": f"{POOL_NAMES[key]} · {len(symbols)} 个声明合约，{seats}",
-        "exposure": f"固定 1–10×；灵活 1–20×，保证金上限 {MARGIN_ROOM:.0%}，组合灵活毛敞口上限 {FLEX_GROSS_CAP[key]}×。",
+        "exposure": f"固定 1–10×；灵活 1–20×，保证金上限 {cfg['leverage_parameters']['margin_room']:.0%}，组合灵活毛敞口上限 {FLEX_GROSS_CAP[key]}×。",
         "summary": preset["description"],
     }
 
@@ -297,6 +394,8 @@ def strategy_rules(key):
                 if key == CORR_SWING
                 else "对数 EMA24/120 确定方向，72h 波动归一化强度超过 0.20。前六小时曾在 EMA72 逆侧，现已收复且近三小时收益同向。"
             )
+            if key in EVOLUTION:
+                entry = EVOLUTION[key]["entry"] + "方向调整后的168小时平均年化资金费率≤25%。"
             entry += f"入场阈值 {cfg['entry_th']:.2f}。"
             exit_rule = f"持仓方向得分低于 {cfg['hold_th']:.2f}、方向反转或排名淘汰时退出。"
             sizing = (
@@ -307,7 +406,10 @@ def strategy_rules(key):
                 stop += f"风险单位为小时波动率乘 √24，限制在 {cfg['risk_bounds'][0]:.1%}–{cfg['risk_bounds'][1]:.0%}。硬封顶 {TRADFI_CAP:.0%}，按未封顶距离定仓。"
             else:
                 stop += f"硬封顶 {cfg['max_stop']:.0%}，按未封顶距离定仓。"
-                trigger, giveback, minimum = GIVEBACK
+                if key in EVOLUTION:
+                    stop = f"14个不重叠24小时真波幅均值为R，初始{cfg['sl_r']}R，硬封顶{cfg['max_stop']:.1%}，定仓按2R。"
+                    exit_rule += f"保护退出冷却{cfg['cooldown_minutes']}分钟。"
+                trigger, giveback, minimum = EVOLUTION_GIVEBACK if key in EVOLUTION else GIVEBACK
                 profit += f"峰值 ≥ {trigger:g}R 时保留至少 {minimum:g}R，最大回吐 {giveback:.0%}。"
         sizing += " A3_Core_Auto 以风险预算除以保护距离，再按确信度、方向共识、伸展程度与组合相关性调整。"
     if key in TP:
@@ -319,7 +421,9 @@ def strategy_rules(key):
     sizing += (
         "模式 B 在决策时重新定档，目标名义仓位偏离现仓达到 15% 时调仓，带内仅核对杠杆。锁盈或分批止盈后禁止同向加仓和升档。"
         if cfg["adjust_mode"] == "B"
-        else "模式 A 在入场时定档。" if key == TRADFI else "模式 A 在首次入场按未封顶距离和通道强度定档，加仓不升档。"
+        else "模式 A 在入场时定档。"
+        if key == TRADFI or key in EVOLUTION
+        else "模式 A 在首次入场按未封顶距离和通道强度定档，加仓不升档。"
     )
     meta = strategy_metadata(key)
     rows = [
@@ -338,12 +442,12 @@ def strategy_rules(key):
             "execution",
             "执行口径",
             "模拟按基础保证金权重建仓。Demo / Live 可在持仓中直接调整杠杆，确认后加减仓；调低倍数前保证金不足时先减仓，平仓优先。"
-            f"灵活模式保证金最多占权益 {MARGIN_ROOM:.0%}。",
+            f"灵活模式保证金最多占权益 {cfg['leverage_parameters']['margin_room']:.0%}。",
         ),
         (
             "research",
             "研究来源",
-            f"{RESEARCH_ROUND} · {_IDENTITY[key][0]}。1 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
+            f"{meta['research_round']} · {_IDENTITY[key][0]}。1 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
             "7 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。",
         ),
     ]
