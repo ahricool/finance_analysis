@@ -6,7 +6,7 @@ from math import isfinite
 import numpy as np
 
 from finance_analysis.stocks.display import stock_label
-from finance_analysis.stock_strategies.cn_raw import MFE, PARK_ATR, TILT, preempt
+from finance_analysis.stock_strategies.cn_raw import BREAKOUT, MFE, PARK_ATR, TILT, TILTED, preempt, research_limit
 from finance_analysis.stock_strategies.cn_raw_panel import PARK_GROUPS
 from finance_analysis.stock_strategies.features import DataNotReady, finite, stop_breached
 from finance_analysis.stock_strategies.registry import INITIAL_CAPITAL
@@ -48,7 +48,7 @@ def initial_state():
     )
 
 
-def executable(data, code, side):
+def executable(data, code, side, *, strict=False):
     f = data.features.get(code, {})
     if not finite(f.get("open")) or f["open"] <= 0:
         return False
@@ -56,6 +56,12 @@ def executable(data, code, side):
         from finance_analysis.market_review.price_limits import resolve_price_limit_rule
 
         instrument = data.instruments.get(code, {})
+        if strict:
+            previous = f.get("previous_close")
+            if not finite(previous) or previous <= 0:
+                return False
+            gap = f["open"] / previous - 1
+            return (gap if side == "BUY" else -gap) < research_limit(code, instrument)
         limit = resolve_price_limit_rule(
             code=code,
             name=instrument.get("name", ""),
@@ -95,7 +101,7 @@ def rebase(position, data, code):
     )
 
 
-def _open_buys(plan, positions, traded, data, free, blocked):
+def _open_buys(plan, positions, traded, data, free, blocked, *, strict):
     # Resolve the executable prefix using only the frozen plan and open, before sizing.
     selected = []
     held = set(positions)
@@ -113,7 +119,7 @@ def _open_buys(plan, positions, traded, data, free, blocked):
         if group in park_groups:
             blocked.append(dict(code=code, name=candidate["name"], action="BUY", reason="同风险组防御ETF仍占用仓位"))
             continue
-        if not executable(data, code, "BUY"):
+        if not executable(data, code, "BUY", strict=strict):
             blocked.append(
                 dict(code=code, name=candidate["name"], action="BUY", reason="买入开盘不可交易；本次候选不成交")
             )
@@ -135,6 +141,7 @@ def _atr_multiple(spec, item):
 
 def advance(spec, previous, data, start_date):
     us = spec.raw_db and data.market == "US"
+    strict = spec.family in BREAKOUT
     state = deepcopy(previous)
     positions = state["positions"]
     fills, adjustments, blocked, warnings = [], [], [], []
@@ -161,7 +168,7 @@ def advance(spec, previous, data, start_date):
             reasons = list(dict.fromkeys([*pos.get("pending_exit", []), *plan["exits"].get(code, [])]))
             if not reasons:
                 continue
-            if not executable(data, code, "SELL"):
+            if not executable(data, code, "SELL", strict=strict):
                 pos["pending_exit"] = reasons
                 blocked.append(
                     dict(code=code, name=pos["name"], action="SELL", reason="卖出开盘不可交易，保留待卖出状态")
@@ -211,13 +218,13 @@ def advance(spec, previous, data, start_date):
                 can_buy = not stocks and state["cash"] > 0.15 * opening
                 free = PARK_SLOTS - len(positions)
             else:
-                can_buy = not paused and (not state["stopped"] or not stocks)
+                can_buy = not paused and len(positions) == stocks and (not state["stopped"] or not stocks)
         if can_buy:
             available = state["cash"]
-            selected = _open_buys(plan, positions, traded, data, free, blocked)
+            selected = _open_buys(plan, positions, traded, data, free, blocked, strict=strict)
             amounts = budgets(spec, selected, free, available, opening) if us else []
             tilt = (
-                spec.family == "dual20"
+                spec.family in TILTED
                 and free == len(selected) == 2
                 and all(item["leg"] == "stock" for item in selected)
             )
@@ -232,7 +239,7 @@ def advance(spec, previous, data, start_date):
                 atr = candidate["atr"] * scale
                 if us:
                     budget = min(state["cash"], amounts[index])
-                elif spec.family == "dual20":
+                elif spec.family in TILTED:
                     weight = (TILT if index == 0 else 1 - TILT) if tilt else 1 / free
                     budget = min(state["cash"], available * weight)
                 else:
@@ -290,7 +297,18 @@ def advance(spec, previous, data, start_date):
     if spec.risk_engine == "20261222":
         for p in positions.values():
             p["held_sessions"] = p.get("held_sessions", 0) + 1
+    liquidate = []
+    if not state["stopped"]:
+        state["cycle_peak"] = max(state["cycle_peak"], nav)
+        threshold = state["cycle_peak"] * (1 - spec.account_dd)
+        triggered = nav <= threshold if us or spec.risk_engine == "20261020" else nav < threshold
+        exposed = [c for c, p in positions.items() if not us or p.get("leg") == "stock"]
+        if spec.account_dd and exposed and triggered:
+            state["stopped"], state["pause_remaining"] = True, spec.cooldown
+            liquidate = exposed
     decision = decide(spec, state, data)
+    for code in liquidate:
+        decision["exits"].setdefault(code, []).append("账户回撤触发清仓与暂停")
     # Compare with the existing stop before incorporating this close's peak/ATR.
     for code, pos in positions.items():
         f = data.features.get(code, {})
@@ -301,15 +319,6 @@ def advance(spec, previous, data, start_date):
             pos["peak"] = max(pos["peak"], f["close"])
             if spec.atr and finite(f.get("atr")):
                 pos["stop"] = max(pos["stop"], pos["peak"] - _atr_multiple(spec, pos) * f["atr"])
-    if not state["stopped"]:
-        state["cycle_peak"] = max(state["cycle_peak"], nav)
-        threshold = state["cycle_peak"] * (1 - spec.account_dd)
-        triggered = nav <= threshold if us or spec.risk_engine == "20261020" else nav < threshold
-        exposed = [c for c, p in positions.items() if not us or p.get("leg") == "stock"]
-        if spec.account_dd and exposed and triggered:
-            state["stopped"], state["pause_remaining"] = True, spec.cooldown
-            for code in exposed:
-                decision["exits"].setdefault(code, []).append("账户回撤触发清仓与暂停")
     state["macro_bad"], state["breadth_bad"] = decision["macro_bad"], decision["breadth_bad"]
     for item in decision["candidates"]:
         item["signal_close"] = data.features[item["code"]]["close"]
@@ -318,7 +327,7 @@ def advance(spec, previous, data, start_date):
         for c in positions
     }
     candidates = [r for r in decision["candidates"] if not decision["exits"].get(r["code"])]
-    if spec.family in ("dual20", "dual_s3"):
+    if spec.family in ("dual20", "dual_s3", *BREAKOUT):
         preempt(positions, exits, candidates, spec.slots)
     state["plan"] = dict(
         **({"market": decision["market"]} if spec.raw_db else {}),

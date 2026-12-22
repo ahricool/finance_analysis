@@ -24,15 +24,55 @@ REASONS = {
 }
 
 
-def export(panel, trades, key, mode, benchmark):
+FIELDS = (
+    "opened closed symbol quantity entry exit gross fee funding slippage mfe mae leverage "
+    "entry_reason exit_reason regime name entry_score factor_bucket"
+).split()
+STOCKS = {
+    "CN": dict(
+        cn_dual20_s2_tilt65="H1_p5_b35_f1_B",
+        cn_allmarket_20cm_bonus="H2_s2_w65_b35_A",
+        cn_allmarket_p60_n5="CN1_v2_br40",
+        cn_largecap_s2_150m="H4_all_s2_B",
+    ),
+    "US": dict(
+        regression_dd20="regression_dd20",
+        us_resid_reg_5="Resid_reg_5",
+        us_ndx100_p60_s4="P60_ndx_4",
+        us_high52w_reg_5="High52_5",
+    ),
+}
+
+
+def export_stocks(run):
+    for market, mapping in STOCKS.items():
+        zone, folder = ("Asia/Shanghai", "cn") if market == "CN" else ("America/New_York", "us/final4")
+        for key, stem in mapping.items():
+            data = pd.read_parquet(run / folder / "ledgers" / f"{market.lower()}_{stem}.parquet")
+            for column in ("opened", "closed"):
+                data[column] = [pd.Timestamp(f"{day} 09:30", tz=zone).value // 1_000_000 for day in data[column]]
+            np.testing.assert_allclose(data.net, data.gross - data.fee, atol=1e-6)
+            data["leverage"] = 1
+            data["funding"] = data["slippage"] = 0
+            data.sort_values("closed", kind="stable")[FIELDS].to_csv(OUTPUT / f"{market}-{key}-fixed.csv", index=False)
+
+
+def bucket(score):
+    if abs(score) >= 1:
+        return "强信号(|s|≥1.0)"
+    return "中信号(0.5–1.0)" if abs(score) >= 0.5 else "常规信号(<0.5)"
+
+
+def export(panel, trades, key, mode, benchmark, events):
     """Allocate carry and entry costs to reductions; funding precedes fills at a bar boundary."""
     rows = []
     for (symbol, _sleeve), group in trades.groupby(["symbol", "sleeve"]):
         j = list(panel.symbols).index(symbol)
         valid = panel.valid[:, j]
         close = pd.Series(np.where(valid, panel.c[:, j], np.nan)).ffill().to_numpy()
-        mark = np.where(panel.fm[:, j] > 0, panel.fm[:, j], np.where(valid, panel.o[:, j], np.roll(close, 1)))
-        carry = np.nan_to_num(panel.fr[:, j] * mark)
+        settlements = events[events.symbol == symbol]
+        carry = np.zeros(len(close))
+        np.add.at(carry, panel.ms.searchsorted(settlements.ms), settlements.unit_cash)
         qty = basis = funding = mfe = mae = 0.0
         last = 0
         for fill in group.itertuples():
@@ -47,6 +87,7 @@ def export(panel, trades, key, mode, benchmark):
                 mfe, mae = max(mfe, ret.max()), min(mae, ret.min())
             last = t
             if not qty:
+                score = fill.entry_score
                 basis, opened, leverage, reason = px, fill.ms, fill.leverage, fill.reason
                 fees, slippage, funding, mfe, mae = 0.0, 0.0, 0.0, 0.0, 0.0
             if qty * dq >= 0:
@@ -75,6 +116,9 @@ def export(panel, trades, key, mode, benchmark):
                         REASONS[reason],
                         REASONS[fill.reason],
                         benchmark.get(opened // 86400000, "未知"),
+                        "",
+                        score,
+                        bucket(score),
                     ]
                 )
                 fees *= 1 - fraction
@@ -85,11 +129,9 @@ def export(panel, trades, key, mode, benchmark):
                 qty = 0.0
     with (OUTPUT / f"{key}-{mode}.csv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
-        writer.writerow(
-            "opened closed symbol quantity entry exit gross fee funding slippage mfe mae leverage entry_reason exit_reason regime".split()
-        )
+        writer.writerow(FIELDS)
         for row in sorted(rows, key=lambda r: r[1]):
-            writer.writerow([format(x, ".13g") if isinstance(x, float) else x for x in row])
+            writer.writerow(row)
 
 
 def regimes(panel):
@@ -100,36 +142,37 @@ def regimes(panel):
 
 def main(root):
     """The research modules create output directories on import. Isolate those side effects."""
-    source = root / "data/runs/2026-12-21-three-markets-4x3/perp"
-    if (source / "r2_research_v2_export.json").read_bytes() != (
+    run = root / "data/runs/2026-12-22-high-cagr-factors"
+    source = run / "perp"
+    if (source / "perp_research_v3_export.json").read_bytes() != (
         OUTPUT.parents[1] / "crypto_strategy/research_v2.json"
     ).read_bytes():
         raise ValueError("Research snapshot does not match the FA catalog")
     with tempfile.TemporaryDirectory() as work:
         sys.dont_write_bytecode = True
         os.environ["NUMBA_CACHE_DIR"] = str(Path(work) / "cache")
-        for module in source.glob("*.py"):
-            shutil.copyfile(module, Path(work) / module.name)
+        # The frozen run imports the canonical price/funding loader from the preceding round.
+        loader = run.parent / "2026-12-21-three-markets-4x3/perp/perp_data.py"
+        shutil.copyfile(loader, Path(work) / loader.name)
         sys.path.insert(0, work)
-        import r2_final_lock as v
+        import perp_data
 
-        signals, cash = v.pdt.load_2026_1m()
+        cash, _ = perp_data.load_2026_1m()
         assert cash.symbols[0] == "BTCUSDT"
         benchmark = regimes(cash)
-        for index, spec in enumerate(v.LOCKED_SPECS, 1):
-            panel = v.pdt.slice_panel_syms(cash, spec["syms"])
+        events = pd.read_parquet(source / "funding_1m.parquet")
+        keys = (
+            "fa_dual_alpha_beta_1x",
+            "tradfi_trend_recovery_4h_1x",
+            "fa_corr_swing_12h_1x",
+            "turtle_border_pyramid_1x",
+        )
+        for index, key in enumerate(keys, 1):
             for mode, label in (("1x", "fixed"), ("flex", "flexible")):
                 trades = pd.read_parquet(source / f"ledgers/trades_perp-{index}_1m_{mode}.parquet")
-                trades["sleeve"] = 0
-                if index == 1:
-                    # The parquet omits the sleeve id. Recover it only after verifying fill alignment.
-                    sig = v.pdt.slice_panel_syms(signals, spec["syms"])
-                    _, raw, _ = v.run_raw(spec["name"], sig, panel, v.pdt.START_2026, mode=mode)
-                    fields = ("ms", "side", "qty", "price", "fee", "realized_pnl", "reason", "leverage")
-                    for name, column in zip(fields, (23, 25, 26, 27, 28, 29, 30, 31), strict=True):
-                        np.testing.assert_allclose(trades[name], raw[column], rtol=1e-10, atol=1e-8)
-                    trades["sleeve"] = raw[34]
-                export(panel, trades, spec["fa_key"], label, benchmark)
+                assert trades.strategy.eq(key).all() and np.isfinite(trades.entry_score).all()
+                export(cash, trades, key, label, benchmark, events)
+        export_stocks(run)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import PerformanceTable from './PerformanceTable.vue';
 import { contributionBasis, instrument, label, num, tradeFields } from './display';
 
 const props = defineProps<{ series: Series; currency: string }>();
-const dimensions = { symbol: '标的', side: '交易方向', regime: '市场环境', holding: '持仓时长', entry: '开仓原因', exit: '退出原因', leverage: '开仓杠杆' };
+const dimensions = { symbol: '标的', side: '交易方向', regime: '市场环境', factor_bucket: '因子分组', holding: '持仓时长', entry: '开仓原因', exit: '退出原因', leverage: '开仓杠杆' };
 const dimension = ref('symbol');
 const selected = shallowRef<Trade>();
 watch(() => props.series, () => selected.value = undefined);

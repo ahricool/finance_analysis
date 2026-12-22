@@ -91,24 +91,24 @@ def test_metrics_mid_window_costs_and_attribution():
 @pytest.mark.parametrize("mode", ["fixed", "flexible"])
 def test_audited_research(strategy, mode):
     expected = {
-        DUAL_ALPHA_BETA: (445, 1044),
+        DUAL_ALPHA_BETA: (380, 1009),
         "tradfi_trend_recovery_4h_1x": (188, 188),
-        "fa_corr_swing_12h_1x": (904, 563),
-        "turtle_border_pyramid_1x": (107, 111),
+        "fa_corr_swing_12h_1x": (852, 505),
+        "turtle_border_pyramid_1x": (106, 110),
     }
     path = Path(backtest.__file__).parent / "ledgers" / f"{strategy}-{mode}.csv"
     with path.open(encoding="utf-8") as file:
         reader = csv.reader(file)
         assert next(reader) == ("opened closed symbol quantity entry exit gross fee funding slippage "
-                                "mfe mae leverage entry_reason exit_reason regime").split()
-        assert all(len(r) == 16 for r in reader)
-    rows = backtest.ledger(strategy, mode)
+                                "mfe mae leverage entry_reason exit_reason regime name entry_score factor_bucket").split()
+        assert all(len(r) == 19 for r in reader)
+    rows = backtest.ledger("contract", strategy, mode)
     assert len(rows) == expected[strategy][mode == "flexible"]
     assert rows and all(t.entry > 0 and t.closed >= t.opened and t.mfe >= 0 >= t.mae for t in rows)
     assert all(t.symbol in CATALOG[strategy]["declared_symbols"] for t in rows)
     assert all(t.gross == pytest.approx(t.quantity * (t.exit - t.entry), abs=1e-6) for t in rows)
     last = rows[-1]
-    subset = backtest.history(strategy, mode, last.closed, backtest.END, last.symbol)
+    subset = backtest.history("contract", strategy, mode, last.closed, backtest.END, last.symbol)
     assert last in subset and all(t.symbol == last.symbol for t in subset)
 
 
@@ -305,7 +305,7 @@ def test_stock_cross_window_adjustment(db, market):
                     payload={"fills": [fill]},
                 )
             )
-    r = service.report(db, market=market, key=spec.key, start=start + timedelta(days=1), end=end)
+    r = service.report(db, market=market, key=spec.key, environment="simulation", start=start + timedelta(days=1), end=end)
     assert [row["version"] for row in r["reports"]] == [spec.version]
     t = r["reports"][0]["trades"][0]
     assert t["entry"] == 50 and t["pnl"] == 10 and t["name"] == "测试证券"
@@ -485,9 +485,54 @@ def test_current_performance_roster_excludes_unreviewed_versions(db):
         ("US", "regression_dd20"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
         ("contract", DUAL_ALPHA_BETA), ("contract", "tradfi_trend_recovery_4h_1x"),
         ("contract", "fa_corr_swing_12h_1x"), ("contract", "turtle_border_pyramid_1x"),
-        ("CN", "cn_dual20_s3_atr25"), ("CN", "cn_csi800_lowvol_core"), ("CN", "cn_etf_wheel_100m"),
-        ("US", "us_m3b_ndx100_p60"), ("US", "us_sp500_resid_mom"), ("US", "us_lowdbeta_quality"),
+        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_largecap_s2_150m"),
+        ("US", "us_resid_reg_5"), ("US", "us_ndx100_p60_s4"), ("US", "us_high52w_reg_5"),
     }
     for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "retired")):
         with pytest.raises(ValueError, match="策略或市场不存在"):
             service.report(db, market=market, key=inactive, start=start, end=end)
+
+
+@pytest.mark.parametrize("market", ["CN", "US", "contract"])
+def test_backtest_profiles_and_range_api(db, market):
+    from zoneinfo import ZoneInfo
+
+    app = FastAPI()
+    app.include_router(router, prefix="/performance")
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[require_current_user] = lambda: SimpleNamespace(role="user")
+    client = TestClient(app)
+    catalog = client.get("/performance/strategies").json()
+    specs = [s for s in catalog if s["market"] == market]
+    assert len(specs) == 4
+    assert all(s["backtest_range"] is None for s in catalog if s["market"] == "options")
+    since, until, base = backtest.window(market)
+    assert since.tzinfo == until.tzinfo == UTC
+    for spec in specs:
+        assert spec["factors"] and all(f["market"] == ("PERP" if market == "contract" else market)
+                                       for f in spec["factors"])
+        assert spec["backtest_range"] == backtest.range_dates(market)
+        params = dict(market=market, key=spec["key"], start=since.isoformat(), end=until.isoformat(),
+                      environment="backtest")
+        response = client.get("/performance", params=params)
+        assert response.status_code == 200
+        reports = response.json()["reports"]
+        assert len(reports) == (2 if market == "contract" else 1)
+        for report in reports:
+            assert report["base"] == base
+            if market != "contract":
+                assert report["cagr"] > .50  # Closed research trades, not the forward account.
+            buckets = [g for g in report["groups"] if g["dimension"] == "factor_bucket"]
+            assert sum(g["count"] for g in buckets) == report["count"]
+            assert sum(g["pnl"] for g in buckets) == pytest.approx(report["pnl"])
+            for trade in report["trades"]:
+                assert trade["entry_score"] is not None and trade["factor_bucket"] != "未知"
+                if market != "contract":
+                    assert trade["name"]
+                    for column in ("opened", "closed"):
+                        stamp = datetime.fromisoformat(trade[column]).astimezone(ZoneInfo(service.ZONES[market]))
+                        assert (stamp.hour, stamp.minute) == (9, 30)
+    params.update(start=(until-timedelta(days=1830)).isoformat())
+    assert client.get("/performance", params=params).status_code == 200
+    assert client.get("/performance", params={**params, "environment":"simulation"}).status_code == 422
+    assert client.get("/performance", params={**params, "start":(until-timedelta(days=1831)).isoformat()}).status_code == 422

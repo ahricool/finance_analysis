@@ -52,6 +52,7 @@ def flexible_leverage(
     brake_start=0.05,
     brake_full=0.22,
     brake_floor=0.25,
+    margin_room=None,  # Portfolio constraint applied after single-symbol sizing.
     exchange_max_leverage=20,
     sizing_distance=None,
 ):
@@ -88,6 +89,7 @@ def turtle_leverage(
     brake_start=0.04,
     brake_full=0.16,
     brake_floor=0.25,
+    margin_room=None,  # Portfolio constraint applied after single-symbol sizing.
     exchange_max_leverage=20,
 ):
     momentum = 0.8 + 0.4 * min(1.0, abs(channel_strength))
@@ -184,6 +186,8 @@ def realized_corr_mult(
 
 
 def flexible_weight_scale(targets, cap):
+    from .catalog import MARGIN_ROOM
+
     margin = sum(abs(Decimal(t["weight"])) for t in targets.values())
     gross = sum(abs(Decimal(t["weight"])) * int(t.get("leverage", 1)) for t in targets.values())
-    return min(Decimal(1), 1 / margin if margin else Decimal(1), Decimal(cap) / gross if gross else Decimal(1))
+    return min(Decimal(1), Decimal(str(MARGIN_ROOM)) / margin if margin else Decimal(1), Decimal(str(cap)) / gross if gross else Decimal(1))

@@ -1,9 +1,15 @@
 import apiClient from './index';
 
-export interface Strategy { market: string; key: string; name: string; symbols: string[] }
+export interface StrategyFactor { key: string; name: string; market: string; category: string; formula: string }
+export interface DateRange { start: string; end: string }
+export interface Strategy {
+  market: string; key: string; name: string; symbols: string[];
+  factors?: StrategyFactor[]; backtest_range?: DateRange | null;
+}
 type Amount = number | null;
 interface Costs { gross: number; pnl: number; fee: Amount; funding: Amount; slippage: Amount; duration: number; mfe: Amount; mae: Amount; capture: Amount }
 export interface Trade extends Costs {
+  entry_score?: Amount; factor_bucket?: string;
   symbol: string; name: string | null; opened: string; closed: string; quantity: number; entry: number;
   exit: number; rate: number; capital?: Amount; leverage: Amount; entry_reason: string; exit_reason: string; regime: string;
 }

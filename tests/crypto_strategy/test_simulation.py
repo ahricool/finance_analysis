@@ -1303,10 +1303,10 @@ def test_turtle_funding_blocks_crowding_and_persists_partial(side):
             sim.advance_portfolio(session, sim.TURTLE, {symbol: snap}, now)
             sim.publish_allocation(session, sim.TURTLE, now)
             account = session.get(SimulationAccount, sim.TURTLE)
-            assert D(account.signal_state["flex_wallet"]) == 1000 + abs(original) * D(".4") * 12
+            assert D(account.signal_state["flex_wallet"]) == 1000 + abs(original) * D(".3") * 12
             for prefix in ("", "flexible_"):
                 target = account.allocation[prefix + "targets"][symbol]
-                assert target["guarded"] and float(target["reduce_fraction"]) == pytest.approx(0.4)
+                assert target["guarded"] and float(target["reduce_fraction"]) == pytest.approx(0.3)
             assert len(list(session.scalars(select(SimulationTrade)))) == 2
 
 

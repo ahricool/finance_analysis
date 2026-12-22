@@ -152,11 +152,11 @@ def test_top_two_rank_by_absolute_entry_score_with_incumbent_bonus():
 def test_mode_a_leverage_with_neutral_consensus_and_early_brake(symbol, cap):
     settings = config(TRADFI)
     assert settings["adjust_mode"] == "A"
-    assert settings["leverage_parameters"] == dict(risk_budget_sl=.30, brake_start=.04, brake_full=.16, brake_floor=.25)
+    assert settings["leverage_parameters"] == dict(margin_room=.78, risk_budget_sl=.33, brake_start=.04, brake_full=.16, brake_floor=.25)
     signal = features(symbol, _hours(.0001), END)
     assert signal["peer"] == 0 and signal["r_unit"] == .007
     for drawdown, brake in ((.04, 1), (.10, .625), (.16, .25)):
         levels = {}
         core.select_portfolio({symbol: signal}, {}, settings, leverages=levels, drawdown=drawdown)
         confidence = .65 + .95 * (signal["entry_score"] - .35) / .55
-        assert levels[symbol] == min(cap, round(.30 / .014 * confidence * brake))
+        assert levels[symbol] == min(cap, round(.33 / .014 * confidence * brake))

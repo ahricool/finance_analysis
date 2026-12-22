@@ -2,7 +2,7 @@ import type { Series, Trade } from '@/api/performance';
 import { formatDateTime } from '@/utils/format';
 
 export const environments: Record<string, string> = {
-  all: '全部环境', simulation: '本地模拟', paper: 'Binance Demo', live: '真实交易', backtest: '历史回测',
+  all: '全部环境', simulation: '本地模拟', paper: 'Binance Demo', live: '真实交易', backtest: '研究回测',
 };
 const modes: Record<string, string> = { fixed: '固定', flexible: '灵活', unknown: '模式未知' };
 export const contributionBasis = (s: Series) => s.environment === 'paper' || s.environment === 'live' ? '各仓首次开仓权益' : '参考本金';
@@ -21,6 +21,7 @@ export const tradeFields = (t: Trade) => [
   ['单笔收益率', pct(t.rate)], ['利润捕获率', pct(t.capture)],
   ['MFE 最大浮盈', pct(t.mfe)], ['MAE 最大浮亏', pct(t.mae)],
   ['手续费', num(t.fee, 6)], ['资金费', num(t.funding, 6)], ['滑点（已含）', num(t.slippage, 6)],
+  ['入场因子分', num(t.entry_score, 6)], ['因子分组', t.factor_bucket || '未知'],
   ['开仓杠杆', t.leverage ? t.leverage + '×' : '—'], ['市场环境', t.regime],
   ['方向', t.quantity > 0 ? '做多' : '做空'], ['开仓原因', t.entry_reason], ['退出原因', t.exit_reason],
 ];

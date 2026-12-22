@@ -91,6 +91,9 @@ def indicators(rows, sessions, *, raw_db=False):
     if raw_db:
         returns = c.pct_change(fill_method=None)
         result.update(
+            raw_adv20=frame.amount.where(frame.amount > 0).rolling(20).mean().iloc[-1],
+            reg126_r2=result["regression"],
+            high52w_prox=c.iloc[-1] / h.where(valid).rolling(252).max().iloc[-1],
             max_ret60=returns.rolling(60).max().iloc[-1],
             overnight10=(frame.open / prev - c / frame.open).rolling(10).mean().iloc[-1],
             returns=returns.to_numpy()[-126:],

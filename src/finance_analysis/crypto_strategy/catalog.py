@@ -13,7 +13,7 @@ TURTLE = "turtle_border_pyramid_1x"
 DUAL_ALPHA_BETA = "fa_dual_alpha_beta_1x"
 
 TRADFI = "tradfi_trend_recovery_4h_1x"
-RESEARCH_ROUND = "2026-12-21-three-markets-4x3"
+RESEARCH_ROUND = "2026-12-22-high-cagr-factors"
 RESEARCH_URL = f"https://data.ahri.cool/research/{RESEARCH_ROUND}/"
 _METRICS = json.loads(Path(__file__).with_name("research_v2.json").read_text())
 
@@ -47,8 +47,9 @@ NON_DUAL_10 = (
     "QQQUSDT",
     "BTCUSDT",
 )
-TP_FRACTION = 0.40
-TP = {DUAL_ALPHA_BETA: (2.0, 0.25), CORR_SWING: (2.5, 0.25), TURTLE: (3.0, 0.30)}
+MARGIN_ROOM = 0.78
+TP_FRACTION = 0.30
+TP = {DUAL_ALPHA_BETA: (3.0, 0.25), CORR_SWING: (3.0, 0.25), TURTLE: (3.0, 0.30)}
 GIVEBACK = (2.2, 0.45, 0.40)
 TURTLE_TRAIL = (4.0, 2.2, 0.15, 1.0)
 TURTLE_FUNDING = 0.20
@@ -156,6 +157,7 @@ _PRESET_OVERRIDES = {
         "max_loss": "1000",
     },
     CORR_SWING: {
+        "max_stop": 0.10,
         "portfolio": True,
         "scope_symbol": "多合约 Top-4",
         "eval_minutes": 720,
@@ -194,19 +196,20 @@ _PRESET_OVERRIDES = {
 }
 
 
-FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 3, CORR_SWING: 5.5, TURTLE: 2.5, TRADFI: 2.5}
-RISK_BUDGET_SL = {DUAL_ALPHA_BETA: 0.34, CORR_SWING: 0.32, TURTLE: 0.26, TRADFI: 0.30}
+FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.8}
+RISK_BUDGET_SL = {DUAL_ALPHA_BETA: 0.52, CORR_SWING: 0.50, TURTLE: 0.34, TRADFI: 0.33}
 
 
 def leverage_parameters(key):
-    start, full = {DUAL_ALPHA_BETA: (0.05, 0.22), CORR_SWING: (0.05, 0.20)}.get(key, (0.04, 0.16))
-    return {"risk_budget_sl": RISK_BUDGET_SL[key], "brake_start": start, "brake_full": full, "brake_floor": 0.25}
+    start, full = {DUAL_ALPHA_BETA: (0.05, 0.25), CORR_SWING: (0.05, 0.20)}.get(key, (0.04, 0.16))
+    return {"risk_budget_sl": RISK_BUDGET_SL[key], "brake_start": start, "brake_full": full, "brake_floor": 0.25,
+            "margin_room": MARGIN_ROOM}
 
 
 def config(key):
     return {
         "strategy_type": key,
-        "version": "3" if key == TURTLE else "2",
+        "version": "4" if key == TURTLE else "3",
         "declared_symbols": CATALOG[key]["declared_symbols"],
         "name": CATALOG[key]["name"],
         "direction": "BOTH",
@@ -217,10 +220,10 @@ def config(key):
 
 
 _IDENTITY = {
-    DUAL_ALPHA_BETA: ("PERP1_Dual_v2_anc0_ptp20_b34", "双袖套趋势"),
-    CORR_SWING: ("PERP3_M02_v2_ND10_gb22_f45", "相关性风险预算波段"),
-    TURTLE: ("PERP4_Turtle_v3_C5_fr20_brk30", "通道突破"),
-    TRADFI: ("PERP2_TradFi_v2_cap6_fb416_g25_b30", "跨周期趋势恢复"),
+    DUAL_ALPHA_BETA: ("PERP1_Dual_v3_D05_g45_b52", "双袖套趋势"),
+    CORR_SWING: ("PERP3_M02_v3_M27_h10_b50", "相关性风险预算波段"),
+    TURTLE: ("PERP4_Turtle_v4_U16_g35_b34", "通道突破"),
+    TRADFI: ("PERP2_TradFi_v3_T11_g28_b33", "跨周期趋势恢复"),
 }
 
 
@@ -249,7 +252,7 @@ def strategy_metadata(key):
         ),
         "declared_symbols": symbols,
         "universe": f"{POOL_NAMES[key]} · {len(symbols)} 个声明合约，{seats}",
-        "exposure": f"固定 1–10×；灵活 1–20×，组合灵活毛敞口上限 {FLEX_GROSS_CAP[key]}×。",
+        "exposure": f"固定 1–10×；灵活 1–20×，保证金上限 {MARGIN_ROOM:.0%}，组合灵活毛敞口上限 {FLEX_GROSS_CAP[key]}×。",
         "summary": preset["description"],
     }
 
@@ -303,6 +306,7 @@ def strategy_rules(key):
             if key == TRADFI:
                 stop += f"风险单位为小时波动率乘 √24，限制在 {cfg['risk_bounds'][0]:.1%}–{cfg['risk_bounds'][1]:.0%}。硬封顶 {TRADFI_CAP:.0%}，按未封顶距离定仓。"
             else:
+                stop += f"硬封顶 {cfg['max_stop']:.0%}，按未封顶距离定仓。"
                 trigger, giveback, minimum = GIVEBACK
                 profit += f"峰值 ≥ {trigger:g}R 时保留至少 {minimum:g}R，最大回吐 {giveback:.0%}。"
         sizing += " A3_Core_Auto 以风险预算除以保护距离，再按确信度、方向共识、伸展程度与组合相关性调整。"
@@ -333,13 +337,14 @@ def strategy_rules(key):
         (
             "execution",
             "执行口径",
-            "模拟按基础保证金权重建仓。Demo / Live 可在持仓中直接调整杠杆，确认后加减仓；调低倍数前保证金不足时先减仓，平仓优先。保证金最多占权益 100%。",
+            "模拟按基础保证金权重建仓。Demo / Live 可在持仓中直接调整杠杆，确认后加减仓；调低倍数前保证金不足时先减仓，平仓优先。"
+            f"灵活模式保证金最多占权益 {MARGIN_ROOM:.0%}。",
         ),
         (
             "research",
             "研究来源",
             f"{RESEARCH_ROUND} · {_IDENTITY[key][0]}。1 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
-            "8 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。",
+            "7 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。",
         ),
     ]
     return [dict(key=k, label=label, text=text) for k, label, text in rows]

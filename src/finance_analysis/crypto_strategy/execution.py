@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
 from finance_analysis.crypto_strategy import commands, risk
-from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP
+from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP, MARGIN_ROOM
 from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, rebalance_quantity, safety_ceiling, symbol_cap
 from finance_analysis.crypto_strategy.leverage import exchange_leverages
 from finance_analysis.integrations.crypto.binance_demo import DemoError
@@ -210,7 +210,7 @@ def check_flexible_budget(account, equity, positions, symbol, actual, price, lev
     if actual:
         held = active_position(positions, symbol)
         additional += max(D(0), max(position_notional(held), abs(actual * price)) / leverage - D(held["positionInitialMargin"]))
-    check_margin(account, equity, positions, additional)
+    check_margin(account, equity * D(MARGIN_ROOM), positions, additional)
 
 
 async def record_order(env, row, order):

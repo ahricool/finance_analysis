@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
-Market = Literal["CN", "US"]
+Market = Literal["CN", "US", "PERP"]
 Value = float | None
 
 
@@ -16,6 +16,7 @@ class Definition(BaseModel):
     inputs: list[str]
     params: dict[str, int]
     markets: list[str]
+    strategies: list[str] = Field(default_factory=list)
     mode: Literal["cross", "time"]
 
 
@@ -67,6 +68,7 @@ class Simulation(BaseModel):
 
 
 class Finding(BaseModel):
+    ndx: dict[str, list[Metrics]] | None = None
     key: str
     members: list[str]
     conclusion: str

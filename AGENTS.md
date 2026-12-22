@@ -453,8 +453,8 @@ Streamer 页面行情只读 Redis；CN/US 共用日内方向状态，US 1min 使
 ## Stock Strategies
 
 `stock_strategies/` 是共享股票/ETF研究模拟，独立于真实portfolio。常规模拟由 ACTIVE_STRATEGIES 控制，CN 和 US 各四套。
-CN 为 cn_allmarket_p60_n5 v2、cn_dual20_s3_atr25、cn_csi800_lowvol_core、cn_etf_wheel_100m。
-US 为 regression_dd20 v2、us_m3b_ndx100_p60、us_sp500_resid_mom、us_lowdbeta_quality。
+CN 为 cn_dual20_s2_tilt65、cn_allmarket_20cm_bonus、cn_allmarket_p60_n5 v2、cn_largecap_s2_150m。
+US 为 regression_dd20 v2、us_resid_reg_5、us_ndx100_p60_s4、us_high52w_reg_5。
 除美股基线沿用原账本外，其他七套从 2026-12-22 起独立空仓观察，使用原始日线自算。历史版本保留。
 `scheduled.stock_strategies` 单任务在盘后读取DB日线与同日正式Trend/ETF状态，逐策略事务隔离失败。
 统一启动日空仓、每账户100万本币、收盘信号/次开盘成交、零费用；每日指标和计划持久化，GET不回算。
@@ -557,19 +557,19 @@ Paper 与 Live 共用 `crypto_strategy/execution.py`，跟随策略模型的目�
 
 ## 合约策略声明池与杠杆
 
-ACTIVE_CATALOG 启用双引擎 v2、TradFi v2、M02 v2 和海龟 v3，2026-12-21 研究账本采用 1 分钟回放。
+ACTIVE_CATALOG 启用双引擎 v3、TradFi v3、M02 v3 和海龟 v4，2026-12-22 研究账本采用 1 分钟回放。
 每套策略在 `crypto_strategy/catalog.py` 声明有序的 `declared_symbols`。所有成员必须登记于 `futures_contract`，同时覆盖已有库迁移与空库种子，供 Streamer 采集 1min K 和 daily sync 采集闭合日 K。策略只在自己的声明池评分及选仓；加密仅头部币，全部策略排除杠杆或反向 ETF。
-Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约决定 1–20×，持仓中可直接调整。双引擎与 M02 在决策时重估，名义偏差达到 15% 才调整数量。海龟和 TradFi 在入场时定档，海龟加仓沿用原杠杆。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。调低倍数前保证金不足时先减仓，再核对杠杆。全平和反手的平仓腿优先执行。灵活保证金上限 100%，双引擎、M02、海龟、TradFi 毛敞口上限分别为 3×、5.5×、2.5×、2.5×，账户硬上限 6×。
+Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约决定 1–20×，持仓中可直接调整。双引擎与 M02 在决策时重估，名义偏差达到 15% 才调整数量。海龟和 TradFi 在入场时定档，海龟加仓沿用原杠杆。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。调低倍数前保证金不足时先减仓，再核对杠杆。全平和反手的平仓腿优先执行。灵活保证金上限 78%，双引擎、M02、海龟、TradFi 毛敞口上限分别为 4.5×、5.5×、3.5×、2.8×，账户硬上限 6×。
 策略卡片与详情展示声明池、固定 1× 和灵活年化及最大回撤、平均及最高杠杆、历史最大回撤、Sharpe / Calmar 和 3/5/10 日尾窗收益与最大回撤及滚动统计。
 
 ## 策略绩效
 
 `performance/` 统一计算已平仓绩效。策略导航下 `/strategies/performance` 经 `/api/v1/performance`
 读取共享模拟、已冻结回测及管理员可见的 Paper / Live 系统成交。缺失观测保留空值，执行参数与交易逻辑独立于分析。
-指标、研究账本导出与迁移见 `docs/strategy-performance.md`。
+CN、US 和合约主回测从 16 份冻结 CSV 读取，只有单独查询回测可选最多 1830 天。指标、研究账本导出与迁移见 `docs/strategy-performance.md`。
 
 ## 因子库
 
-策略下 `/strategies/factors` 只读 `/api/v1/factors`。Agent 开展新因子研究前阅读
+CN、US、PERP 冻结档案与策略按注册表 strategies 双向关联。策略下 `/strategies/factors` 只读 `/api/v1/factors`。Agent 开展新因子研究前阅读
 [研究指南](docs/factor-library.md)及[首轮记录](docs/factor-round-01.md)。
 注册、时点验证、筛选、模拟和归档在 `factors/` 离线完成，不写交易状态。冻结成分、保留失败记录，已见窗口不得当作独立盲测。

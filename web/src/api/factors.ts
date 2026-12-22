@@ -2,6 +2,7 @@ import apiClient from './index';
 
 export type Value = number | null;
 export interface Factor {
+  strategies?: string[];
   key: string; name: string; version: number; description: string; category: string;
   mode: 'cross' | 'time'; formula: string; params: Record<string, number>; inputs: string[]; markets: string[];
 }
@@ -15,6 +16,7 @@ interface Account {
   ledger: { day: string; nav: number; turnover: number; cost: number; positions: number }[];
 }
 export interface Finding {
+  ndx?: { train: Metric[]; test: Metric[] } | null;
   key: string; members: string[]; train: Metric[]; test: Metric[]; conclusion: string;
   simulation?: { train: Account; test: Account; stress: number; neighbors: number[] } | null;
 }

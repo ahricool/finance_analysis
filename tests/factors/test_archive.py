@@ -41,8 +41,14 @@ def test_archive_migration_and_authenticated_reads(monkeypatch):
                 app.dependency_overrides[require_current_user] = lambda: object()
                 out = client.get("/factors").json()
                 assert out["record"]["market"] == "CN"
-                assert len(out["record"]["result"]["correlation"]["trials"]) == 15
-                assert client.get("/factors?market=US").json()["record"]["market"] == "US"
+                assert len(out["record"]["result"]["correlation"]["keys"]) == 9
+                us = client.get("/factors?market=US").json()["record"]
+                assert us["market"] == "US"
+                catalog = {f["key"]: f for f in us["catalog"]}
+                assert catalog["atr_pct"]["formula"] == "ATR14 / C"
+                assert catalog["high52w_prox"]["formula"] == "C / max_252(H)"
+                assert catalog["high52w_prox"]["inputs"] == ["close", "high"]
+                assert client.get("/factors?market=PERP").json()["record"]["market"] == "PERP"
                 assert client.post("/factors").status_code == 405
                 record = dict(
                     out["record"], id="1" * 32, created="2030-01-01T00:00:00Z", result=None, failure="negative control"

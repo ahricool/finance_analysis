@@ -30,6 +30,8 @@ class Trade:
     regime: str = UNKNOWN
     name: str | None = None
     capital: float | None = None
+    entry_score: float | None = None
+    factor_bucket: str = UNKNOWN
 
     @property
     def pnl(self):
@@ -122,6 +124,7 @@ def breakdown(rows, base):
             ("symbol", f"{t.symbol} - {t.name}" if t.name else t.symbol),
             ("side", "做多" if t.quantity > 0 else "做空"),
             ("regime", t.regime),
+            ("factor_bucket", t.factor_bucket),
             ("holding", holding(t.duration)),
             ("entry", t.entry_reason),
             ("exit", t.exit_reason),

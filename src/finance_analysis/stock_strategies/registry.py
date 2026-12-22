@@ -329,6 +329,12 @@ STRATEGIES = tuple(
 )
 HISTORICAL_STRATEGIES = STRATEGIES
 ROUND_IDS = {
+    "dual20_tilt": "H1_p5_b35_f1_B",
+    "all20_bonus": "H2_s2_w65_b35_A",
+    "largecap_s2": "H4_all_s2_B",
+    "resid_reg": "Resid_reg_5",
+    "ndx_p60_s4": "P60_ndx_4",
+    "high52_reg": "High52_5",
     "allmarket": "CN1_v2_br40",
     "dual_s3": "CN2_dual20_s3_atr25",
     "core": "CN3_csi800_4f_soft97",
@@ -353,8 +359,8 @@ def _raw(key, name, family, slots, **kwargs):
     )
 
 
-_ROUND = (
-    _raw("cn_allmarket_p60_n5", "全市场长周期趋势轮动", "allmarket", 5, version="2", atr=3),
+_ALLMARKET_V2 = _raw("cn_allmarket_p60_n5", "全市场长周期趋势轮动", "allmarket", 5, version="2", atr=3)
+HISTORICAL_STRATEGIES += (
     _raw("cn_dual20_s3_atr25", "双创平滑突破与 ETF 防御", "dual_s3", 3, atr=2.5),
     _raw("cn_csi800_lowvol_core", "中证800低波核心", "core", 8),
     _raw("cn_etf_wheel_100m", "高流动 ETF 攻防轮动", "wheel", 2, atr=2.5),
@@ -362,8 +368,19 @@ _ROUND = (
     _raw("us_sp500_resid_mom", "标普500残差动量", "residual", 8, account_dd=0.20, cooldown=20),
     _raw("us_lowdbeta_quality", "标普500低下行贝塔品质", "quality", 8, account_dd=0.18, cooldown=15),
 )
-STRATEGIES = tuple(s for s in STRATEGIES if s.key != _ROUND[0].key) + _ROUND
-ACTIVE_STRATEGIES = tuple(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2") + _ROUND
+ACTIVE_STRATEGIES = (
+    _raw("cn_dual20_s2_tilt65", "双创20cm两仓偏权突破", "dual20_tilt", 2, atr=2.5),
+    _raw("cn_allmarket_20cm_bonus", "全市场双创加权两仓动量", "all20_bonus", 2, atr=3.0),
+    _ALLMARKET_V2,
+    _raw("cn_largecap_s2_150m", "高流动大中盘两仓突破", "largecap_s2", 2, atr=2.5),
+    next(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2"),
+    _raw("us_resid_reg_5", "美股残差回归趋势与避险停泊", "resid_reg", 5, account_dd=0.20, cooldown=15),
+    _raw("us_ndx100_p60_s4", "纳指100四因子日频精选", "ndx_p60_s4", 4, account_dd=0.20, cooldown=15),
+    _raw("us_high52w_reg_5", "美股52周新高回归趋势", "high52_reg", 5, account_dd=0.20, cooldown=15),
+)
+STRATEGIES = tuple(s for s in HISTORICAL_STRATEGIES if s.key != _ALLMARKET_V2.key) + tuple(
+    s for s in ACTIVE_STRATEGIES if s.raw_db
+)
 SOURCE_IDS = {
     ("cn_dual20_r2_etf", "CN"): "M4_A_4_2",
     ("cn_allmarket_p60_n5", "CN"): "HIST_1020_CN2",

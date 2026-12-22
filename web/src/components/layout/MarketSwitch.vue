@@ -20,6 +20,7 @@ async function setChecked(checked: boolean) {
   // Detail identifiers and dates belong to the previous market.
   const query: LocationQueryRaw = { ...route.query, market: next };
   for (const key of ['tradeDate', 'symbol']) delete query[key];
+  if (route.name === 'factor-library') delete query.factor;
   let path = route.path;
   if (route.name === 'strategies' || route.name === 'strategy-detail') delete query.detail;
   if (route.name === 'strategy-detail') path = '/strategies';

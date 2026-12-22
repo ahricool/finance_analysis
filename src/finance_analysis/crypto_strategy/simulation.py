@@ -591,6 +591,16 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         available_gross = max(D(0), equity * D(FLEX_GROSS_CAP[strategy]) - frozen_units_gross)
         if gross and equity > 0:
             flex_scale = min(D(1), available_gross / (equity * gross))
+        wanted_margin = sum((abs(D(w)) for w in targets.values()), D(0))
+        if wanted_margin and equity > 0:
+            frozen_margin = sum(
+                abs(D(t.profile["flex_units"])) * _trade_mark_price(t) / int(t.profile["leverage"])
+                if t.profile and "flex_units" in t.profile and t.profile.get("leverage")
+                else abs(t.quantity) * _trade_mark_price(t)
+                for t in frozen_trades
+            )
+            available = max(D(0), equity * D(settings["leverage_parameters"]["margin_room"]) - frozen_margin)
+            flex_scale = min(flex_scale, available / (equity * wanted_margin))
         for sym, trade in rebalanceable.items():
             profile = dict(trade.profile or {})
             if sym not in desired_notional or not profile.get("stop_price"):

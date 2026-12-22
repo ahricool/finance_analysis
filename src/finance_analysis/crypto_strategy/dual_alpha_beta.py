@@ -21,6 +21,7 @@ from finance_analysis.crypto_strategy.catalog import (
     CATALOG,
     DUAL_ALPHA_BETA,
     FLEX_GROSS_CAP,
+    MARGIN_ROOM,
     leverage_parameters,
 )
 from finance_analysis.crypto_strategy.dual_specs import ALPHA_SPEC, BETA_SPEC, SLEEVE_SPECS, SleeveSpec
@@ -1463,15 +1464,16 @@ def _adjust_sleeve(sleeves, sleeve_key, symbol, mark, proposed, desired_margin_u
                 own_margin += collateral
             if sym == symbol and level != existing:
                 changing = True
-    cap = FLEX_GROSS_CAP[DUAL_ALPHA_BETA]
-    if changing and (margin > equity or gross > cap * equity):
+    cap = D(FLEX_GROSS_CAP[DUAL_ALPHA_BETA])
+    budget = D(MARGIN_ROOM)
+    if changing and (margin > budget * equity or gross > cap * equity):
         return
     current = _flex_units(pos)
     held = abs(current) * mark
     cost = SLIP_RATE + fee_rate_for(symbol) * (1 + SLIP_RATE)
     desired = abs(desired_margin_units) * level * mark
-    for headroom, limit in ((cap * equity - gross, cap), ((equity - margin) * level, level),
-                            (cap * own_equity - own_gross, cap), ((own_equity - own_margin) * level, level)):
+    for headroom, limit in ((cap * equity - gross, cap), ((budget * equity - margin) * level, budget * level),
+                            (cap * own_equity - own_gross, cap), ((budget * own_equity - own_margin) * level, budget * level)):
         # The fill cost reduces the equity available to support its final notional.
         room = held + headroom / (1 + limit * cost if headroom >= 0 else 1 - limit * cost)
         desired = min(desired, max(D(0), room))
@@ -1481,7 +1483,7 @@ def _adjust_sleeve(sleeves, sleeve_key, symbol, mark, proposed, desired_margin_u
         return
     delta = abs(units) * mark - held
     post_equity = equity - abs(delta) * cost
-    if gross + delta > cap * post_equity + D("1e-12") or margin + delta / level > post_equity + D("1e-12"):
+    if gross + delta > cap * post_equity + D("1e-12") or margin + delta / level > budget * post_equity + D("1e-12"):
         return
     basis = D(pos.get("flex_basis", pos["entry"]))
     pos["flex_basis"] = str(resized_basis(current, units, basis, mark * (1 + side * SLIP_RATE)))

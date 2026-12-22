@@ -3,7 +3,7 @@
 from . import cn_raw as cn
 from . import us_raw as us
 
-ROUND = "2026-12-21-three-markets-4x3"
+ROUND = "2026-12-22-high-cagr-factors"
 RESEARCH_URL = f"https://data.ahri.cool/research/{ROUND}/"
 
 
@@ -15,27 +15,35 @@ def describe(spec, capital):
     stop = "无固定价格止损，按退出规则离场。"
     sizing = f"等权，单笔不超过开盘净值的 {1/spec.slots:.2%}，不调整留仓。"
     if family in cn.ENTRY_BREADTH:
-        dual = family == "dual_s3"
-        r = cn.CAPACITY if dual else cn.ALL_MARKET
-        pool = ("双创 688/300/301" if dual else "cn_trend") + " + cn_index_etf"
+        dual = family == "dual_s3" or family in cn.BREAKOUT
+        r = cn.BREAKOUT.get(family, cn.CAPACITY if dual else cn.ALL_MARKET)
+        pool = ("双创 688/300/301" if family in ("dual_s3", "dual20_tilt") else "cn_trend") + " + cn_index_etf"
         entry = (
             f"股票与回踩 ETF 均要求全市场合格股站上 MA50 比例 ≥ {cn.ENTRY_BREADTH[family]:.0%}，"
             f"广度分母须 MA200 有效、ADV20 ≥ {cn.ALL_MARKET.amount:,} 元。各分支 ADV20 ≥ {r.amount:,} 元。"
             f"ETF 为 RISK_ON 且 Market20 ≥ {r.entry} 时，股票 Trend{r.stock_period} ≥ {r.trend}、"
-            f"RS ≥ {r.rs}，收盘不低于前20日最低价。"
+            f"RS{r.stock_period} ≥ {r.rs}，收盘不低于前20日最低价。"
         )
         exit_rule = f"股票跌破前20日低点或连续 {r.weak_days} 日 ETF 非 RISK_ON 或 Market20 < {r.exit}。"
+        if family in cn.TILTED:
+            sizing = f"同时买入两只股票按 {cn.TILT:.0%}/{1-cn.TILT:.0%} 分配现金，其余按空位平分。"
+        if family == "all20_bonus":
+            entry += f"双创 688/300/301 排序加 {cn.BONUS:g} 分。"
         if dual:
+            median = f"成交额20日中位数 ≥ {r.min_med:,} 元，" if r.min_med else ""
             entry += (
-                f"至少 {cn.MIN_CLOSES} 根日线，成交额20日中位数 ≥ {r.amount:,}，VQ20 ≥ {cn.QUALITY}，突破昨高，"
-                f"按 Trend40 + {cn.R2_WEIGHT:g}×加权R² 排序。最高价距涨停超过 {cn.LIMIT_BUFFER:.1%}。"
+                f"股票至少 {cn.MIN_CLOSES} 根日线，{median}VQ20 ≥ {cn.QUALITY}，收盘突破昨高，"
+                f"按 Trend{r.stock_period} + {r.r2_weight:g}×加权R² 排序。最高价距涨停超过 {cn.LIMIT_BUFFER:.1%}。"
                 f"市场开关关闭且基准 ≤ MA200 时从 {len(cn.PARK_GROUPS)} 只防御 ETF 按轮动分、风险组去重停泊，"
                 f"高于 MA50、绝对趋势合格、不过热且 MA20 乖离在 (0,{cn.PARK_MAX:.0%}]。"
             )
-            exit_rule += (
-                f"股票遇 RISK_OFF 或连续两日广度 < {cn.DUAL_EXIT_BREADTH:.0%} 退出。防御仓过热、"
-                "跌破 MA20 或给股票让位时退出。"
-            )
+            exit_rule += "股票遇 RISK_OFF 立即退出。"
+            if family == "dual_s3":
+                exit_rule += f"连续两日广度 < {cn.DUAL_EXIT_BREADTH:.0%} 退出股票。"
+            else:
+                entry += "各分支 ADV20 只用已报成交额，开盘买卖均按研究涨跌幅边界预留 0.3 个百分点。"
+                exit_rule += f"广度仅限制入场。防御仓持有满 {cn.PARK_MIN_HOLD[family]} 个交易日后，"
+            exit_rule += "防御 ETF 过热或跌破 MA20 退出。止损和为股票让位不受持有期限制。"
         else:
             entry += "股票需 MA200 有效，按 Trend60 降序。"
     elif family in cn.RANK_EXIT:
@@ -59,21 +67,37 @@ def describe(spec, capital):
             exit_rule += "或过热、跌破前20日低点、弱市退出非防御主仓。"
     else:
         p = us.POLICIES[family]
-        weekly = family == "ndx"
-        pool = ("us_nasdaq100" if weekly else "us_sp500") + " + 黄金、长期美债、投资级公司债 ETF"
-        cadence = "周末补仓与复核，每日检查退出" if weekly else "每日补仓，月末复核"
+        research = family in us.HIGH_CAGR
+        universe = "us_nasdaq100" if family in us.WEEKLY_REVIEW else "us_trend" if research else "us_sp500"
+        pool = universe + " + 黄金、长期美债、投资级公司债 ETF"
+        cadence = "每日补仓，月末复核"
+        if family in us.WEEKLY_REVIEW:
+            cadence = "周末补仓与复核，每日检查退出" if family == "ndx" else "每日补仓，每周最后一个交易日复核"
+        ma200 = "个股 MA200 有效即可" if family == "high52_reg" else "个股收盘高于 MA200"
+        ma100 = "不低于" if family == "ndx" else "高于"
         entry = (
-            f"基准高于 MA200，ADV20 ≥ ${p.adv:,}，126日最大绝对涨跌幅 < {p.jump:.0%}，收盘高于 MA200，"
-            + ("不低于" if weekly else "高于")
-            + " MA100。"
+            f"基准高于 MA200，ADV20 ≥ ${p.adv:,}，126日最大绝对涨跌幅 < {p.jump:.0%}，"
+            f"{ma200}，收盘{ma100} MA100。"
         )
+        if research:
+            entry += "趋势池排除 CTVA.US - 科迪华 和 VIX.US - 波动率指数。"
         entry += {
+            "ndx_p60_s4": (
+                "在 us_trend 内先取趋势、相对强度、加权R²、路径质量的60日百分秩之和 × 100 得 P60，"
+                "再选纳指100成分。按 75% × (P60 / 400) + 25% × 趋势池正向 ATR14 占比百分秩排序。"
+            ),
+            "resid_reg": (
+                "126日动量和残差动量均为正。按 75% × 残差动量百分秩 + 25% × 126日回归趋势百分秩排序，"
+                "两项均在入场筛选前按 us_trend 独立排名。"
+            ),
+            "high52_reg": "126日回归趋势为正。按 (收盘价 / 252日最高价) × 126日回归趋势 × 路径质量 / 100 排序。",
             "ndx": "剔除 CTVA.US - 科迪华。按全池趋势、相对强度、加权R²、路径质量60日百分秩等权求和。",
             "residual": "60日年化波动 > 5%，126日动量和残差分均为正。按126日累计对数收益扣除基准贝塔贡献后乘价格趋势R²，贝塔限制在0至2。",
             "quality": "126日涨幅 > 5%，60日涨幅为正。负下行贝塔、Sortino、趋势R² 的126日百分秩按35%、40%、25%加权。",
         }[family]
+        park_gate = "基准低于 MA200 或暂停买股时" if research else "基准未站上 MA200 时"
         entry += (
-            f"基准未站上 MA200 且无股票时，选最多 {us.PARK_SLOTS} 只收盘 > {us.PARK_ENTRY}×MA50、"
+            f"{park_gate}，无股票且现金超过净值 15%，选最多 {us.PARK_SLOTS} 只收盘 > {us.PARK_ENTRY}×MA50、"
             f"60日涨幅 > 1% 的避险 ETF，按动量波动比排序，等分 {us.PARK_DEPLOY:.0%} 现金。"
         )
         exit_rule = (
@@ -84,6 +108,8 @@ def describe(spec, capital):
         sizing = f"新仓按 ATR14 占比中位数除以各自占比，限 0.55–1.45 后连同空位归一化，单仓 ≤ {p.cap:.0%}。"
         if p.corr < 1:
             sizing += f"留仓及同批标的60日收益相关性 > {p.corr} 时跳过。"
+        elif research:
+            sizing += "不设相关性限制。"
         if p.target:
             sizing += f"按 {p.target:.0%} / 基准20日年化波动缩放至45%–100%。"
     if spec.atr:
@@ -93,14 +119,18 @@ def describe(spec, capital):
         )
         exit_rule += "回踩仓在基准失效、Force2转正或跌破EMA50时退出。"
         stop = f"初始及最高收盘跟踪 {spec.atr:g} × ATR14，先检查旧线，只向上移动。"
+        if family in cn.BREAKOUT:
+            stop += f"防御 ETF 使用 {cn.PARK_ATR:g} × ATR14。"
         for threshold, m in cn.MFE.get(family, ()):
             stop += f"主仓峰值盈利 ≥ {threshold:.0%} 后收紧至 {m:g} 倍。"
+    historical = family in ("dual_s3", "core", "wheel", "ndx", "residual", "quality")
+    source_round = "2026-12-21-three-markets-4x3" if historical else ROUND
     metadata = dict(
         strategy_key=spec.key,
         name=spec.name,
         research_id=source,
-        research_round=ROUND,
-        research_url=RESEARCH_URL,
+        research_round=source_round,
+        research_url=RESEARCH_URL.replace(ROUND, source_round),
         category=spec.name,
         direction="纯做多",
         cadence=cadence,
@@ -122,7 +152,12 @@ def describe(spec, capital):
         (
             "research",
             "研究与适配",
-            f"{source} · 自 {spec.observation_start} 独立空仓观察，冻结范围及成本可能与研究不同。",
+            f"{source} · 自 {spec.observation_start} 独立空仓观察。"
+            + (
+                "策略规则与审计原型一致。静态成分存在幸存者偏差，2026 年为回顾性研究。研究单边成本 10bp，模拟零费用。"
+                if family in us.HIGH_CAGR or family in cn.BREAKOUT
+                else "冻结范围及成本可能与研究不同。"
+            ),
         ),
     ]
     return dict(metadata=metadata, rules=[dict(key=k, label=l, text=t) for k, l, t in sections])

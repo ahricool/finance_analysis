@@ -10,6 +10,12 @@ beforeEach(() => {
   auth.currentUser = { uid: 1, username: 'Tester', email: 'test@example.test', role: 'admin', avatarUrl: null };
 });
 describe('market navigation', () => {
+  it('keeps the local contract library market without replacing the shared equity preference', async () => {
+    useMarketStore().setMarket('US');
+    await router.push('/strategies/factors?market=PERP&factor=tsmom_multi');
+    expect(router.currentRoute.value.query).toEqual({ market: 'PERP', factor: 'tsmom_multi' });
+    expect(useMarketStore().market).toBe('US');
+  });
   it('shares explicit links across pages, unrelated routes and legacy redirects', async () => {
     await router.push('/research/quant?market=US');
     expect(useMarketStore().market).toBe('US');

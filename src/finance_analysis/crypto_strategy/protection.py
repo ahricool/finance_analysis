@@ -4,7 +4,7 @@ from finance_analysis.database.models.crypto_simulation import SimulationTrade
 from finance_analysis.paper_trade.strategy import D, MINUTE
 from finance_analysis.paper_trade.strategies import fa_core_multiscale as fa
 
-from .catalog import CORR_SWING, GIVEBACK, TP, TP_FRACTION, TRADFI, TRADFI_CAP, TURTLE, TURTLE_TRAIL
+from .catalog import CORR_SWING, GIVEBACK, TP, TP_FRACTION, TRADFI, TURTLE, TURTLE_TRAIL, config
 
 
 def protected(profile, stage=0):
@@ -80,7 +80,7 @@ def monitor(session, account, trade, strategy, snap, quote, now, levels=None):
     def tighter(value):
         return fa.tighten_stop_price(stop, value, side)
 
-    cap = entry * (1 - side * D(TRADFI_CAP)) if strategy == TRADFI else None
+    cap = entry * (1 - side * D(config(strategy)["max_stop"])) if strategy in (TRADFI, CORR_SWING) else None
     if cap is not None:
         stop = tighter(cap)
     for bar, stamp, opening, high, low in observations(snap, trade.opened, p, now, quote):
