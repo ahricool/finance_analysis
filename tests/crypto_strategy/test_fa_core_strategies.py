@@ -44,7 +44,8 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
 
 
 def test_all_presets_share_unlevered_allocations():
-    assert set(CATALOG) == {"fa_corr_swing_12h_1x", "turtle_border_pyramid_1x", "fa_dual_alpha_beta_1x", "tradfi_trend_recovery_4h_1x"}
+    assert set(CATALOG) == {"perp_gk_exp_ccgk_early_8h_1x", "perp_macro_squeeze_8h_1x", "perp_vchan_semivol_8h_1x",
+                            "fa_corr_swing_12h_1x", "turtle_border_pyramid_1x", "fa_dual_alpha_beta_1x", "tradfi_trend_recovery_4h_1x"}
     for key in CATALOG:
         cfg = config(key)
         assert cfg["strategy_type"] == key and cfg["portfolio"]
@@ -147,10 +148,10 @@ async def test_paper_switch_and_live_observe(monkeypatch):
     with repo.session_scope() as s:
         s.add(LiveAccountSnapshot(payload=view, observed_at=datetime.now(timezone.utc)))
 
-    switch("paper", "fa_dual_alpha_beta_1x", 1)
+    switch("paper", "perp_gk_exp_ccgk_early_8h_1x", 1)
     switch("live", "tradfi_trend_recovery_4h_1x", 1)
     cat = overview()
-    assert cat["selected"] == {"paper": "fa_dual_alpha_beta_1x", "live": "tradfi_trend_recovery_4h_1x"}
+    assert cat["selected"] == {"paper": "perp_gk_exp_ccgk_early_8h_1x", "live": "tradfi_trend_recovery_4h_1x"}
 
     end = (int(datetime.now(timezone.utc).timestamp() * 1000) // (240 * 60_000) + 2) * (240 * 60_000)
     stamp = end + 30_000

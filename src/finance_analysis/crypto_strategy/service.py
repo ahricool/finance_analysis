@@ -94,7 +94,7 @@ def overview():
                 paper=None,
                 live=None,
             )
-            for k, v in CATALOG.items()
+            for k, v in {**ACTIVE_CATALOG, **CATALOG}.items()
         }
         selected = {"paper": None, "live": None}
         for r in session.scalars(select(Period).order_by(Period.id.desc())):

@@ -82,11 +82,13 @@ class InputLoader:
 
     def with_context(self, data, *, raw_db):
         if raw_db:
-            if data.market == "US":
-                from .us_raw import raw_inputs_us
+            from .evolution import scores
+            from .us_raw import raw_inputs_us
 
-                return raw_inputs_us(data)
-            return raw_inputs(data)
+            enriched = raw_inputs_us(data) if data.market == "US" else raw_inputs(data)
+            enriched.trends["evolution"] = scores(data)
+            enriched.provenance.update(formula="2026-12-22-evolution-3markets")
+            return enriched
         if data.safe_etfs and data.etfs:
             etf_ready = sum(bool(data.features.get(c, {}).get("valid")) for c in data.etfs)
             if etf_ready / len(data.etfs) < 0.98:

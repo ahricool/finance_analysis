@@ -1,3 +1,5 @@
+import { createMemoryHistory, createRouter } from 'vue-router';
+import FieldSelect from '@/components/forms/FieldSelect.vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
@@ -31,7 +33,7 @@ describe('绩效分析', () => {
     const report = vi.spyOn(api,'report').mockResolvedValue(result);
     const wrapper = mount(PerformancePage, { global: { plugins: [createPinia()], stubs: { Curves: true } } });
     await flushPromises(); await vi.advanceTimersByTimeAsync(250); await flushPromises();
-    expect(wrapper.text()).toContain('历史回测 · 暂无数据');
+    expect(wrapper.text()).toContain('研究回测 · 暂无数据');
     expect(wrapper.text()).not.toContain('真实交易');
     expect(report.mock.calls[0][0].start).toMatch(/T16:00/);
     await wrapper.get('[data-testid="performance-trades"] tbody button').trigger('click');
@@ -57,6 +59,43 @@ describe('绩效分析', () => {
     await flushPromises(); await vi.advanceTimersByTimeAsync(250); await flushPromises();
     expect(wrapper.text()).toContain(`逐笔成本按${basis}折算`);
     expect(wrapper.text()).toContain(`收益贡献按${basis}逐笔折算后相加`);
+    wrapper.unmount();
+  });
+  it.each(['CN', 'US', 'contract'])('opens full %s research and links to factor attribution', async market => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: {} }] });
+    const factorMarket = market === 'contract' ? 'PERP' : market;
+    await router.push('/strategies/performance?market=' + market + '&key=winner&env=backtest');
+    const range = market === 'contract' ? { start: '2026-01-01', end: '2026-12-09' } : { start: '2022-10-10', end: '2026-12-11' };
+    vi.spyOn(api,'catalog').mockResolvedValue([strategy, { ...strategy, market, key: 'winner', backtest_range: range,
+      research_id: 'R12', research: { cagr_pct: 102.03, maxdd_pct: -24.21, long_cagr_pct: 16.37 },
+      factors: [{ market: factorMarket, name: '回归', formula: 'R²', category: '趋势', key: 'fit' }] }]);
+    const series = result.reports[0]!;
+    const report = vi.spyOn(api,'report').mockResolvedValue({ ...result, reports: [{ ...series, environment: 'backtest',
+      groups: [{ dimension: 'factor_bucket', label: '强信号', count: 1, pnl: 10 } as typeof series.groups[number]],
+      trades: [{ ...series.trades[0]!, factor_bucket: '强信号', entry_score: 1.25 }] }] });
+    const wrapper = mount(PerformancePage, { global: { plugins: [createPinia(), router], stubs: { Curves: true } } });
+    await flushPromises(); await vi.advanceTimersByTimeAsync(250); await flushPromises();
+    expect(report.mock.calls[0]?.[0]).toMatchObject({ market, key: 'winner', environment: 'backtest',
+      start: market === 'contract' ? '2025-12-31T16:00:00.000Z' : '2022-10-09T16:00:00.000Z' });
+    expect(wrapper.text()).toContain('主回测区间');
+    expect(wrapper.text()).toContain('核心因子构成');
+    for (const text of ['R12', '102.03%', '-24.21%', market === 'contract' ? '5 年灵活年化' : '15 年年化']) {
+      expect(wrapper.text()).toContain(text);
+    }
+    if (market !== 'contract') {
+      expect(wrapper.text()).toContain('单边成本 10bp');
+      expect(wrapper.text()).not.toContain('线上模拟零费用');
+      expect(wrapper.text()).toContain('静态成分存在幸存者偏差，2026 年数据仅供回顾');
+    }
+    expect(wrapper.get('a').attributes('href')).toBe('/strategies/factors?market=' + factorMarket + '&factor=fit');
+    const selector = wrapper.findAllComponents(FieldSelect).find(s => s.props('options').some(o => o.value === 'factor_bucket'));
+    selector!.vm.$emit('update:modelValue', 'factor_bucket');
+    await flushPromises();
+    expect(wrapper.text()).toContain('强信号');
+    await wrapper.get('[data-testid="performance-trades"] tbody button').trigger('click');
+    await flushPromises();
+    expect(document.body.textContent).toContain('入场因子分');
+    expect(document.body.textContent).toContain('1.25');
     wrapper.unmount();
   });
   it('sorts the entire dataset first with null last both ways', async () => {

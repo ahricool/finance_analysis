@@ -27,7 +27,11 @@ def _market_exits(family, regime, etf_regime, market_off, benchmark_ok, force_al
 def decide(spec, state, data):
     if spec.raw_db:
         if data.market == "US":
+            from .evolution import US, decide as evolution_decide
             from .us_raw import decide_us
+
+            if spec.family in US:
+                return evolution_decide(spec, state, data)
             return decide_us(spec, state, data)
         from .cn_raw import decide_raw
 
@@ -70,9 +74,7 @@ def decide(spec, state, data):
         for period in (20, 40):
             if period not in data.trends:
                 raise DataNotReady(f"等待{data.day}Trend{period}排名")
-    stock_exits, etf_exits = _market_exits(
-        spec.family, regime, data.etf_regime, market_off, benchmark_ok, force_all
-    )
+    stock_exits, etf_exits = _market_exits(spec.family, regime, data.etf_regime, market_off, benchmark_ok, force_all)
     stock_candidates, etf_candidates = [], []
     rank_pool = []
     for code in (*data.stocks, *data.etfs, *state.get("positions", {})):

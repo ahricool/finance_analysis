@@ -31,26 +31,26 @@ def test_dual_partial_and_lock_survive_replay(side):
     bar = dict(
         timestamp=2 * MINUTE,
         open=100,
-        high=110 if side > 0 else 100,
-        low=90 if side < 0 else 100,
-        close=100 + side * 10,
+        high=115 if side > 0 else 100,
+        low=85 if side < 0 else 100,
+        close=100 + side * 15,
         volume=1,
         turnover=100,
         closed=True,
     )
     args = (state, dual.ALPHA_SPEC, {sym: {"bars": [bar]}}, {}, {}, 3 * MINUTE, SimpleNamespace(realized=D(0)))
     fills = dual._advance_sleeve_stops_and_funding(*args)
-    assert len(fills) == 1 and fills[0].reason == "PARTIAL_TP1" and fills[0].dq == D("-.8") * side
+    assert len(fills) == 1 and fills[0].reason == "PARTIAL_TP1" and fills[0].dq == D("-.6") * side
     assert not dual._advance_sleeve_stops_and_funding(*args)
     pos = state["positions"][sym]
     assert protection.protected(pos) and D(pos["entry"]) == 100
-    assert D(pos["qty"]) == side * D("1.2") and D(pos["flex_units"]) == side * D("3.6")
+    assert D(pos["qty"]) == side * D("1.4") and D(pos["flex_units"]) == side * D("4.2")
     assert D(pos["stop_px"]) == 100 + side * D("1.25")
     assert rebalance_quantity(D(side), D(side * 2), D(100), allow_increase=False) == side
 
 
 @pytest.mark.parametrize("side", [1, -1])
-@pytest.mark.parametrize("key,trigger,lock", [(CORR_SWING, 125, "13.75"), (TURTLE, 130, "3")])
+@pytest.mark.parametrize("key,trigger,lock", [(CORR_SWING, 130, "16.5"), (TURTLE, 130, "3")])
 def test_partial_scales_signed_units_once_and_ratchets(side, key, trigger, lock):
     account = SimpleNamespace(strategy=key, realized=D(0))
     profile = exit_profile(0.10, config(CORR_SWING), 100, signed_quantity=side)
@@ -69,8 +69,8 @@ def test_partial_scales_signed_units_once_and_ratchets(side, key, trigger, lock)
     tick(trigger - 100, 3 * MINUTE)
     tick(trigger - 100, 4 * MINUTE)
     session.add.assert_called_once()
-    assert t.quantity == 6 * side and D(t.profile["flex_units"]) == 18 * side
-    assert t.profile["tp1_done"] and account.realized == 4 * (trigger - 100)
+    assert t.quantity == 7 * side and D(t.profile["flex_units"]) == 21 * side
+    assert t.profile["tp1_done"] and account.realized == 3 * (trigger - 100)
     assert D(t.profile["stop_price"]) == 100 + side * D(lock)
     if key == TURTLE:
         tick(50, 5 * MINUTE)
@@ -141,3 +141,23 @@ def test_partial_records_trigger_quote_separately_from_processing_time(bar):
 def test_funding_empty_hourly_series(monkeypatch):
     monkeypatch.setattr(turtle, "_causal_annualized_funding_series", lambda *args: [])
     assert turtle.funding_7d([], 100 * DAY) == 0.0
+
+
+def test_m27_cap_and_flexible_room():
+    from finance_analysis.crypto_strategy.catalog import TP_FRACTION, TP, DUAL_ALPHA_BETA
+    from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale
+    from finance_analysis.crypto_strategy.execution import check_flexible_budget
+
+    assert TP_FRACTION == .30
+    from finance_analysis.crypto_strategy.evolution import AD402, M01, Y107
+    assert TP == {AD402:(2.5,.30), M01:(2,.30), Y107:(2.5,.30),
+                  DUAL_ALPHA_BETA: (3, .25), CORR_SWING: (3, .25), TURTLE: (3, .30)}
+    for side in (-1, 1):
+        profile = exit_profile(.08, config(CORR_SWING), 100, signed_quantity=side)
+        assert D(profile["stop_price"]) == 100 - 10*side
+        assert D(profile["r_unit"]) == D(".08")
+    assert flexible_weight_scale({"A": dict(weight="1", leverage=2)}, 4) == D(".78")
+    account = dict(totalMarginBalance=100, availableBalance=100)
+    check_flexible_budget(account, D(100), [], "A", 0, 1, 2, D(156), 4)
+    with pytest.raises(ValueError, match="额度"):
+        check_flexible_budget(account, D(100), [], "A", 0, 1, 2, D(157), 4)

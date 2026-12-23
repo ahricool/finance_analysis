@@ -17,6 +17,12 @@ export function researchMetrics(r?: StrategyResearch | null) {
     { label: '固定 1× 年化', value: fixedReturn == null ? '—' : signedValue(fixedReturn) + '%', color: performanceTone(fixedReturn) },
     { label: '固定 1× 最大回撤', value: pct(r.fixed_1x_max_dd_pct), color: drawdownColor },
     { label: '历史最大回撤（灵活 / 固定）', value: [pct(r.historical_max_dd_pct?.flexible), pct(r.historical_max_dd_pct?.fixed_1x)].join(' / '), color: drawdownColor },
+    ...(r.historical_cagr_pct == null ? [] : [
+      { label: '5 年灵活年化', value: pct(r.historical_cagr_pct) },
+      { label: '双倍成本年化', value: pct(r.double_cost_cagr_pct) },
+      { label: '盘中保证金峰值', value: pct(r.intrabar_margin_pct) },
+      { label: '强平次数（主期 / 5 年）', value: [r.flexible_liquidations ?? '—', r.historical_liquidations ?? '—'].join(' / ') },
+    ]),
     { label: '灵活 Sharpe / Calmar', value: pair(r.sharpe, r.calmar) },
     { label: '固定 Sharpe / Calmar', value: pair(r.fixed_1x_sharpe, r.fixed_1x_calmar) },
   ];

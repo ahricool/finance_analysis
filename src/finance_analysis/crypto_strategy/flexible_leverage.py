@@ -52,8 +52,10 @@ def flexible_leverage(
     brake_start=0.05,
     brake_full=0.22,
     brake_floor=0.25,
+    margin_room=None,  # Portfolio constraint applied after single-symbol sizing.
     exchange_max_leverage=20,
     sizing_distance=None,
+    decoupled=False,
 ):
     if not math.isfinite(distance) or distance <= 0:
         return 0
@@ -71,7 +73,7 @@ def flexible_leverage(
     if sizing_distance is not None:
         if not math.isfinite(sizing_distance) or sizing_distance <= 0:
             return 0
-        d = max(d, float(sizing_distance))
+        d = max(0.008 if decoupled else d, float(sizing_distance))
     raw = risk_budget_sl / d * confidence * drawdown_brake(drawdown, brake_start, brake_full, brake_floor)
     return min(ceiling, max(1, int(raw + 0.5)))
 
@@ -88,6 +90,7 @@ def turtle_leverage(
     brake_start=0.04,
     brake_full=0.16,
     brake_floor=0.25,
+    margin_room=None,  # Portfolio constraint applied after single-symbol sizing.
     exchange_max_leverage=20,
 ):
     momentum = 0.8 + 0.4 * min(1.0, abs(channel_strength))
@@ -183,7 +186,13 @@ def realized_corr_mult(
     return math.sqrt(port_var / s_w2)
 
 
-def flexible_weight_scale(targets, cap):
+def flexible_weight_scale(targets, cap, room=None):
+    from .catalog import MARGIN_ROOM
+
     margin = sum(abs(Decimal(t["weight"])) for t in targets.values())
     gross = sum(abs(Decimal(t["weight"])) * int(t.get("leverage", 1)) for t in targets.values())
-    return min(Decimal(1), 1 / margin if margin else Decimal(1), Decimal(cap) / gross if gross else Decimal(1))
+    return min(
+        Decimal(1),
+        Decimal(str(room if room is not None else MARGIN_ROOM)) / margin if margin else Decimal(1),
+        Decimal(str(cap)) / gross if gross else Decimal(1),
+    )

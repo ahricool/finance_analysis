@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { useMarketStore } from '@/stores/marketStore';
 import { fetchLibrary, type Library, type Value } from '@/api/factors';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import { useMarket } from '@/composables/useMarket';
@@ -18,7 +20,22 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 
 const Chart = defineAsyncComponent(() => import('@/components/factors/FactorChart.vue'));
-const { market } = useMarket();
+const route = useRoute();
+const router = useRouter();
+const store = useMarketStore();
+const { market: stockMarket } = useMarket();
+const markets = { CN: 'A 股', US: '美股', PERP: '合约' };
+const market = computed(() => route.query.market === 'PERP' ? 'PERP' : stockMarket.value);
+function changeMarket(next: string) {
+  if (next === market.value) return;
+  if (next === 'CN' || next === 'US') store.setMarket(next);
+  void router.replace({ query: { ...route.query, market: next, factor: undefined } });
+}
+function strategyLink(id: string) {
+  const [market, key] = id.split('/');
+  return { path: '/strategies/performance', query: { market, key, env: 'backtest' } };
+}
+watch(() => route.query.factor, key => focus(typeof key === 'string' ? key : ''));
 const library = shallowRef<Library>();
 const error = shallowRef<ParsedApiError>();
 const loading = ref(false);
@@ -27,6 +44,7 @@ const category = ref('');
 const filter = ref('');
 const selected = ref('');
 const horizon = ref('1');
+const pool = ref('trend');
 const phase = ref<'train' | 'test'>('test');
 const offset = ref(0);
 const record = computed(() => library.value?.record);
@@ -43,8 +61,9 @@ async function load(run?: string, page = 0) {
     if (token !== generation) return;
     library.value = data;
     offset.value = page;
+    pool.value = 'trend';
     horizon.value = String(data.record.plan.horizons[0]);
-    selected.value = '';
+    selected.value = typeof route.query.factor === 'string' ? route.query.factor : '';
     query.value = category.value = filter.value = '';
   } catch (e) {
     if (token === generation) error.value = getParsedApiError(e);
@@ -62,7 +81,8 @@ const rows = computed(() => {
   const items = result.value?.items ?? [];
   const combos = items.filter(f => f.members.length > 1);
   return [...definitions.value.keys(), ...combos.map(x => x.key)].map(key => {
-    const finding = items.find(i => i.key === key);
+    const study = items.find(i => i.key === key);
+    const finding = pool.value === 'ndx' && study?.ndx ? { ...study, ...study.ndx } : study;
     const factor = definitions.value.get(key);
     const metric = finding?.[phase.value].find(m => m.horizon === +horizon.value);
     return { key, finding, factor, metric, category: factor?.category ?? '组合',
@@ -80,6 +100,8 @@ const current = computed(() => table.sorted.find(r => r.key === selected.value) 
 const finding = computed(() => current.value?.finding);
 const metric = computed(() => current.value?.metric);
 const factor = computed(() => current.value?.factor);
+const linkedStrategies = computed(() => (factor.value?.strategies ?? [])
+  .filter(id => id.split('/')[0] === (market.value === 'PERP' ? 'contract' : market.value)));
 const simulation = computed(() => finding.value?.simulation);
 const combos = computed(() => rows.value.filter(r => r.finding?.simulation));
 const metrics = computed(() => {
@@ -102,6 +124,13 @@ function focus(key: string) {
       description="查看因子定义、分期表现和组合验证结果。所有模拟独立记账。"
     >
       <template #actions>
+        <FieldSelect
+          class="w-24"
+          aria-label="因子市场"
+          :model-value="market"
+          :options="Object.entries(markets).map(([value,label]) => ({value,label}))"
+          @update:model-value="changeMarket"
+        />
         <div
           v-if="record"
           class="flex flex-wrap items-center gap-2"
@@ -156,12 +185,12 @@ function focus(key: string) {
       >
         <div class="flex flex-wrap items-center gap-x-5 gap-y-2 font-medium tabular-nums">
           <Badge variant="secondary">
-            {{ market === 'CN' ? 'A 股' : '美股' }} · {{ audit.symbol_count }} 只
+            {{ markets[market] }} · {{ audit.symbol_count }} 只
           </Badge>
           <span>{{ record.plan.start }} 至 {{ audit.last }}</span>
           <span>{{ record.plan.split }} 起验证</span>
           <span>成分覆盖 {{ audit.observed }} / {{ audit.sessions }} 日</span>
-          <span>单边 {{ record.plan.cost }} bp</span>
+          <span>{{ market === 'PERP' ? '分合约费率、滑点与资金费' : '单边 ' + record.plan.cost + ' bp' }}</span>
         </div>
         <p class="mt-2 text-muted-foreground">
           {{ result?.warning }}
@@ -202,6 +231,12 @@ function focus(key: string) {
               v-model="filter"
               aria-label="评价状态"
               :options="[{value:'',label:'全部因子'}, {value:'tested',label:'本轮已评'}, {value:'pending',label:'本轮未评'}, {value:'applicable',label:'本市场适用'}]"
+            />
+            <FieldSelect
+              v-if="result?.items.some(i => i.ndx)"
+              v-model="pool"
+              aria-label="研究样本池"
+              :options="[{value:'trend',label:'美股趋势池'}, {value:'ndx',label:'纳指 100 子集'}]"
             />
             <FieldSelect
               :model-value="phase"
@@ -299,6 +334,20 @@ function focus(key: string) {
                     :key="k"
                   > · {{ k }} = {{ v }}</span>
                 </p>
+                <div
+                  v-if="linkedStrategies.length"
+                  class="flex flex-wrap items-center gap-2"
+                >
+                  <span class="text-xs text-muted-foreground">关联活跃策略 · {{ markets[market] }} ({{ linkedStrategies.length }})</span>
+                  <RouterLink
+                    v-for="id in linkedStrategies"
+                    :key="id"
+                    :to="strategyLink(id)"
+                    class="max-w-full rounded-full bg-muted px-3 py-1 font-mono text-xs break-all hover:text-brand"
+                  >
+                    {{ id.split('/')[1] }}
+                  </RouterLink>
+                </div>
               </div>
               <p v-else>
                 训练期筛选 · 各因子截面 2.5% 双尾缩尾后标准化，等权相加。
@@ -321,7 +370,10 @@ function focus(key: string) {
                 本轮未评价该因子，暂无研究结论。
               </p>
               <template v-else-if="metric">
-                <p class="border-l-2 border-brand pl-3">
+                <p
+                  v-if="pool === 'trend'"
+                  class="border-l-2 border-brand pl-3"
+                >
                   {{ record.plan.horizons[0] }} 日结论 · {{ finding.conclusion }}
                 </p>
                 <dl class="grid grid-cols-2 gap-3 rounded-lg bg-muted/50 p-3 sm:grid-cols-4">
@@ -342,7 +394,8 @@ function focus(key: string) {
                     v-for="(v,k) in metric.regimes"
                     :key="k"
                   > · {{ k }} {{ fmt(v) }}</span><br>
-                  <span v-if="factor?.mode === 'time'">近 20 期历史分位分组，择时取高组多头、低组空头，按时间块评价稳定性。</span>
+                  <span v-if="!combos.length">曲线均匀抽样，ICIR 与正值占比按秩相关统计。择时因子仅报告可定义的指标。</span>
+                  <span v-else-if="factor?.mode === 'time'">近 20 期历史分位分组，择时取高组多头、低组空头，按时间块评价稳定性。</span>
                   <span v-else>多空收益按高组减低组取均值，扣双腿目标换手成本。</span>
                   多日持有期有重叠，未计融券约束。
                 </p>
@@ -379,16 +432,22 @@ function focus(key: string) {
             <div class="grid min-w-0 gap-4 lg:grid-cols-2">
               <section class="min-w-0 rounded-xl border bg-card p-4">
                 <Chart
-                  heading="训练期相关性 · 日截面秩相关均值"
+                  :heading="market === 'US' ? '美股趋势池训练期 · 日截面秩相关均值' : '训练期相关性 · 日截面秩相关均值'"
                   :matrix="result.correlation"
                   :labels="result.correlation.keys.map(name)"
                 />
               </section>
               <section class="space-y-3 text-sm">
                 <h2 class="text-lg font-semibold">
-                  独立模拟验证
+                  {{ combos.length ? '独立模拟验证' : '基准表现' }}
                 </h2>
-                <p class="leading-6 text-muted-foreground">
+                <p v-if="!combos.length">
+                  基准持有收益 · 训练 {{ pct(result.benchmark.train.total) }} · 验证 {{ pct(result.benchmark.test.total) }}
+                </p>
+                <p
+                  v-else
+                  class="leading-6 text-muted-foreground"
+                >
                   收盘评分，次日开盘调至前 20 等权。分段空仓起步，末日开盘清算。验证期同池等权 {{ pct(result.benchmark.test.total) }}。
                 </p>
                 <article
@@ -410,10 +469,16 @@ function focus(key: string) {
                 </article>
               </section>
             </div>
-            <h2 class="font-semibold">
+            <h2
+              v-if="result.correlation.trials.length"
+              class="font-semibold"
+            >
               全部 {{ result.correlation.trials.length }} 对试验
             </h2>
-            <p class="text-sm text-muted-foreground">
+            <p
+              v-if="result.correlation.trials.length"
+              class="text-sm text-muted-foreground"
+            >
               先排除平均绝对秩相关 ≥ 0.5 的组合，再按训练期 {{ record.plan.horizons[0] }} 日 Rank IC 相对更强单因子的增量取前两对，保留负例。
             </p>
             <ul class="grid gap-2 text-sm sm:grid-cols-2 xl:grid-cols-3">

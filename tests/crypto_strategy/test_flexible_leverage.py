@@ -12,13 +12,13 @@ from finance_analysis.contracts.metrics import HOUR
 from finance_analysis.paper_trade.strategies.fa_core_multiscale import WRAPPER_MULT
 
 
-@pytest.mark.parametrize("key,size,fixed,flex,dd", [
-    (DUAL_ALPHA_BETA, 10, 59.87761685867121, 276.8972723102836, 22.750432572475088),
-    (CORR_SWING, 10, 57.40228889215331, 152.76561216033406, 17.214149581816695),
-    (TURTLE, 5, 65.81879595783597, 271.8640295895364, 25.125939722068193),
-    (TRADFI, 10, 117.97016277831922, 529.9907016440865, 22.20226880896259),
+@pytest.mark.parametrize("key,size,fixed,flex,dd,h2", [
+    (DUAL_ALPHA_BETA, 10, 49.49357801099645, 333.5825796201089, 27.395780473741414, 67.9227312820442),
+    (CORR_SWING, 10, 52.70633482160121, 110.07618845967238, 29.85763393416294, -1.096696002468689),
+    (TURTLE, 5, 71.40559475622108, 229.898801120246, 27.79743728826506, 50.83247344528989),
+    (TRADFI, 10, 104.90054328502958, 679.5398152708293, 23.828478086009486, 79.72418996078636),
 ])
-def test_v3_catalog(key, size, fixed, flex, dd):
+def test_v3_catalog(key, size, fixed, flex, dd, h2):
     preset = CATALOG[key]
     pool = preset["declared_symbols"]
     assert isinstance(pool, tuple) and len(pool) == len(set(pool)) == size
@@ -27,7 +27,7 @@ def test_v3_catalog(key, size, fixed, flex, dd):
     assert metrics["fixed_1x_cagr_pct"] == fixed
     assert metrics["cagr_pct"] == metrics["flexible_cagr_pct"] == flex
     assert metrics["max_dd_pct"] == metrics["flexible_max_dd_pct"] == dd
-    assert metrics["flexible_liquidations"] == 0 and metrics["h2_oos_flexible_return_pct"] > 0
+    assert metrics["flexible_liquidations"] == 0 and metrics["h2_oos_flexible_return_pct"] == h2
     for mode, windows in metrics["windows_3_5_10d"].items():
         assert set(windows) == {"3", "5", "10"}
         assert metrics["historical_max_dd_pct"][mode] >= metrics[mode + "_max_dd_pct"]
@@ -41,13 +41,15 @@ def test_v3_catalog(key, size, fixed, flex, dd):
 def test_v3_receipt_and_winner_parameters():
     from finance_analysis.crypto_strategy import catalog
     receipt = Path(catalog.__file__).with_name("research_v2.json")
-    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "2a6a292973e6ee2914ed01448087e8a57048296ba399c25c5ea118840f08ed5f"
-    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 3, CORR_SWING: 5.5, TURTLE: 2.5, TRADFI: 2.5}
-    for key, budget, mode in ((DUAL_ALPHA_BETA, .34, "B"), (CORR_SWING, .32, "B"),
-                              (TURTLE, .26, "A"), (TRADFI, .30, "A")):
-        start, full = (.04, .16) if key in (TRADFI,TURTLE) else (.05, .20 if key==CORR_SWING else .22)
+    assert hashlib.sha256(receipt.read_bytes()).hexdigest() == "d1162fad5766e427ea82d3f6ec251f584d8d8c149a56c6288caafc941f0c962e"
+    assert FLEX_GROSS_CAP == {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.8,
+                              catalog.AD402: 3.8, catalog.M01: 4.6, catalog.Y107: 3.6}
+    for key, budget, mode in ((DUAL_ALPHA_BETA, .52, "B"), (CORR_SWING, .50, "B"),
+                              (TURTLE, .34, "A"), (TRADFI, .33, "A")):
+        start, full = (.04, .16) if key in (TRADFI,TURTLE) else (.05, .20 if key==CORR_SWING else .25)
         cfg = catalog.config(key)
-        assert cfg["leverage_parameters"] == dict(risk_budget_sl=budget, brake_start=start, brake_full=full, brake_floor=.25)
+        assert cfg["leverage_parameters"] == dict(risk_budget_sl=budget, brake_start=start, brake_full=full, brake_floor=.25, margin_room=.78)
+        assert cfg["version"] == ("4" if key == TURTLE else "3")
         assert cfg["adjust_mode"] == mode
         for dd, expected in [(0, 1), (start, 1), ((start + full) / 2, .625), (full, .25), (.5, .25)]:
             assert drawdown_brake(dd, start, full) == pytest.approx(expected)

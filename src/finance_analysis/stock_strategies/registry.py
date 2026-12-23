@@ -78,7 +78,9 @@ class StrategyDefinition:
                 "每日盘后检查：1) 个股收盘跌破 MA20 触发次开盘退出；"
                 "2) 10 日市场分数 < 35 触发全账户清仓（35 ≤ 分数 < 60 期间只持有不新增）。无固定持有期限。"
             )
-            take_profit_text = "不设固定目标价止盈；盈利仓位沿 MA20 趋势延续持有，直至收盘跌破 MA20 或 10 日市场分数 < 35 退出。"
+            take_profit_text = (
+                "不设固定目标价止盈；盈利仓位沿 MA20 趋势延续持有，直至收盘跌破 MA20 或 10 日市场分数 < 35 退出。"
+            )
             summary = f"{market_label}单仓趋势质量策略：严格筛选高路径质量强势股，并用 Trend10 市场分数（≥60 开仓、<35 清仓）控制大盘风险。"
         elif regression:
             entry_text = (
@@ -121,17 +123,19 @@ class StrategyDefinition:
             take_profit_text = "不设固定目标价止盈；通过月末前 2 动量轮动、跌破 MA50 与 ATR3 跟踪线上移动态止盈。"
             summary = f"{market_label}单仓月度动量轮动策略：月末择最强 60 日动量标的入场，每日盘后沿 MA50 与 ATR3 跟踪保护利润。"
         else:
-            entry_text = (
-                "股票与 ETF 共同排名（排除 CTVA.US）：收盘 > MA20 > MA50、收盘 > MA200 且 126 日收益 > 0，按 MA20/MA50 − 1 降序。"
-            )
+            entry_text = "股票与 ETF 共同排名（排除 CTVA.US）：收盘 > MA20 > MA50、收盘 > MA200 且 126 日收益 > 0，按 MA20/MA50 − 1 降序。"
             exit_text = "每日盘后收盘跌破 MA20 触发次开盘退出，无固定持有期限。"
             if eff.atr:
                 take_profit_text = f"不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 或 ATR{eff.atr:g} 移动跟踪线退出。"
             elif self.family == "ma_market":
-                take_profit_text = "不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 或 10 日市场分数 < 40 清仓退出。"
+                take_profit_text = (
+                    "不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 或 10 日市场分数 < 40 清仓退出。"
+                )
             else:
                 take_profit_text = "不设固定目标价止盈；沿 MA20 多头排列持续持有，直至收盘跌破 MA20 退出。"
-            summary = f"{market_label}单仓均线多头排列策略：在长期上升趋势中选取 MA20/MA50 扩张最强的标的持有至跌破 MA20。"
+            summary = (
+                f"{market_label}单仓均线多头排列策略：在长期上升趋势中选取 MA20/MA50 扩张最强的标的持有至跌破 MA20。"
+            )
 
         if self.family == "ma_market":
             entry_text += " 市场开关要求 10 日市场分数 ≥ 65 才允许新增买入（40 ≤ 分数 < 65 仅持有不新增）。"
@@ -141,9 +145,7 @@ class StrategyDefinition:
             entry_text += " 突破确认：股票先取原始前 40 候选，再筛选收盘 > 昨日最高价，列表外不递补；ETF 分支不变。"
             summary = f"{market_label}股票/ETF 混合突破策略：在混合双分支基础上，对股票候选额外要求收盘突破昨日最高价确认动能。"
         if self.breadth:
-            entry_text += (
-                " 广度门控：合格股票站上各自 MA50 的比例 ≥ 40% 才允许新增买入（美股分母限标普 500 成分，A 股使用已同步 cn_trend 池）。"
-            )
+            entry_text += " 广度门控：合格股票站上各自 MA50 的比例 ≥ 40% 才允许新增买入（美股分母限标普 500 成分，A 股使用已同步 cn_trend 池）。"
             exit_text += " 广度清仓：MA50 广度连续两日 < 25% 时触发全账户清仓。"
             summary += " 叠加全市场 MA50 广度开关（≥40% 新增、连续两日 <25% 清仓）过滤系统性杀跌。"
 
@@ -195,7 +197,9 @@ class StrategyDefinition:
                 f"观察起点：不早于 {self.observation_start.isoformat()} 首个交易日空仓启动，历史日线仅作最多 270 交易日指标预热。"
             )
         else:
-            adaptation_parts.append("从模块统一启动日期空仓启动，历史日线仅作最多 270 交易日指标预热，不导入历史研究收益。")
+            adaptation_parts.append(
+                "从模块统一启动日期空仓启动，历史日线仅作最多 270 交易日指标预热，不导入历史研究收益。"
+            )
         if self.family in {"ma", "momentum"}:
             adaptation_parts.append(
                 "仅依赖本地前复权日线指标，不读取 Trend/ETF 市场状态，不请求外部 API；沿用统一流动性过滤与原研究 CTVA.US 排除规则。"
@@ -313,22 +317,48 @@ STRATEGIES = (
         observation_start=date(2026, 10, 23),
     ),
     StrategyDefinition(
-        "cn_dual20_r2_etf", "双创平滑突破＋双层ETF攻防", ("CN",), "dual20", slots=2, atr=3,
-        risk_engine="20261214", raw_db=True, observation_start=date(2026, 12, 15),
+        "cn_dual20_r2_etf",
+        "双创平滑突破＋双层ETF攻防",
+        ("CN",),
+        "dual20",
+        slots=2,
+        atr=3,
+        risk_engine="20261214",
+        raw_db=True,
+        observation_start=date(2026, 12, 15),
     ),
     StrategyDefinition(
-        "cn_allmarket_p60_n5", "全市场5仓长周期趋势轮动", ("CN",), "allmarket", slots=5, atr=3,
-        risk_engine="20261213", raw_db=True, observation_start=date(2026, 12, 15),
+        "cn_allmarket_p60_n5",
+        "全市场5仓长周期趋势轮动",
+        ("CN",),
+        "allmarket",
+        slots=5,
+        atr=3,
+        risk_engine="20261213",
+        raw_db=True,
+        observation_start=date(2026, 12, 15),
     ),
 )
 # Economic input changes start independent states/curves; keep legacy rows untouched.
 STRATEGIES = tuple(
     replace(spec, version="2", observation_start=date(2026, 11, 4))
-    if spec.family in {"trend_quality", "ma_market", "hybrid", "regression", "breadth"} else spec
+    if spec.family in {"trend_quality", "ma_market", "hybrid", "regression", "breadth"}
+    else spec
     for spec in STRATEGIES
 )
 HISTORICAL_STRATEGIES = STRATEGIES
 ROUND_IDS = {
+    "r9x4_fuse": "AA1_03_dual_6040_a20_mh8",
+    "idio_beta_mh": "M2",
+    "amihud_idio_60": "T1",
+    "rvol_accel_idio_126": "Y3_7",
+    "amihud_upvol_60": "AD1_6",
+    "dual20_tilt": "H1_p5_b35_f1_B",
+    "all20_bonus": "H2_s2_w65_b35_A",
+    "largecap_s2": "H4_all_s2_B",
+    "resid_reg": "Resid_reg_5",
+    "ndx_p60_s4": "P60_ndx_4",
+    "high52_reg": "High52_5",
     "allmarket": "CN1_v2_br40",
     "dual_s3": "CN2_dual20_s3_atr25",
     "core": "CN3_csi800_4f_soft97",
@@ -353,8 +383,8 @@ def _raw(key, name, family, slots, **kwargs):
     )
 
 
-_ROUND = (
-    _raw("cn_allmarket_p60_n5", "全市场长周期趋势轮动", "allmarket", 5, version="2", atr=3),
+_ALLMARKET_V2 = _raw("cn_allmarket_p60_n5", "全市场长周期趋势轮动", "allmarket", 5, version="2", atr=3)
+HISTORICAL_STRATEGIES += (
     _raw("cn_dual20_s3_atr25", "双创平滑突破与 ETF 防御", "dual_s3", 3, atr=2.5),
     _raw("cn_csi800_lowvol_core", "中证800低波核心", "core", 8),
     _raw("cn_etf_wheel_100m", "高流动 ETF 攻防轮动", "wheel", 2, atr=2.5),
@@ -362,8 +392,35 @@ _ROUND = (
     _raw("us_sp500_resid_mom", "标普500残差动量", "residual", 8, account_dd=0.20, cooldown=20),
     _raw("us_lowdbeta_quality", "标普500低下行贝塔品质", "quality", 8, account_dd=0.18, cooldown=15),
 )
-STRATEGIES = tuple(s for s in STRATEGIES if s.key != _ROUND[0].key) + _ROUND
-ACTIVE_STRATEGIES = tuple(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2") + _ROUND
+ACTIVE_STRATEGIES = (
+    _raw("cn_dual20_s2_tilt65", "双创20cm两仓偏权突破", "dual20_tilt", 2, atr=2.5),
+    _raw("cn_allmarket_20cm_bonus", "全市场双创加权两仓动量", "all20_bonus", 2, atr=3.0),
+    _raw("cn_dual20_amihud_idio_s2", "双创非流动性与特质波动", "r9x4_fuse", 2, atr=2.0),
+    _ALLMARKET_V2,
+    _raw("us_sp500_idio_beta_s4", "标普500特质波动与上行贝塔", "idio_beta_mh", 4, account_dd=0.18, cooldown=15),
+    _raw("us_ndx_amihud_idio_s4", "纳指100非流动性与特质波动", "amihud_idio_60", 4, account_dd=0.18, cooldown=15),
+    _raw(
+        "us_ndx_rvol_accel_idio_s4", "纳指100量能加速与特质动量", "rvol_accel_idio_126", 4, account_dd=0.18, cooldown=15
+    ),
+    _raw(
+        "us_ndx_amihud_upvol_barbell_s4",
+        "纳指100上行量与宏观ETF杠铃",
+        "amihud_upvol_60",
+        4,
+        account_dd=0.18,
+        cooldown=15,
+    ),
+)
+RETIRED = (
+    _raw("cn_largecap_s2_150m", "高流动大中盘两仓突破", "largecap_s2", 2, atr=2.5),
+    next(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2"),
+    _raw("us_resid_reg_5", "美股残差回归趋势与避险停泊", "resid_reg", 5, account_dd=0.20, cooldown=15),
+    _raw("us_ndx100_p60_s4", "纳指100四因子日频精选", "ndx_p60_s4", 4, account_dd=0.20, cooldown=15),
+    _raw("us_high52w_reg_5", "美股52周新高回归趋势", "high52_reg", 5, account_dd=0.20, cooldown=15),
+)
+STRATEGIES = tuple(s for s in HISTORICAL_STRATEGIES if s.key != _ALLMARKET_V2.key) + tuple(
+    s for s in (*ACTIVE_STRATEGIES, *RETIRED) if s.raw_db
+)
 SOURCE_IDS = {
     ("cn_dual20_r2_etf", "CN"): "M4_A_4_2",
     ("cn_allmarket_p60_n5", "CN"): "HIST_1020_CN2",

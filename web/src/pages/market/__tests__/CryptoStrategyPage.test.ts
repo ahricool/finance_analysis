@@ -20,7 +20,7 @@ it('renders code-owned historical results, detail metadata, and structured rules
       description: '每 12 小时按相关性和风险预算选择最多四个合约',
       backtest: null,
       declared_symbols: ['BTCUSDT', 'SPYUSDT'],
-      research: { windows_3_5_10d: { flexible: windows, fixed_1x: windows }, flexible_avg_leverage: 2.17, flexible_max_leverage: 16, fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 180.52, max_dd_pct: 19.86, sharpe: 2.11, calmar: 9.09, eval_minutes: 720, scope: '相关性波段 12h M02 · 15 个合约' },
+      research: { historical_cagr_pct: 65.94, intrabar_margin_pct: 83.42, flexible_liquidations: 0, historical_liquidations: 0, windows_3_5_10d: { flexible: windows, fixed_1x: windows }, flexible_avg_leverage: 2.17, flexible_max_leverage: 16, fixed_1x_cagr_pct: 25.23, fixed_1x_max_dd_pct: 17.66, cagr_pct: 180.52, max_dd_pct: 19.86, sharpe: 2.11, calmar: 9.09, eval_minutes: 720, scope: '相关性波段 12h M02 · 15 个合约' },
       metadata: {
         strategy_key: 'fa_corr_swing_12h_1x',
         name: 'FA 相关性波段 12h',
@@ -56,6 +56,7 @@ it('renders code-owned historical results, detail metadata, and structured rules
   expect(rows[0].text()).toContain('声明标的池 · 2');
   expect(rows[0].text()).toContain('SPYUSDT');
   expect(rows[0].text()).toContain('2.11');
+  for (const value of ['65.94%', '83.42%', '0 / 0']) expect(rows[0].text()).toContain(value);
   for (const day of [3, 5, 10]) expect(rows[0].text()).toContain(day + '日收益 / 最大回撤');
   expect(rows[0].text()).toContain('2.75% / 1.25%');
   expect(rows[0].text()).toContain('滚动中位 · 20 窗');

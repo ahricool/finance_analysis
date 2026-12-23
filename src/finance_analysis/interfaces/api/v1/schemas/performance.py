@@ -1,5 +1,18 @@
 from datetime import datetime
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class StrategyFactor(BaseModel):
+    key: str
+    name: str
+    category: str
+    market: str
+    formula: str
+
+
+class DateRange(BaseModel):
+    start: str
+    end: str
 
 
 class Strategy(BaseModel):
@@ -7,6 +20,11 @@ class Strategy(BaseModel):
     market: str
     name: str
     symbols: list[str]
+    research_id: str | None = None
+    research: dict[str, float] | None = None
+    core_factors: list[str] = Field(default_factory=list)
+    factors: list[StrategyFactor] = Field(default_factory=list)
+    backtest_range: DateRange | None = None
 
 
 class Trade(BaseModel):
@@ -32,6 +50,8 @@ class Trade(BaseModel):
     entry_reason: str
     exit_reason: str
     regime: str
+    entry_score: float | None = None
+    factor_bucket: str = "未知"
 
 
 class Point(BaseModel):

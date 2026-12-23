@@ -13,6 +13,7 @@ from finance_analysis.crypto_strategy.catalog import (
     TURTLE,
     leverage_parameters,
     FLEX_GROSS_CAP,
+    MARGIN_ROOM,
     FIXED_FLOOR,
     TURTLE_ADD,
     TURTLE_STEP,
@@ -105,9 +106,10 @@ def _room(positions, equity, flex, level, cap, adding, symbol):
         gross += value
         margin += value / lev
     cost = (SLIP_RATE + fee_rate_for(symbol) * (1 + SLIP_RATE)) * D("1.001")
+    budget = D(MARGIN_ROOM) if flex else D(1)
     if adding:
-        return D(".98") * min(cap * equity - gross, (equity - margin) * level)
-    return min((cap * equity - gross) / (1 + cap * cost), (equity - margin) * level / (1 + level * cost))
+        return D(".98") * min(cap * equity - gross, (budget * equity - margin) * level)
+    return min((cap * equity - gross) / (1 + cap * cost), (budget * equity - margin) * level / (1 + budget * level * cost))
 
 
 def _flex_position(t):

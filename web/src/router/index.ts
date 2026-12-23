@@ -235,6 +235,7 @@ router.beforeEach(async (to) => {
 
   if (to.meta.marketScope === 'selectable'
     && (to.query.market !== undefined || to.path.startsWith('/research/quant'))
+    && !(to.name === 'factor-library' && to.query.market === 'PERP')
     && !isAppMarket(to.query.market)) {
     return { path: to.path, query: { ...to.query, market: useMarketStore().market }, hash: to.hash, replace: true };
   }

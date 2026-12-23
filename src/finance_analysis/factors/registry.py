@@ -7,6 +7,9 @@ import re
 import numpy as np
 import pandas as pd
 
+from .high_cagr import register_round
+from .evolution import LABELS, register_evolution
+
 Panel = dict[str, pd.DataFrame]
 MARKETS = ("CN", "US", "CRYPTO", "PERP")
 
@@ -26,6 +29,7 @@ class Factor:
     mode: str = "cross"
     # Number of prior sessions required for an exact incremental update.
     history: Callable | None = None
+    strategies: tuple[str, ...] = ()
 
     def metadata(self):
         return {k: v for k, v in vars(self).items() if k not in ("compute", "history")}
@@ -91,7 +95,7 @@ class Engine:
         if old is not None and spec.history:
             start = max(0, len(old) - spec.history(**params))
         inputs = {k: self._frames[k].iloc[start:].copy() for k in spec.inputs}
-        result = spec.compute(inputs, **params)
+        result = spec.compute(inputs, market=self.market) if key in LABELS else spec.compute(inputs, **params)
         if not result.index.equals(base.index[start:]) or not result.columns.equals(base.columns):
             raise ValueError("factor must preserve both axes")
         if start:
@@ -336,6 +340,11 @@ for key, name, field_name in [
         lambda x, n, k=field_name: x[k].rolling(n).mean(),
         1,
         markets=("PERP",),
+        strategies={
+            "taker": ("contract/fa_dual_alpha_beta_1x", "contract/fa_corr_swing_12h_1x"),
+            "funding": ("contract/fa_dual_alpha_beta_1x", "contract/fa_corr_swing_12h_1x",
+                        "contract/turtle_border_pyramid_1x"),
+        }.get(key, ()),
     )
 _add(
     "absorption",
@@ -371,3 +380,7 @@ _add(
     10,
     markets=("CN", "US"),
 )
+
+register_round(_add, _breadth)
+
+register_evolution(_add)

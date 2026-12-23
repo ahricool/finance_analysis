@@ -7,10 +7,11 @@ from datetime import datetime, UTC, timedelta, time
 from zoneinfo import ZoneInfo
 
 from finance_analysis.core.time import coerce_aware_utc, utc_now
-from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG, DUAL_ALPHA_BETA
+from finance_analysis.crypto_strategy.catalog import ACTIVE_CATALOG, CATALOG, DUAL_ALPHA_BETA, strategy_metadata
 from finance_analysis.database.repositories import performance as repo
 from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, INITIAL_CAPITAL, definition
 from finance_analysis.stocks.display import stock_label
+from finance_analysis.factors.registry import REGISTRY
 from . import backtest, exchange
 from .metrics import Trade, UNKNOWN, calculate
 
@@ -18,14 +19,48 @@ ZONES = {"CN": "Asia/Shanghai", "US": "America/New_York", "options": "America/Ne
 
 
 def catalog():
-    return (
+    strategies = (
         [
-            dict(key=k, market="contract", name=v["name"], symbols=list(v["declared_symbols"]))
+            dict(
+                key=k,
+                market="contract",
+                name=v["name"],
+                research_id=strategy_metadata(k)["research_id"],
+                research=backtest.contract_research(k),
+                symbols=list(v["declared_symbols"]),
+            )
             for k, v in ACTIVE_CATALOG.items()
         ]
-        + [dict(key=s.key, market=m, name=s.name, symbols=[]) for s in ACTIVE_STRATEGIES for m in s.markets]
+        + [
+            dict(
+                key=s.key,
+                market=m,
+                name=s.name,
+                research_id=s.source_id(m),
+                research=backtest.STOCK_RESEARCH[s.key],
+                symbols=[],
+            )
+            for s in ACTIVE_STRATEGIES
+            for m in s.markets
+        ]
         + [dict(key="intraday", market="options", name="日内期权 · 标的模拟", symbols=[])]
     )
+    for item in strategies:
+        market = item["market"]
+        item["backtest_range"] = backtest.range_dates(market) if market != "options" else None
+        item["factors"] = [
+            dict(
+                key=f.key,
+                name=f.name,
+                category=f.category,
+                formula=f.formula,
+                market="PERP" if market == "contract" else market,
+            )
+            for f in REGISTRY.values()
+            if f"{market}/{item['key']}" in f.strategies
+        ]
+        item["core_factors"] = [factor["key"] for factor in item["factors"]]
+    return strategies
 
 
 def instant(stamp):
@@ -128,18 +163,21 @@ def simulated(db, key, start, end, symbol, warnings):
             r.reason or UNKNOWN,
         )
         yield (
-            "simulation",
-            perf.get("version", UNKNOWN),
-            "fixed",
-            None,
-            float(INITIAL_EQUITY),
-            instant(account.started),
-            instant(account.evaluated) + timedelta(milliseconds=1),
-        ), trade
+            (
+                "simulation",
+                perf.get("version", UNKNOWN),
+                "fixed",
+                None,
+                float(INITIAL_EQUITY),
+                instant(account.started),
+                instant(account.evaluated) + timedelta(milliseconds=1),
+            ),
+            trade,
+        )
 
 
 def stocks(db, key, market, start, end, symbol, warnings):
-    spec = definition(key, market, ACTIVE_STRATEGIES)
+    spec = definition(key, market, backtest.LEDGER_STRATEGIES)
     if spec is None:
         raise ValueError("策略或市场不存在")
     days = repo.stock(db, key, market, start, end, version=spec.version)
@@ -170,7 +208,9 @@ def stock_version(days, version, market, start, end, symbol, warnings):
                 continue
             date, buy, moves = prior
             qty = f["quantity"]
-            entry = f["price"] - f["pnl"] / qty
+            fee = f.get("fee", 0) + buy.get("fee", 0)
+            gross = f["pnl"] + fee
+            entry = f["price"] - gross / qty
             if moves:
                 moves.extend([0.0, f["price"] / entry - 1])
             trade = Trade(
@@ -180,7 +220,10 @@ def stock_version(days, version, market, start, end, symbol, warnings):
                 qty,
                 entry,
                 f["price"],
-                f["pnl"],
+                gross,
+                fee=fee if "fee" in f else None,
+                entry_score=buy.get("entry_score"),
+                factor_bucket=buy.get("factor_bucket", UNKNOWN),
                 leverage=1,
                 mfe=max(moves) if moves else None,
                 mae=min(moves) if moves else None,
@@ -235,39 +278,45 @@ def options(db, start, end, symbol, warnings):
 
 
 def sources(db, market, key, start, end, symbol, venues, warnings):
-    if market != "contract":
-        if "simulation" in venues:
-            if market == "options":
-                yield from options(db, start, end, symbol, warnings)
-            else:
-                yield from stocks(db, key, market, start, end, symbol, warnings)
-        return
     for env in venues:
-        if env == "simulation":
+        if env == "backtest":
+            since, until, base = backtest.window(market)
+            source = backtest.ledger_version(market, key)
+            for mode in ("fixed", "flexible") if market == "contract" else ("fixed",):
+                for trade in backtest.history(market, key, mode, start, end, symbol):
+                    yield (env, source, mode, None, base, since, until), trade
+        elif market == "options":
+            yield from options(db, start, end, symbol, warnings)
+        elif market in ("CN", "US"):
+            yield from stocks(db, key, market, start, end, symbol, warnings)
+        elif env == "simulation":
             yield from simulated(db, key, start, end, symbol, warnings)
-        elif env == "backtest":
-            for mode in ("fixed", "flexible"):
-                for trade in backtest.history(key, mode, start, end, symbol):
-                    yield (env, backtest.VERSION, mode, None, 100000.0, backtest.START, backtest.END), trade
         else:
             for period, commands, records, samples in repo.exchange(db, env, key, start, end, symbol):
                 base = float(period.start_equity) if period.start_equity > 0 else None
                 for version, mode, trade in exchange.replay(commands, records, samples, warnings):
                     yield (
-                        env,
-                        version,
-                        mode,
-                        period.id,
-                        base,
-                        coerce_aware_utc(period.started_at),
-                        coerce_aware_utc(period.ended_at) or end,
-                    ), trade
+                        (
+                            env,
+                            version,
+                            mode,
+                            period.id,
+                            base,
+                            coerce_aware_utc(period.started_at),
+                            coerce_aware_utc(period.ended_at) or end,
+                        ),
+                        trade,
+                    )
 
 
 def report(db, *, market, key, start, end, symbol="", environment="all", admin=False):
-    if not any(s["key"] == key and s["market"] == market for s in catalog()):
+    if not (
+        (market == "contract" and key in CATALOG)
+        or (market == "options" and key == "intraday")
+        or definition(key, market, backtest.LEDGER_STRATEGIES)
+    ):
         raise ValueError("策略或市场不存在")
-    venues = ["simulation", "backtest"] if market == "contract" else ["simulation"]
+    venues = ["simulation", "backtest"] if market != "options" else ["simulation"]
     if admin and market == "contract":
         venues.extend(["paper", "live"])
     if environment != "all":
@@ -277,8 +326,9 @@ def report(db, *, market, key, start, end, symbol="", environment="all", admin=F
     if start.utcoffset() is None or end.utcoffset() is None:
         raise ValueError("统计区间需要时区")
     start, end = start.astimezone(UTC), end.astimezone(UTC)
-    if not timedelta(0) < end - start <= timedelta(days=366, hours=1):
-        raise ValueError("请选择不超过 366 天的有效区间")
+    limit = 1830 if environment == "backtest" else 366
+    if not timedelta(0) < end - start <= timedelta(days=limit, hours=1):
+        raise ValueError(f"请选择不超过 {limit} 天的有效区间")
     end = min(end, utc_now())
     warnings = set()
     groups = defaultdict(list)

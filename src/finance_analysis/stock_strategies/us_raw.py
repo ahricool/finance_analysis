@@ -20,7 +20,13 @@ class Policy:
     target: float = 0.0
 
 
+HIGH_CAGR = {"resid_reg", "ndx_p60_s4", "high52_reg"}
+EXCLUDED = {"CTVA.US", "VIX.US"}
+WEEKLY_REVIEW = {"ndx", "ndx_p60_s4"}
 POLICIES = {
+    "resid_reg": Policy(5_000_000, 0.20, 5, 1.0, corr=1.0),
+    "ndx_p60_s4": Policy(5_000_000, 0.20, 10, 1.0, 2, 1.0),
+    "high52_reg": Policy(10_000_000, 0.20, 5, 1.0, corr=1.0),
     "ndx": Policy(5_000_000, 0.20, 12, 0.28, 2, 1.0),
     "residual": Policy(5_000_000, 0.15, 16, 0.25, target=0.18),
     "quality": Policy(20_000_000, 0.15, 16, 0.22),
@@ -83,7 +89,7 @@ def raw_inputs_us(data):
         raise DataNotReady("等待美股基准完整MA200日线")
     fits = {
         c: weighted_log_regression(f["closes"], 60)
-        for c in data.stocks
+        for c in sorted(set(data.stocks) - EXCLUDED)
         if (f := data.features.get(c, {})).get("valid") and len(f["closes"]) >= 61
     }
     pct = (pd.Series({c: t[0] for c, t in fits.items()}, dtype=float).rank() - 1) * 100 / max(1, len(fits) - 1)
@@ -95,30 +101,62 @@ def raw_inputs_us(data):
     p60 = pd.DataFrame.from_dict(factors, orient="index").rank(pct=True).sum(axis=1) * 100
     scores = {
         c: _ols(f, b.get("returns", ()))
-        for c in data.breadth_codes
-        if (f := data.features.get(c, {})).get("valid") and finite(f.get("ma200"))
+        for c in sorted(set(data.breadth_codes).union(data.stocks))
+        if (f := data.features.get(c, {})).get("valid")
     }
     return replace(
         data,
-        trends={60: p60.to_dict(), 126: scores},
+        trends={60: p60.to_dict(), 126: scores, "path": {c: v[3] for c, v in factors.items()}},
         provenance=dict(data.provenance, source="raw_db", formula="US_R3"),
     )
 
 
+def _research_scores(data, family):
+    # Rank each factor independently on the frozen trend pool, before any entry screens.
+    pool = {c: data.features[c] for c in set(data.stocks) - EXCLUDED if data.features.get(c, {}).get("valid")}
+
+    def rank(values):
+        series = pd.Series(values, dtype=float)
+        return series.where(np.isfinite(series)).rank(pct=True)
+
+    if family == "ndx_p60_s4":
+        atr = rank({c: f["atr"] / f["close"] for c, f in pool.items() if finite(f.get("atr")) and f["close"] > 0})
+        p60 = pd.Series(data.trends[60], dtype=float).reindex(atr.index) / 400.0
+        return (0.75 * p60 + 0.25 * atr).reindex(data.nasdaq100_codes).dropna().to_dict()
+    reg = {c: f.get("reg126_r2") for c, f in pool.items()}
+    if family == "resid_reg":
+        residual = {c: data.trends[126].get(c, {}).get("residual") for c in pool}
+        scores = 0.75 * rank(residual) + 0.25 * rank(reg)
+        return {
+            c: score for c, score in scores.dropna().items()
+            if residual[c] > 0 and finite(pool[c].get("mom126")) and pool[c]["mom126"] > 0
+        }
+    return {
+        c: f["high52w_prox"] * reg[c] * data.trends["path"][c] / 100.0
+        for c, f in pool.items()
+        if finite(reg[c]) and reg[c] > 0 and finite(f.get("high52w_prox")) and finite(data.trends["path"].get(c))
+    }
+
+
 def _rank(data, family, policy):
     values = {}
-    ndx = family == "ndx"
-    for c in data.nasdaq100_codes if ndx else data.breadth_codes:
+    research = family in HIGH_CAGR
+    scores = _research_scores(data, family) if research else {}
+    pool = scores if research else data.nasdaq100_codes if family == "ndx" else data.breadth_codes
+    for c in pool:
         f = data.features.get(c, {})
         if not (
             f.get("valid")
             and all(finite(f.get(k)) for k in ("atr", "ma200", "ma100", "max_return", "liquidity"))
             and f["liquidity"] >= policy.adv
-            and f["close"] > f["ma200"]
+            and (family == "high52_reg" or f["close"] > f["ma200"])
             and f["max_return"] < policy.jump
         ):
             continue
-        if ndx:
+        if research:
+            if f["close"] > f["ma100"] and finite(scores[c]):
+                values[c] = scores[c]
+        elif family == "ndx":
             if c != "CTVA.US" and f["close"] >= f["ma100"] and c in data.trends[60]:
                 values[c] = data.trends[60][c]
         elif f["close"] > f["ma100"] and c in data.trends[126] and finite(f.get("mom126")):
@@ -134,7 +172,7 @@ def _rank(data, family, policy):
             .dropna()
             .to_dict()
         )
-    return sorted(values.items(), key=lambda item: (-item[1], item[0]))[:QUEUE]
+    return sorted(values.items(), key=lambda item: (-item[1], item[0]))[:30 if research else QUEUE]
 
 
 def _correlated(a, b, cap):
@@ -153,9 +191,13 @@ def decide_us(spec, state, data):
     b = data.features[data.benchmark]
     on = b["close"] > b["ma200"]
     bad = state["macro_bad"] + 1 if b["close"] < b["ma200"] else 0
-    weekly = spec.family == "ndx"
-    review = data.day.isocalendar()[:2] != data.next_day.isocalendar()[:2] if weekly else data.month_end
-    due = on and (not weekly or review)
+    week_end = data.day.isocalendar()[:2] != data.next_day.isocalendar()[:2]
+    review = week_end if spec.family in WEEKLY_REVIEW else data.month_end
+    if spec.family in HIGH_CAGR:
+        parking = b["close"] < b["ma200"] or state["pause_remaining"] > 0
+    else:
+        parking = not on
+    due = on and not parking and (spec.family != "ndx" or review)
     ranked = _rank(data, spec.family, policy) if due or review else []
     keep = {c for c, _ in ranked[: policy.keep]}
     positions = state["positions"]
@@ -172,6 +214,8 @@ def decide_us(spec, state, data):
             pos["ma100_below"] = pos.get("ma100_below", 0) + 1 if f["close"] < f["ma100"] else 0
             if pos["ma100_below"] >= policy.confirm:
                 reasons.append(f"连续{policy.confirm}日低于MA100")
+        elif spec.family == "ndx_p60_s4":
+            pos["ma100_below"] = 0
         if bad >= 2 and f.get("valid"):
             reasons.append("基准连续两日低于MA200")
         if review and c not in keep:
@@ -180,7 +224,7 @@ def decide_us(spec, state, data):
     if policy.target and finite(b.get("vol20")) and b["vol20"] > 0:
         scale = np.clip(policy.target / b["vol20"], 0.45, 1.0)
     park = []
-    if not on:
+    if parking:
         for c in data.safe_etfs:
             f = data.features.get(c, {})
             if (
@@ -235,7 +279,7 @@ def decide_us(spec, state, data):
             weak_days=bad,
             stock_on=due,
             force_on=False,
-            park_on=not on,
+            park_on=parking,
             cash_only=not candidates,
         ),
     )

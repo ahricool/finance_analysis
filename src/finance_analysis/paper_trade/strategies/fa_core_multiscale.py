@@ -721,7 +721,7 @@ def select_portfolio(
             eff_hold = cur_side * h_sc - wrap_pen
             if eff_hold >= hold_th:
                 side = float(cur_side)
-                rank = max(0.0, eff_hold) + inc_bonus
+                rank = (eff_hold if settings.get("sizing_multiple") else max(0.0, eff_hold)) + inc_bonus
                 strength = max(0.15, eff_hold)
             elif (-cur_side) * e_sc >= entry_th + (0.08 if settings.get("require_hold_align", True) else 0.) and item["allow_entry"] and (not long_only or -cur_side > 0):
                 side = float(-cur_side)
@@ -734,7 +734,8 @@ def select_portfolio(
                 continue
             if long_only and e_sc <= 0.0:
                 continue
-            if abs(e_sc) < entry_th or (abs(h_sc) - wrap_pen) < max(0.14, hold_th + 0.08) or e_sc * h_sc <= 0.0:
+            if abs(e_sc) < entry_th or (not settings.get("sizing_multiple") and
+                    ((abs(h_sc) - wrap_pen) < max(0.14, hold_th + 0.08) or e_sc * h_sc <= 0.0)):
                 continue
             side = 1.0 if e_sc > 0.0 else -1.0
             rank = abs(e_sc)
@@ -765,10 +766,14 @@ def select_portfolio(
         closes = hourly_closes or {}
         vol = [max(.12, item["r_unit"] * math.sqrt(365.25)) for _, _, _, item in chosen]
         raw = [(.75 + .25 * min(strength, 1.)) / v for (_, _, strength, _), v in zip(chosen, vol)]
-        features = {s: {"z_ret": swing_risk._standardized_returns(closes.get(s, {}), end)} for s, *_ in chosen}
+        features = scored if settings.get("sizing_multiple") else {
+            s: {"z_ret": swing_risk._standardized_returns(closes.get(s, {}), end)} for s, *_ in chosen
+        }
         corr = realized_corr_mult(features, [(s, side, sc) for s, side, sc, _ in chosen], raw, .6)
         portfolio_vol = math.sqrt(sum((w * v)**2 for w, v in zip(raw, vol))) * corr
         brake = 1 - .65 * _clip((drawdown - .04) / .18, 0, 1)
+        if settings.get("sizing_multiple"):
+            brake=1.
         scale = settings["target_port_vol"] * brake / max(portfolio_vol, 1e-6)
         weights = [min(max_slot, w * scale) for w in raw]
         gross = 1.
@@ -789,7 +794,8 @@ def select_portfolio(
                 leverages[s] = flexible_leverage(
                     s,
                     distance,
-                    sizing_distance=sizing,
+                    sizing_distance=settings["sizing_multiple"]*item["r_unit"] if settings.get("sizing_multiple") else sizing,
+                    decoupled=bool(settings.get("sizing_multiple")),
                     score=strength,
                     threshold=entry_th,
                     aligned=side * item.get("peer", item.get("macro_score", 0.0) / 100),
@@ -878,7 +884,7 @@ def exit_profile(
     signed_quantity: Decimal | float | None = None,
 ) -> dict[str, str]:
     lo, hi = settings.get("risk_bounds", (.012, .12))
-    ru = decimal(f"{_clip(float(r_unit), lo, hi):.8f}")
+    ru = decimal(r_unit) if settings.get("sizing_multiple") else decimal(f"{_clip(float(r_unit), lo, hi):.8f}")
     sl_r = decimal(settings.get("sl_r", "2.30"))
     t1_trig = decimal(settings.get("t1_trig_r", "2.15"))
     t1_lock = decimal(settings.get("t1_lock_r", "0.35"))
@@ -969,7 +975,7 @@ def anchor_fill_profile(
     return cur
 
 
-def valid_profile(profile: dict | None, *, risk_bounds: tuple[float, float] | None = None) -> bool:
+def valid_profile(profile: dict | None, *, risk_bounds: tuple[float, float | None] | None = None) -> bool:
     if not isinstance(profile, dict):
         return False
     required = ("r_unit", "initial_stop", "tier1_trigger", "tier1_lock", "tier2_trigger", "trail_dist")
@@ -979,8 +985,8 @@ def valid_profile(profile: dict | None, *, risk_bounds: tuple[float, float] | No
         lo, hi = Decimal("0.005"), Decimal("0.15")
         if risk_bounds is not None:
             lo = min(lo, decimal(risk_bounds[0]))
-            hi = max(hi, decimal(risk_bounds[1]))
-        if not (lo <= vals["r_unit"] <= hi):
+            hi = max(hi, decimal(risk_bounds[1])) if risk_bounds[1] is not None else Decimal("Infinity")
+        if not all(v.is_finite() for v in vals.values()) or not (lo <= vals["r_unit"] <= hi):
             return False
         if any(v <= 0 for v in vals.values()):
             return False

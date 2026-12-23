@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.cache import key, read_strategy_minutes
-from finance_analysis.crypto_strategy import dual_alpha_beta, protection, tradfi_trend_recovery, turtle, venue_model
+from finance_analysis.crypto_strategy import dual_alpha_beta, evolution, protection, tradfi_trend_recovery, turtle, venue_model
 from finance_analysis.crypto_strategy.catalog import (
     ACTIVE_CATALOG,
     CATALOG,
@@ -258,7 +258,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
 
     if not valid_quotes and (strategy != TURTLE or not open_trades or in_max_loss):
         # Confirmed bars still carry stop and TP events during a quote outage.
-        if not in_max_loss and strategy in (CORR_SWING, TRADFI):
+        if not in_max_loss and strategy in (CORR_SWING, TRADFI, *evolution.SIGNALS):
             for t in open_trades:
                 if fa_core.valid_profile(t.profile or {}, risk_bounds=settings.get("risk_bounds")):
                     protection.monitor(session, account, t, strategy, snapshots.get(t.symbol, {}), None, now)
@@ -425,6 +425,9 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         candidates = _tradfi_ready_candidates(candidates, end, now)
         if candidates is None:
             return
+    if strategy in evolution.SIGNALS:
+        feats = [f for f in evolution.score(strategy, snapshots, end, declared) if f["symbol"] in candidates]
+        candidates = {}
     for sym, snap in candidates.items():
         if strategy == TRADFI:
             feat = tradfi_trend_recovery.features(sym, snap["hourly"], end)
@@ -448,7 +451,10 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         account.status = "WAITING_BARS"
         return
 
-    scored = {f["symbol"]: f for f in feats} if strategy == TRADFI else fa_core.score_universe(feats, settings)
+    if strategy == TRADFI or strategy in evolution.SIGNALS:
+        scored = {f["symbol"]: f for f in feats}
+    else:
+        scored = fa_core.score_universe(feats, settings)
 
     # Distinguish unscoreable/unquoted open trades (frozen, never false TREND_EXIT) from scoreable ones
     frozen_trades: list[SimulationTrade] = []
@@ -561,6 +567,8 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         return
 
     max_gross = D(str(settings["max_gross_weight"]))
+    if strategy in evolution.SIGNALS:
+        max_gross = D(settings["leverage_parameters"]["margin_room"])
     max_slot = D(str(settings.get("max_slot_weight", "0.45")))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
     frozen_gross = sum((abs(t.quantity) * _trade_mark_price(t) for t in frozen_trades), D(0))
@@ -591,6 +599,16 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         available_gross = max(D(0), equity * D(FLEX_GROSS_CAP[strategy]) - frozen_units_gross)
         if gross and equity > 0:
             flex_scale = min(D(1), available_gross / (equity * gross))
+        wanted_margin = sum((abs(D(w)) for w in targets.values()), D(0))
+        if wanted_margin and equity > 0:
+            frozen_margin = sum(
+                abs(D(t.profile["flex_units"])) * _trade_mark_price(t) / int(t.profile["leverage"])
+                if t.profile and "flex_units" in t.profile and t.profile.get("leverage")
+                else abs(t.quantity) * _trade_mark_price(t)
+                for t in frozen_trades
+            )
+            available = max(D(0), equity * D(settings["leverage_parameters"]["margin_room"]) - frozen_margin)
+            flex_scale = min(flex_scale, available / (equity * wanted_margin))
         for sym, trade in rebalanceable.items():
             profile = dict(trade.profile or {})
             if sym not in desired_notional or not profile.get("stop_price"):
@@ -616,7 +634,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     avail_gross = max(D(0), max_gross * equity - reserved)
     total_desired = sum(desired_notional.values(), D(0))
     gross_scale = min(D(1), avail_gross / total_desired) if total_desired > D(0) else D(0)
-    final_notional = {sym: nav * gross_scale for sym, nav in desired_notional.items()}
+    if strategy in evolution.SIGNALS:
+        # LEAD15 routes in declared order after gross scaling. Remaining margin
+        # is checked per fill, with a reserve for fees and adverse slippage.
+        targets = {s: targets[s] for s in declared if s in targets}
+        final_notional = desired_notional
+    else:
+        final_notional = {sym: nav * gross_scale for sym, nav in desired_notional.items()}
 
     # 3b. Execute TRIMs on same-direction incumbents first (releasing gross exposure & realizing slice PnL)
     for sym, t in list(rebalanceable.items()):
@@ -752,6 +776,9 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             if cl_used.get(cid, 0) >= cluster_cap or (pg > 0 and pg in pg_used):
                 continue
             rem_gross = max(D(0), max_gross * equity - cur_used_gross)
+            if strategy in evolution.SIGNALS:
+                friction = dual_alpha_beta.fee_rate_for(sym) + dual_alpha_beta.SLIP_RATE
+                rem_gross /= 1 + friction * D("1.001")
             notional = min(final_notional[sym], slot_caps[sym] * equity, rem_gross)
             if notional < MIN_TRADE_NOTIONAL:
                 continue
@@ -836,8 +863,8 @@ def _with_directory_status(allocation, eligible):
 def _update_guards(strategy, rows, sleeves, allocation):
     for row in rows:
         guarded = _allocation_guarded(strategy, row, sleeves)
-        for key in ("targets", "flexible_targets"):
-            target = allocation.get(key, {}).get(row.symbol)
+        for section in ("targets", "flexible_targets"):
+            target = allocation.get(section, {}).get(row.symbol)
             if target is None:
                 continue
             if guarded:

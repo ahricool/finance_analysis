@@ -3,17 +3,17 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 
-from finance_analysis.stock_strategies.engine import _atr_multiple, advance, initial_state
+from finance_analysis.stock_strategies.engine import _atr_multiple, advance, executable, initial_state
 from finance_analysis.stock_strategies.features import DataNotReady, indicators
-from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, HISTORICAL_STRATEGIES, definition
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, HISTORICAL_STRATEGIES, STRATEGIES, definition
 from finance_analysis.stock_strategies.signals import decide
 from finance_analysis.stock_strategies.us_raw import _ols, _path, budgets, raw_inputs_us
 
 from .helpers import inputs
-from .test_cn_raw import A, B, ETFS, STOCKS, panel
+from .test_cn_raw import A, B, ETFS, STOCKS, bear, panel
 
 START = date(2026, 12, 22)
-SPECS = {s.family: s for s in ACTIVE_STRATEGIES}
+SPECS = {s.family: s for s in (*HISTORICAL_STRATEGIES, *STRATEGIES, *ACTIVE_STRATEGIES)}
 
 
 def test_active_metadata_and_historical_baseline():
@@ -28,10 +28,12 @@ def test_active_metadata_and_historical_baseline():
                 assert spec == definition(spec.key, market, HISTORICAL_STRATEGIES)
             else:
                 assert spec.observation_start == START and spec.raw_db
-                assert description["metadata"]["research_round"] == "2026-12-21-three-markets-4x3"
+                source = ("2026-12-22-evolution-3markets" if market=="US" or spec.family=="r9x4_fuse"
+                          else "2026-12-22-high-cagr-factors")
+                assert description["metadata"]["research_round"] == source
                 assert (
                     description["metadata"]["research_url"]
-                    == "https://data.ahri.cool/research/2026-12-21-three-markets-4x3/"
+                    == f"https://data.ahri.cool/research/{source}/"
                 )
     assert definition("cn_allmarket_p60_n5", "CN", HISTORICAL_STRATEGIES).version == "1"
     assert SPECS["allmarket"].version == "2"
@@ -49,8 +51,12 @@ def test_breadth_floor_entry_only_and_capacity_dual():
     state["positions"][A] = dict(leg="stock", stop=80)
     state["breadth_bad"] = 1
     result = decide(SPECS["allmarket"], state, data)
-    assert result["candidates"] == [] and result["exits"][A] == []
+    assert result["candidates"] == [] and result["exits"][A] == ["连续两日广度不足"]
     assert decide(SPECS["dual_s3"], state, data)["exits"][A]
+    for family in ("dual20_tilt", "all20_bonus", "largecap_s2"):
+        result = decide(SPECS[family], state, data)
+        assert not result["market"]["stock_on"] and not result["market"]["force_on"]
+        assert result["breadth_bad"] == 0 and result["exits"][A] == []
     data.features[B]["ma50"] = 80
     data.features[A]["liquidity"] = 99_999_999
     result = decide(SPECS["dual_s3"], initial_state(), data)
@@ -307,3 +313,167 @@ def test_cn_breadth_keeps_missing_ma50_out_of_numerator_only():
     result = decide(SPECS["allmarket"], initial_state(), data)
     assert result["breadth_denominator"] == len(STOCKS)
     assert result["breadth"] == (len(STOCKS) - 1) / len(STOCKS)
+
+
+def test_active_roster_excludes_retired_families_and_projects_rules():
+    assert [s.family for s in ACTIVE_STRATEGIES] == [
+        "dual20_tilt", "all20_bonus", "r9x4_fuse", "allmarket",
+        "idio_beta_mh", "amihud_idio_60", "rvol_accel_idio_126", "amihud_upvol_60",
+    ]
+    for family in ("dual_s3", "core", "wheel", "ndx", "residual", "quality"):
+        assert SPECS[family] in HISTORICAL_STRATEGIES and SPECS[family] not in ACTIVE_STRATEGIES
+        spec = SPECS[family]
+        assert definition(spec.key, spec.markets[0], STRATEGIES) is spec
+        assert definition(spec.key, spec.markets[0], ACTIVE_STRATEGIES) is None
+    for family in ("dual20_tilt", "all20_bonus", "largecap_s2"):
+        spec = SPECS[family]
+        rules = {r["key"]: r["text"] for r in spec.describe("CN")["rules"]}
+        assert "连续两日广度" not in rules["exit"]
+        assert ("1.3" in rules["stop_loss"]) == (family != "all20_bonus")
+        assert ("中位数" in rules["entry"]) == (family != "largecap_s2")
+        assert spec.atr == (3.0 if family == "all20_bonus" else 2.5)
+        for peak, multiple in [(113, 1.8), (123, 1.3)]:
+            position = dict(leg="stock", peak=peak, entry_price=100)
+            assert _atr_multiple(spec, position) == (3.0 if family == "all20_bonus" else multiple)
+        assert ("65%" in rules["sizing"]) == (family != "largecap_s2")
+
+
+@pytest.mark.parametrize("family,hold,first", [("dual20_tilt", 5, .65), ("all20_bonus", 5, .65), ("largecap_s2", 5, .5)])
+def test_new_cn_preemption_and_weights(family, hold, first):
+    from finance_analysis.stock_strategies.cn_raw import PARK_MIN_HOLD, preempt
+    from .test_cn_raw import MAIN
+
+    spec = SPECS[family]
+    data = panel(START)
+    if family == "largecap_s2":
+        assert not decide(spec, initial_state(), data)["candidates"]
+        for c in STOCKS:
+            data.features[c].update(liquidity=150e6, median_amount=0)
+            data.trends[60][c]["weighted_r2"] = 0.8 if c == A else 0.1
+            data.trends[40][c]["trend_score"] = 0
+    state, _ = advance(spec, initial_state(), data, START)
+    queue = state["plan"]["candidates"]
+    assert queue[0]["score"] == {"dual20_tilt": 73.5, "all20_bonus": 83.5, "largecap_s2": 76}[family]
+    assert (MAIN in [r["code"] for r in queue]) == (family != "dual20_tilt")
+    state, _ = advance(spec, state, panel(data.next_day), START)
+    assert state["positions"][A]["quantity"] == (5000 if family=="largecap_s2" else int(10000 * first / 1.001))
+    assert PARK_MIN_HOLD[family] == hold
+    for age in (4, 5):
+        pos = {ETFS[0]: dict(leg="park", held_sessions=age, opened_date=START.isoformat())}
+        exits = {ETFS[0]: []}
+        data.rotation[ETFS[0]]["overheated"] = True
+        result = decide(spec, dict(initial_state(), positions=pos), data)
+        assert bool(result["exits"][ETFS[0]]) == (age >= hold)
+        preempt(pos, exits, queue, 2)
+        assert exits[ETFS[0]] == ["防御ETF让位给强势股票"]
+
+
+@pytest.mark.parametrize("family", ["resid_reg", "ndx_p60_s4", "high52_reg"])
+def test_us_daily_rank_paused_park_and_risk(family):
+    spec = SPECS[family]
+    data = us_panel()
+    data.trends["path"] = {"A.US": 90, "B.US": 70}
+    for i, c in enumerate(data.stocks):
+        data.features[c].update(reg126_r2=.4-i*.1, high52w_prox=.95-i*.2, atr=2+i)
+    state = initial_state()
+    picks = decide(spec, state, data)["candidates"]
+    assert [p["code"] for p in picks] == ["A.US", "B.US"]
+    expected = {
+        "resid_reg": [1.0, 0.5],
+        "ndx_p60_s4": [0.75 * 300 / 400 + 0.25 * 0.5, 0.75 * 100 / 400 + 0.25],
+        "high52_reg": [0.95 * 0.4 * 0.9, 0.75 * 0.3 * 0.7],
+    }
+    assert [p["score"] for p in picks] == pytest.approx(expected[family])
+    batch = [dict(p, signal_close=100) for p in picks]
+    np.testing.assert_allclose(budgets(spec, batch, 2, 1000, 1000), [600, 400])
+    state["pause_remaining"] = 15
+    assert [p["code"] for p in decide(spec, state, data)["candidates"]] == ["GLD.US"]
+    state["pause_remaining"] = 0
+    data.features["A.US"]["max_return"] = .2
+    assert [p["code"] for p in decide(spec, state, data)["candidates"]] == ["B.US"]
+    state["positions"]["A.US"] = dict(leg="stock")
+    data.features["A.US"].update(close=69, ma100=70)
+    assert bool(decide(spec, state, data)["exits"]["A.US"]) == (family != "ndx_p60_s4")
+    assert decide(spec, state, data)["exits"]["A.US"]
+
+
+def test_us_percentiles_precede_liquidity_ma_and_index_screens():
+    data = us_panel()
+    data.stocks += ("C.US", "D.US", "CTVA.US")
+    data.features["A.US"].update(reg126_r2=-0.1, vol60=0.01, atr=2, liquidity=5e6)
+    data.features["B.US"].update(reg126_r2=0.4, atr=3, ma100=100)
+    data.features["C.US"] = dict(data.features["A.US"], reg126_r2=0.3, atr=1, liquidity=4e6)
+    data.features["D.US"] = dict(data.features["A.US"], reg126_r2=0.2, atr=4, ma200=np.nan)
+    data.trends[126]["C.US"] = dict(residual=3)
+    data.trends[126]["D.US"] = dict(residual=np.nan)
+    for family, score in [
+        ("resid_reg", 0.75 * 2 / 3 + 0.25 * 1 / 4),
+        ("ndx_p60_s4", 0.75 * 300 / 400 + 0.25 * 2 / 4),
+    ]:
+        picks = decide(SPECS[family], initial_state(), data)["candidates"]
+        assert [p["code"] for p in picks] == ["A.US"]
+        assert picks[0]["score"] == pytest.approx(score)
+        data.features["A.US"]["ma200"] = 100
+        assert not decide(SPECS[family], initial_state(), data)["candidates"]
+        data.features["A.US"]["ma200"] = 60
+
+
+def test_high52_uses_intraday_high_and_requires_ma200_history_only():
+    rows = [dict(date=i, open=100, close=100, high=101, low=99, volume=1e6, amount=1e7) for i in range(253)]
+    rows[0]["high"], rows[1]["high"] = 200, 125
+    assert indicators(rows, range(253), raw_db=True)["high52w_prox"] == pytest.approx(0.8)
+    data = us_panel()
+    data.trends["path"] = {"A.US": 75, "B.US": 90}
+    for c in data.stocks:
+        data.features[c].update(high52w_prox=0.8, reg126_r2=0.5, ma200=110, liquidity=1e7)
+    data.features["B.US"]["liquidity"] -= 1
+    picks = decide(SPECS["high52_reg"], initial_state(), data)["candidates"]
+    assert [p["code"] for p in picks] == ["A.US"] and picks[0]["score"] == pytest.approx(0.3)
+    data.features["A.US"]["ma200"] = np.nan
+    assert not decide(SPECS["high52_reg"], initial_state(), data)["candidates"]
+
+
+@pytest.mark.parametrize("family", ["resid_reg", "high52_reg", "ndx_p60_s4"])
+def test_daily_refill_and_independent_review_calendar(family):
+    data = us_panel()
+    data.trends["path"] = {"A.US": 75}
+    data.features["A.US"].update(high52w_prox=0.8, reg126_r2=0.5)
+    spec = SPECS[family]
+    state = initial_state()
+    state["positions"]["Z.US"] = dict(leg="stock")
+    assert decide(spec, state, data)["candidates"]
+    weekly = family == "ndx_p60_s4"
+    for data.month_end, data.next_day in [(False, START + timedelta(days=6)), (True, START + timedelta(days=1))]:
+        exits = decide(spec, state, data)["exits"]["Z.US"]
+        assert exits == ([f"跌出前{10 if weekly else 5}名"] if weekly != data.month_end else [])
+
+
+def test_research_liquidity_and_limit_buffer_apply_to_both_legs():
+    data = panel(START)
+    data.features[A]["raw_adv20"] = np.nan
+    data.features[B]["high"] = 119.7
+    assert not decide(SPECS["dual20_tilt"], initial_state(), data)["candidates"]
+    assert decide(SPECS["dual_s3"], initial_state(), data)["candidates"][0]["code"] == A
+    bear(data)
+    fund = ETFS[0]
+    data.features[fund]["high"] = 109.7
+    data.features[ETFS[1]]["raw_adv20"] = 1e8 - 1
+    candidates = decide(SPECS["all20_bonus"], initial_state(), data)["candidates"]
+    assert candidates and not set(ETFS[:2]).intersection(item["code"] for item in candidates)
+    for code, gap in [(A, 19.7), (fund, 9.7)]:
+        for side, sign in [("BUY", 1), ("SELL", -1)]:
+            data.features[code]["open"] = 100 + sign * gap
+            assert not executable(data, code, side, strict=True)
+            data.features[code]["open"] -= sign * 0.01
+            assert executable(data, code, side, strict=True)
+
+
+def test_park_atr_exit_precedes_minimum_hold():
+    spec = SPECS["all20_bonus"]
+    data = bear(panel(START))
+    state, _ = advance(spec, initial_state(), data, START)
+    tomorrow = bear(panel(data.next_day))
+    tomorrow.features[ETFS[0]]["close"] = 87
+    state, _ = advance(spec, state, tomorrow, START)
+    assert state["positions"][ETFS[0]]["held_sessions"] == 1
+    assert state["plan"]["exits"][ETFS[0]] == ["收盘跌破此前ATR跟踪线"]
