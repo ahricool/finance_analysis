@@ -250,6 +250,7 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
     monkeypatch.setattr(crypto, "exchange_contracts", catalog)
     api.dependency_overrides[get_db] = session
     api.dependency_overrides[require_admin] = lambda: object()
+    api.dependency_overrides[crypto.require_current_user] = lambda: object()
     with TestClient(api) as client:
         base = "/api/v1/crypto/contracts"
         assert client.get(base + "/search?q=soxl").json() == [{"symbol": "SOXLUSDT", "category": "EQUITY", "underlying_symbol": "SOXL.US"}]
@@ -262,7 +263,11 @@ def test_search_add_duplicate_remove_use_exchange_catalog_and_database(monkeypat
             assert db.get(FuturesContract, "SOXLUSDT").category == "ETF"
             assert db.get(FuturesContract, "SOXLUSDT").underlying_symbol == "SOXL.US"
         alert_pref = base + "/SOXLUSDT/opportunity-alert"
-        assert client.put(alert_pref, json={"enabled": True}).json() == {"enabled": True}
+        assert client.get(alert_pref).json() == {"enabled_kinds": []}
+        assert client.put(alert_pref, json={"enabled": True}).status_code == 422
+        assert client.put(alert_pref, json={"kind": "opening_breakout", "enabled": True}).status_code == 422
+        response = client.put(alert_pref, json={"kind": "trend_recovery", "enabled": True})
+        assert response.json() == {"enabled_kinds": ["trend_recovery"]}
         assert client.get(base + "/SOXLUSDT/forecast").status_code == 404
         assert client.put(base + "/SOXLUSDT/forecast/preference", json={"enabled": True}).status_code == 404
         assert client.delete(base + "/SOXLUSDT").status_code == 204

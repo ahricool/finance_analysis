@@ -118,25 +118,11 @@ async function openAnchor() {
             :row="row"
             section="liquidity"
           />
-          <div
+          <OpportunityAlertSwitch
             v-else
-            class="space-y-4"
-          >
-            <section class="space-y-3 rounded-xl border bg-card p-4">
-              <div>
-                <h3 class="font-semibold">
-                  短线机会
-                </h3>
-                <p class="mt-1 text-xs text-muted-foreground">
-                  按现有跟踪规则推送提醒。
-                </p>
-              </div>
-              <OpportunityAlertSwitch
-                :symbol="row.symbol"
-                contract
-              />
-            </section>
-          </div>
+            :symbol="row.symbol"
+            contract
+          />
         </TabsContent>
       </Tabs>
     </DialogContent>

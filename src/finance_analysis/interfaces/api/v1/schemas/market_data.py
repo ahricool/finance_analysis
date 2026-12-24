@@ -105,8 +105,18 @@ class OpportunityTracking(BaseModel):
     signals: list[OpportunitySignal]
 
 
+AlertKind = Literal[
+    "box_breakout", "box_retest", "trend_recovery", "trend_continuation", "pivot_breakout", "midday_wave_breakout",
+]
+
+
 class OpportunityAlertPreferencePayload(BaseModel):
+    kind: AlertKind
     enabled: bool
+
+
+class OpportunityAlertPreferences(BaseModel):
+    enabled_kinds: list[AlertKind]
 
 
 class OpportunityTrackingResponse(BaseModel):

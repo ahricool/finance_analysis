@@ -184,7 +184,7 @@ def advance(branch, history, settings=None):
         branch["reasons"].append("恢复还需最近5分钟顺向移动至少0.2 ATR、路径效率至少35%")
 
 
-def recoveries(session_bars, visible_from, opening):
+def recoveries(session_bars, visible_from, opening, *, indices=None):
     """Replay recovery identities from the session origin with local price windows.
 
     A predecessor outside the display window still consumed its pullback. Only its
@@ -194,7 +194,8 @@ def recoveries(session_bars, visible_from, opening):
     lineage_available_at = opening
     branches = {}
     archive = []
-    for index, bar in enumerate(session_bars):
+    for index in range(len(session_bars)) if indices is None else indices:
+        bar = session_bars[index]
         # A late revision can change whether an earlier touch consumed this pullback.
         lineage_available_at = max(lineage_available_at, bar.received_at)
         history = session_bars[max(0, index - CONFIG.background):index + 1]

@@ -12,6 +12,7 @@ from finance_analysis.core.time import utc_now
 from finance_analysis.integrations.market_data import MarketDataService
 from finance_analysis.integrations.market_data.config import CN_STREAM_MINUTE_PROVIDERS
 from finance_analysis.integrations.market_data.realtime_state.models import CandleState, MarketEvent, unique_minute_bars
+from finance_analysis.intraday_options.alert_window import stock_minutes
 from finance_analysis.market_stream.config import latest_completed_bar_time, market_trading_date
 from finance_analysis.market_stream.session import display_day, in_session, session_bounds
 from finance_analysis.market_stream.warmup import warmup_bar_starts
@@ -66,6 +67,7 @@ class CnQuoteFeed:
             if cached:
                 state.trading_date = cached[-1].bar_time.astimezone(ZoneInfo("Asia/Shanghai")).date()
                 self.owner.bars_1m[symbol] = deque(cached, maxlen=self.owner.config.bar_limit)
+                self.owner.alert_history[symbol] = stock_minutes(symbol, cached, utc_now())
                 state.bars_count = len(cached)
                 self.owner.current_candles[symbol] = cached[-1]
             self.states[symbol] = state

@@ -48,12 +48,9 @@ describe('unified StockDetailDialog', () => {
   });
   it('preserves legacy stock-driven opening and presents accessible responsive tabs', () => {
     const wrapper = render();
-    const alertSwitch = wrapper.getComponent({ name: 'OpportunityAlertSwitch' });
-    expect(alertSwitch.props('symbol')).toBe(stock.code);
-    expect(alertSwitch.element.compareDocumentPosition(wrapper.get('[role="tablist"]').element)
-      & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(wrapper.findComponent({ name: 'OpportunityAlertSwitch' }).exists()).toBe(false);
     expect(wrapper.text()).toContain('Apple');
-    expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toEqual(['行情', '持仓', '期权', 'Polymarket', '趋势', 'ETF 轮动', '共振', '盘中确认', '量化', '行业']);
+    expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toEqual(['行情', '持仓', '提醒', '期权', 'Polymarket', '趋势', 'ETF 轮动', '共振', '盘中确认', '量化', '行业']);
     expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(wrapper.get('[role="tab"][data-state="active"]').attributes('id'));
     expect(wrapper.get('[data-testid="stock-detail-tabs"]').element.parentElement?.classList.contains('overflow-x-auto')).toBe(true);
     wrapper.unmount();
@@ -109,13 +106,15 @@ describe('unified StockDetailDialog', () => {
     expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toContain('期权');
     expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toContain('龙虎榜');
     expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toContain('行业');
-    const alertSwitch = wrapper.getComponent({ name: 'OpportunityAlertSwitch' });
+    await tab(wrapper, '提醒');
+    expect(wrapper.getComponent({ name: 'OpportunityAlertSwitch' }).props('symbol')).toBe('600519.SH');
     await tab(wrapper, '行业'); expect(wrapper.get('[data-testid="industry-panel"]').text()).toBe('600519.SH');
-    expect(wrapper.getComponent({ name: 'OpportunityAlertSwitch' }).vm).toBe(alertSwitch.vm);
+    expect(wrapper.findComponent({ name: 'OpportunityAlertSwitch' }).exists()).toBe(false);
     await tab(wrapper, '龙虎榜'); expect(wrapper.get('[data-testid="dragon-panel"]').text()).toBe('600519.SH');
     await wrapper.setProps({ stock: { code: '00700.HK', name: '腾讯控股', marketType: 'HK' } }); await flushPromises();
-    expect(alertSwitch.props('symbol')).toBe('00700.HK');
-    expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toEqual(['行情', '持仓', '期权', 'Polymarket', '行业']);
+    await tab(wrapper, '提醒');
+    expect(wrapper.getComponent({ name: 'OpportunityAlertSwitch' }).props('symbol')).toBe('00700.HK');
+    expect(wrapper.findAll('[role="tab"]').map(item => item.text())).toEqual(['行情', '持仓', '提醒', '期权', 'Polymarket', '行业']);
     wrapper.unmount();
   });
   it('loads a quote only when overview is active and prefers a matching supplied quote', async () => {

@@ -84,6 +84,7 @@ class ContractCollector:
         self.minutes = {}
         self.prefix = {}
         self.quotes = {}
+        self.awaiting_quote = {}
         self.funding = {}
         self.daily_current = {}
         self.dirty = set()
@@ -96,6 +97,7 @@ class ContractCollector:
         self.prefix = {}
         self.quotes, self.funding, self.daily_current = {}, {}, {}
         self.dirty.clear()
+        self.awaiting_quote.clear()
         now = now_ms()
         for symbol in symbols:
             mark = await read_json(self.redis, key(symbol, "mark"), None)
@@ -222,7 +224,10 @@ class ContractCollector:
         analyses = {}
         for symbol, kind in dirty:
             if kind == "analysis":
-                analyses[symbol] = sorted(self.minutes[symbol].values(), key=lambda b: b["timestamp"])
+                # The display cache includes the forming minute. Recover the oldest closed slot
+                # from the existing prefix without changing display or strategy cache boundaries.
+                bars = sorted(self.minutes[symbol].values(), key=lambda b: b["timestamp"])
+                analyses[symbol] = bars, tuple(self.prefix.get(symbol, {}).values())
             elif kind == "minute":
                 rows = self.minutes[symbol]
                 p_rows = self.prefix.setdefault(symbol, {})
@@ -258,29 +263,34 @@ class ContractCollector:
                     pipe.set(key(symbol, kind), json.dumps(row), ex=180)
                     writes += 1
         # Freeze all mutable market inputs before yielding to live WS updates.
-        alerts = []
-        for symbol, bars in analyses.items():
-            summary = await asyncio.to_thread(summarize, symbol, bars, now, include_alerts=True)
-            sample = summary.pop("alert_observation") if summary else None
-            pipe.set(key(symbol, "analysis"), json.dumps(summary), ex=120)
-            writes += 1
-            quote = self.quotes.get(symbol)
-            if sample:
-                alerts.append((symbol, sample, quote["timestamp"] if quote else None))
+        async with asyncio.TaskGroup() as group:
+            for symbol, kind in dirty:
+                if kind != "quote" or symbol in analyses or symbol not in self.awaiting_quote:
+                    continue
+                quote = self.quotes[symbol]
+                if 0 <= now - quote["timestamp"] <= MINUTE:
+                    sample = dict(self.awaiting_quote[symbol], price=quote["price"], change_pct=quote["change_pct"])
+                    group.create_task(self.queue_alert(symbol, sample, quote["timestamp"]))
+            for symbol, (bars, prefix) in analyses.items():
+                summary = await asyncio.to_thread(summarize, symbol, bars, now, include_alerts=True, alert_prefix=prefix)
+                sample = summary.pop("alert_observation") if summary else None
+                pipe.set(key(symbol, "analysis"), json.dumps(summary), ex=120)
+                writes += 1
+                if sample:
+                    quote = self.quotes.get(symbol) or {}
+                    sample.update(contract=True, price=quote.get("price"), change_pct=quote.get("change_pct"))
+                    group.create_task(self.queue_alert(symbol, sample, quote.get("timestamp")))
         if self.can_write and not await self.can_write():
             return
         if writes:
             await pipe.execute()
-        async with asyncio.TaskGroup() as group:
-            for symbol, sample, quote_at in alerts:
-                group.create_task(self.queue_alert(symbol, sample, quote_at))
 
     async def queue_alert(self, symbol, sample, quote_at):
         if self.can_write and not await self.can_write():
             return
         try:
             when = datetime.fromtimestamp(quote_at / 1000, UTC) if quote_at is not None else None
-            await queue_observation(self.redis, symbol, sample, when, datetime.now(UTC))
+            await queue_observation(self.redis, symbol, sample, when, datetime.now(UTC), waiting=self.awaiting_quote)
         except RedisError:
             self.dirty.add((symbol, "analysis"))
             logger.warning("USD-M opportunity observation will retry for %s", symbol, exc_info=True)

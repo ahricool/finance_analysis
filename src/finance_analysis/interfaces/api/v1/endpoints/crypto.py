@@ -10,7 +10,9 @@ from anyio import CancelScope
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
-from finance_analysis.interfaces.api.v1.schemas.market_data import OpportunityAlertPreferencePayload
+from finance_analysis.interfaces.api.v1.schemas.market_data import (
+    OpportunityAlertPreferencePayload, OpportunityAlertPreferences,
+)
 from finance_analysis.interfaces.api.v1.schemas.intraday_options_stream import SnapshotStream
 from finance_analysis.contracts.cache import DAY, cached_candles, key, live_snapshot, now_ms, read_json
 from finance_analysis.contracts.underlying import underlying_symbol
@@ -25,7 +27,6 @@ from finance_analysis.interfaces.api.v1.schemas.contracts import ContractFavorit
 from finance_analysis.market_stream.config import MarketStreamConfig
 from finance_analysis.users.auth import COOKIE_NAME, parse_session_uid
 
-from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
 from finance_analysis.database.repositories import opportunity_alert as alert_preferences
 from finance_analysis.database.models.user import User
 
@@ -202,17 +203,17 @@ def require_contract(db, symbol):
 
 
 @router.get("/contracts/{symbol}/opportunity-alert", dependencies=[Depends(require_current_user)])
-def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> OpportunityAlertPreferencePayload:
+def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> OpportunityAlertPreferences:
     require_contract(db, symbol)
-    return OpportunityAlertPreferencePayload(enabled=db.get(OpportunityAlertPreference, symbol) is not None)
+    return OpportunityAlertPreferences(enabled_kinds=alert_preferences.enabled_kinds(db, symbol))
 
 
 @router.put("/contracts/{symbol}/opportunity-alert", dependencies=[Depends(require_admin)])
 def set_opportunity_alert(
     symbol: str, payload: OpportunityAlertPreferencePayload, db: Session = Depends(get_db),
-) -> OpportunityAlertPreferencePayload:
+) -> OpportunityAlertPreferences:
     if db.get(FuturesContract, symbol, with_for_update=True) is None:
         raise HTTPException(404, "合约不存在")
-    alert_preferences.set_enabled(db, symbol, payload.enabled)
+    kinds = alert_preferences.set_kind(db, symbol, payload.kind, payload.enabled)
     db.commit()
-    return payload
+    return OpportunityAlertPreferences(enabled_kinds=kinds)

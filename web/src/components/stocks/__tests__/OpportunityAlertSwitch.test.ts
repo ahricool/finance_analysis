@@ -10,7 +10,7 @@ vi.mock('@/api/index', () => ({ default: { get: vi.fn(), put: vi.fn() } }));
 beforeEach(() => {
   vi.resetAllMocks();
   auth.currentUser.role = 'admin';
-  vi.mocked(apiClient.get).mockResolvedValue({ data: { enabled: false } });
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { enabled_kinds: ['trend_recovery'] } });
 });
 
 it.each([
@@ -19,14 +19,28 @@ it.each([
 ] as const)('persists the alert switch for %s independently of forecast', async (symbol, contract, path) => {
   const wrapper = mount(OpportunityAlertSwitch, { props: { symbol, contract } });
   await flushPromises();
-  const control = wrapper.get('[role="switch"]');
+  const controls = wrapper.findAll('[role="switch"]');
+  expect(controls.map(item => item.attributes('aria-label'))).toEqual([
+    '箱体突破', '突破位回测', '顺势回撤恢复', '趋势延续', '盘中关键位突破', '滚动区间主浪突破',
+  ]);
+  expect(wrapper.text()).not.toContain('短线机会提醒');
+  expect(controls[2]!.attributes('aria-checked')).toBe('true');
+  const control = controls[0]!;
   expect(apiClient.get).toHaveBeenCalledWith(path, { signal: expect.any(AbortSignal) });
   expect(control.attributes('aria-checked')).toBe('false');
-  vi.mocked(apiClient.put).mockResolvedValue({ data: { enabled: true } });
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { enabled_kinds: ['box_breakout', 'trend_recovery'] } });
   await control.trigger('click');
   await flushPromises();
-  expect(apiClient.put).toHaveBeenCalledWith(path, { enabled: true });
+  expect(apiClient.put).toHaveBeenCalledWith(path, { kind: 'box_breakout', enabled: true });
   expect(control.attributes('aria-checked')).toBe('true');
+  expect(controls[2]!.attributes('aria-checked')).toBe('true');
+  expect(controls[1]!.attributes('aria-checked')).toBe('false');
+  vi.mocked(apiClient.put).mockResolvedValue({ data: { enabled_kinds: ['box_breakout'] } });
+  await controls[2]!.trigger('click');
+  await flushPromises();
+  expect(apiClient.put).toHaveBeenLastCalledWith(path, { kind: 'trend_recovery', enabled: false });
+  expect(control.attributes('aria-checked')).toBe('true');
+  expect(controls[2]!.attributes('aria-checked')).toBe('false');
   wrapper.unmount();
 });
 

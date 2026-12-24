@@ -82,7 +82,7 @@ def test_cleanup_postgresql(monkeypatch):
 
 def test_single_head():
     script = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert script.get_heads() == ["0121_tradfi_strategy_key"]
+    assert script.get_heads() == ["0122_opportunity_alert_kinds"]
 
 
 def test_forum_migration_removes_only_delivery_settings(monkeypatch):

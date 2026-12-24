@@ -1,8 +1,10 @@
 """Evaluate the shared intraday rules on rolling closed minutes."""
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import chain
 
 from finance_analysis.integrations.market_data.realtime_state.models import CandleState
+from finance_analysis.intraday_options.alert_window import contract_minutes
 from finance_analysis.intraday_options.opportunity_tracking import observation
 from finance_analysis.intraday_options.opportunities import calculate_opportunities, table_summary
 from finance_analysis.intraday_options.structure import calculate_structure
@@ -13,7 +15,7 @@ from finance_analysis.market_stream.patterns.detector import formal_pattern_stat
 from finance_analysis.market_stream.trend import rolling_ma_trend
 
 
-def summarize(symbol, rows, now_ms, *, include_alerts=False):
+def summarize(symbol, rows, now_ms, *, include_alerts=False, alert_prefix=()):
     now = datetime.fromtimestamp(now_ms / 1000, UTC)
     closed = [r for r in rows if r.get("closed") and r["timestamp"] + 60_000 <= now_ms
               and r.get("received_at_ms", r.get("event_time", 0)) <= now_ms]
@@ -45,8 +47,14 @@ def summarize(symbol, rows, now_ms, *, include_alerts=False):
             break
         start -= 1
     tail = bars[start:]
+    alerts = {}
+    if include_alerts:
+        alerts["alert_observation"] = observation(
+            opportunities, bars, trend, windows, structure=structure,
+            minutes=contract_minutes(chain(alert_prefix, closed), now_ms),
+        )
     return {
-        **({"alert_observation": observation(opportunities, bars, trend, windows)} if include_alerts else {}),
+        **alerts,
         "trend_1m": trend_payload(rolling_ma_trend(tail, symbol, bars[-1].bar_time.date())),
         "pattern_1m": pattern_payload(formal_pattern_state(tail, None, bars[-1].bar_time.date(), PatternConfig())) if tail else None,
         "as_of": int(bars[-1].bar_time.timestamp() * 1000) + 60_000,

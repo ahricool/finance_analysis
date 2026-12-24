@@ -29,7 +29,7 @@ def delete_contract(session: Session, symbol: str) -> bool:
     if open_strategy is not None:
         raise ContractInUseError(f"合约 {target} 在模拟策略 {open_strategy} 中仍有未平仓持仓，请待平仓后再删除")
 
-    opportunity_alert.set_enabled(session, target, False)
+    opportunity_alert.clear_preferences(session, target)
     session.delete(contract)
     return True
 

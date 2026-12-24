@@ -10,8 +10,9 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
 from finance_analysis.database.models.notification import Notification
+from finance_analysis.database.models.stock import Instrument
 from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference as Preference
-from finance_analysis.database.repositories.opportunity_alert import record_batch, set_enabled, tracking_views
+from finance_analysis.database.repositories.opportunity_alert import record_batch, set_kind, tracking_views
 from finance_analysis.intraday_options.opportunity_tracking import alert_candidates, transition
 
 START = datetime(2026, 11, 30, 12, tzinfo=UTC)
@@ -79,14 +80,14 @@ def test_reverse_confirmation_and_stop_are_reported_together():
     assert "触及保护位" in event["exit"]["reason"] and "出现反向形态" in event["exit"]["reason"]
 
 
-def test_batch_tracks_enabled_symbols_without_creating_minute_notifications():
+def test_batch_tracks_enabled_symbols_and_commits_once_per_symbol_and_minute():
     db = create_engine("sqlite://")
-    for table in (Preference, Notification):
+    for table in (Preference, Notification, Instrument):
         table.__table__.create(db)
     symbols = ["AAPL.US", "NVDA.US", "BTCUSDT", "OFF.US"]
     rows = {s: json.dumps(bar(0, [signal(), signal("trend_recovery")])) for s in symbols}
     with Session(db) as session, session.begin():
-        session.add_all(Preference(symbol=s) for s in symbols[:-1])
+        session.add_all(Preference(symbol=s, kind_enabled_at={"box_breakout": None, "trend_recovery": None}) for s in symbols[:-1])
     with Session(db) as session:
         record_batch(session, rows, START)
         assert tracking_views(session)["BTCUSDT"]["stop"] == 99
@@ -99,9 +100,10 @@ def test_batch_tracks_enabled_symbols_without_creating_minute_notifications():
         states = tracking_views(session)
         assert "OFF.US" not in states and states["BTCUSDT"]["stop"] == 99
         assert len(states["AAPL.US"]["signals"]) == 2
-        set_enabled(session, "BTCUSDT", False)
+        set_kind(session, "BTCUSDT", "box_breakout", False)
+        set_kind(session, "BTCUSDT", "trend_recovery", False)
         assert "BTCUSDT" not in tracking_views(session)
-        assert session.scalars(select(Notification)).all() == []
+        assert len(session.scalars(select(Notification)).all()) == 3
 
 
 def test_migration_preserves_existing_optins():
@@ -152,10 +154,10 @@ def test_reenabled_symbol_skips_observations_before_reenable(monkeypatch):
     Preference.__table__.create(db)
     with Session(db) as session, session.begin():
         monkeypatch.setattr(opportunity_alert, "utc_now", lambda: START)
-        set_enabled(session, "AAPL.US", True)
-        set_enabled(session, "AAPL.US", False)
+        set_kind(session, "AAPL.US", "box_breakout", True)
+        set_kind(session, "AAPL.US", "box_breakout", False)
         monkeypatch.setattr(opportunity_alert, "utc_now", lambda: START + timedelta(seconds=3))
-        set_enabled(session, "AAPL.US", True)
+        set_kind(session, "AAPL.US", "box_breakout", True)
         record_batch(session, {"AAPL.US": json.dumps(bar(0, [signal()]))}, START + timedelta(seconds=5))
         assert tracking_views(session)["AAPL.US"]["as_of"] is None
 
@@ -173,16 +175,18 @@ def test_freshness_quote_recovery_and_committed_state_survives_redis_ack_failure
         state, event = transition(state, json.loads(rows["S.US"]))
         if event:
             events.append(event)
+        return [event] if event else []
 
     async def run():
         redis = FakeRedis()
+        pending = asyncio.Queue()
         sample = bar(0, [signal()])
         queue = opportunity_alert.queue_observation
         await queue(redis, "S.US", sample, START, START - timedelta(seconds=2))
-        await opportunity_alert.dispatch_minute(redis, START)
+        await opportunity_alert.dispatch_minute(redis, START, pending)
         assert state is None
         await queue(redis, "S.US", sample, START - timedelta(seconds=61), START)
-        await opportunity_alert.dispatch_minute(redis, START)
+        await opportunity_alert.dispatch_minute(redis, START, pending)
         assert not state["position"] and not events
         await queue(redis, "S.US", sample, START, START + timedelta(seconds=2))
         await queue(redis, "S.US", sample, None, START + timedelta(seconds=2))
@@ -192,14 +196,15 @@ def test_freshness_quote_recovery_and_committed_state_survives_redis_ack_failure
         with monkeypatch.context() as patch:
             patch.setattr(redis, "hdel", fail_ack)
             with pytest.raises(RuntimeError):
-                await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=3))
+                await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=3), pending)
         assert events.pop(0)["action"] == "开始跟踪"
-        await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=5))
+        await opportunity_alert.dispatch_minute(redis, START + timedelta(seconds=5), pending)
+        assert pending.qsize() == 1
         assert not events
         next_minute = START + timedelta(minutes=1)
         received = next_minute + timedelta(minutes=5)
         await queue(redis, "S.US", bar(1, [signal("box_retest", minute=1)], low=98), None, received)
-        await opportunity_alert.dispatch_minute(redis, received)
+        await opportunity_alert.dispatch_minute(redis, received, pending)
         exit_event = events.pop(0)
         assert exit_event["exit"]["reason"] == "触及保护位" and exit_event["exit"]["at"] == at(1)
         assert exit_event["signals"] == []
@@ -225,3 +230,43 @@ def test_assumed_direction_is_the_baseline_even_if_the_entry_background_was_neut
     assert event["action"] == "开始跟踪"
     state, event = transition(state, bar(1, direction="neutral"))
     assert state["position"] is None and event["exit"]["reason"] == "趋势转震荡"
+
+
+def test_late_quote_after_same_close_exit_keeps_risk_priority_and_emits_once():
+    state, _ = transition(None, bar(0, [signal()]))
+    risk, _ = transition(state, bar(1, low=98))
+    latest = bar(1, [signal("pivot_breakout", minute=1)], low=98)
+    recovered, event = transition(risk, latest)
+    assert event["exit"]["reason"] == "触及保护位" and event["signals"] == latest["signals"]
+    assert event["action"] == "风险优先，观察" and not recovered["position"]
+    assert transition(recovered, latest)[1] is None
+
+
+def test_backfill_replays_original_stop_then_tightens_without_looking_ahead():
+    from finance_analysis.intraday_options.alert_window import pack_history
+
+    state, _ = transition(None, bar(0, [signal()]))
+    advanced, _ = transition(state, bar(2, high=103, close=102))
+    assert advanced["position"]["stop"] == 101
+    stamp = int(START.timestamp() // 60)
+    for low, breached in ((99.5, False), (98, True)):
+        now = bar(3, low=101.5, high=103, close=102)
+        now["history_24h"] = pack_history([(stamp+1, low, 100.5, 100), (stamp+2, 99.5, 103, 102),
+                                           (stamp+3, 101.5, 103, 102)])
+        latest, event = transition(advanced, now)
+        if breached:
+            assert latest["position"] is None and event["exit"]["at"] == at(1)
+            assert event["exit"]["stop"] == 99
+        else:
+            assert event is None and latest["position"]["stop"] == 101
+
+
+def test_same_close_revision_detects_breach_before_ratchet_without_duplicate_alert():
+    state, _ = transition(None, bar(0, [signal()]))
+    risk, _ = transition(state, bar(1, high=103, close=102))
+    same, _ = transition(risk, bar(1, high=103, close=102))
+    assert same["position"]["stop"] == 101
+    changed = bar(1, [signal("pivot_breakout", minute=1)], low=98, high=103, close=102)
+    latest, event = transition(risk, changed)
+    assert not latest["position"] and event["action"] == "风险优先，观察"
+    assert transition(latest, changed)[1] is None
