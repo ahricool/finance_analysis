@@ -371,6 +371,10 @@ class PaperRuntime:
             while not self.stop.is_set():
                 sync_started = now_ms()
                 try:
+                    if self.leader:
+                        rules = self.rules if time.monotonic() - self._rules_loaded_at < 600.0 else None
+                        await execution.expedite_close("paper", self.client, self.gate, rules, repo.bind_account)
+                    # Reconcile once, with a cutoff after the last admitted close.
                     view = await self.sync()
                     self.gate.check()
                     if stream is None:
@@ -404,11 +408,12 @@ class PaperRuntime:
                         "DEGRADED" if self.basic_view else "UNAVAILABLE",
                         str(exc) if isinstance(exc, ValueError) and str(exc).isupper() else "RECONCILIATION_FAILED",
                     )
-                await interruptible_read(
+                urgent = await interruptible_read(
                     self.stop, lambda: execution.wait_for_change("paper", self.redis, self.changed, sync_started), 20,
                 )
                 self.changed.clear()
-                await pause(self.stop, 2)
+                if not urgent:
+                    await pause(self.stop, 2)
         finally:
             if stream:
                 if not self.stop.is_set():

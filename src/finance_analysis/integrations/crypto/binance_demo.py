@@ -110,8 +110,8 @@ class DemoClient:
     async def schedule(self):
         return await self.request("GET", "/fapi/v1/tradingSchedule", signed=False)
 
-    async def positions(self):
-        return await self.request("GET", "/fapi/v3/positionRisk")
+    async def positions(self, symbol=None):
+        return await self.request("GET", "/fapi/v3/positionRisk", {"symbol": symbol} if symbol else None)
 
     async def configuration(self):
         return await self.request("GET", "/fapi/v1/accountConfig")

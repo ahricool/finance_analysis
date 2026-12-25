@@ -332,6 +332,10 @@ class LiveMonitor:
             while not self.stop.is_set():
                 sync_started = now_ms()
                 try:
+                    if self.leader:
+                        rules = self.rules if time.monotonic() - self._rules_loaded_at < 600.0 else None
+                        await execution.expedite_close("live", self.reader, self.gate, rules, repo.bind)
+                    # Reconcile once, with a cutoff after the last admitted close.
                     view = await self.sync()
                     self.gate.check()
                     if stream is None:
@@ -367,11 +371,12 @@ class LiveMonitor:
                         ),
                     )
                     logger.warning("Binance Live account synchronization failed")
-                await interruptible_read(
+                urgent = await interruptible_read(
                     self.stop, lambda: execution.wait_for_change("live", self.redis, self.changed, sync_started), 20,
                 )
                 self.changed.clear()
-                await pause(self.stop, 2)
+                if not urgent:
+                    await pause(self.stop, 2)
         finally:
             if stream is not None:
                 if not self.stop.is_set():

@@ -1,7 +1,9 @@
 """Shared venue controls, legacy liquidation recovery and crypto strategy regression tests."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
+from threading import RLock
 from datetime import datetime, timedelta
 from decimal import Decimal
 import importlib.util
@@ -83,9 +85,12 @@ def risk_db(monkeypatch):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
+    # StaticPool shares a single SQLite connection between concurrent symbol workers.
+    connection_lock = RLock()
+
     @contextmanager
     def scope():
-        with factory.begin() as session:
+        with connection_lock, factory.begin() as session:
             yield session
 
     monkeypatch.setattr(paper_repo, "session_scope", scope)
@@ -912,8 +917,13 @@ async def test_confirmed_close_all_then_switch_strategy(risk_db, env, ep, repo, 
         return {**order, "clientOrderId": order["newClientOrderId"], "orderId": "9",
                 "status": "FILLED", "executedQty": order["quantity"]}
 
-    client = SimpleNamespace(cancel_stop=AsyncMock(), cancel=AsyncMock(), submit=AsyncMock(side_effect=fill))
-    leader = SimpleNamespace(renew=AsyncMock(return_value=True))
+    client = SimpleNamespace(
+        sync_clock=AsyncMock(), balances=AsyncMock(return_value=[{"accountAlias": "demo"}]),
+        positions=AsyncMock(return_value=positions),
+        open_orders=AsyncMock(side_effect=lambda algo=False: view["open_algos" if algo else "open_orders"]),
+        cancel_stop=AsyncMock(), cancel=AsyncMock(), submit=AsyncMock(side_effect=fill),
+    )
+    leader = execution.ExecutionGate(SimpleNamespace(renew=AsyncMock(return_value=True)), asyncio.Event())
 
     stale = {**_flat_snapshot(), "sync_started": risk.risk_summary(env)["manual_revision"] - 1}
     assert await execution.run_cycle(env, client, leader, stale, [])
@@ -926,19 +936,17 @@ async def test_confirmed_close_all_then_switch_strategy(risk_db, env, ep, repo, 
         repo.save_snapshot(view)
         return await execution.run_cycle(env, client, leader, view, [_rule(p["symbol"]) for p in positions])
 
-    assert await cycle()
+    bind = paper_repo.bind_account if env == "paper" else live_repo.bind
+    await execution.expedite_close(env, client, leader, [_rule(p["symbol"]) for p in positions], bind)
     client.cancel_stop.assert_awaited_once_with("70")
-    view["open_algos"] = []
-    assert await cycle()
     client.cancel.assert_awaited_once_with("ETHUSDT", "80", False)
-    view["open_orders"] = []
+    assert risk.control_with_risk(env)["liquidating"]
+    submitted = {call.args[0]["symbol"]: call.args[0] for call in client.submit.await_args_list}
     for index, side in enumerate(("SELL", "BUY")):
-        assert await cycle()
-        order = client.submit.await_args.args[0]
-        assert order["symbol"] == positions[index]["symbol"] and order["side"] == side
-        assert order["type"] == "MARKET" and order["reduceOnly"] == "true"
+        order = submitted[positions[index]["symbol"]]
+        assert order["side"] == side and order["type"] == "MARKET" and order["reduceOnly"] == "true"
         assert D(order["quantity"]) == abs(D(positions[index]["positionAmt"]))
-        view["positions"] = positions[index + 1:]
+    view.update(positions=[], open_orders=[], open_algos=[])
     assert not await cycle()
     assert client.submit.await_count == 2
     assert not risk.control_with_risk(env)["liquidating"]
@@ -1219,3 +1227,122 @@ def test_pending_period_continues_without_public_alerts_until_switched(risk_db, 
     notify.assert_not_called()
     assert key not in {item["key"] for item in service.overview()["items"]}
     assert service.switch_history(env)[0]["from_name"] == sim.CATALOG[key]["name"]
+
+
+def _manual_batch(env, symbols):
+    positions = [{"symbol": sym, "positionSide": "BOTH", "positionAmt": "2"} for sym in symbols]
+    view = _flat_snapshot(positions=positions)
+    repo = paper_repo if env == "paper" else live_repo
+    repo.save_snapshot(view)
+    risk.request_close_all(env, 1, datetime.fromisoformat(view["synced_at"]), [(s, "BOTH", D(2)) for s in symbols])
+    gate = execution.ExecutionGate(SimpleNamespace(renew=AsyncMock(return_value=True)), asyncio.Event())
+    client = SimpleNamespace(
+        sync_clock=AsyncMock(), balances=AsyncMock(return_value=[{"accountAlias": "demo"}]),
+        positions=AsyncMock(return_value=positions), open_orders=AsyncMock(return_value=[]),
+        query=AsyncMock(), cancel_stop=AsyncMock(), submit=AsyncMock(),
+    )
+    return client, gate, [_rule(s) for s in symbols], repo.bind_account if env == "paper" else repo.bind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_concurrent_manual_close_tracks_stops_and_rechecks_quantity(risk_db, env):
+    symbols = ["ETHUSDT", "QQQUSDT", "SPYUSDT", "XAUUSDT"]
+    client, gate, rules, bind = _manual_batch(env, symbols)
+    now = utc_now()
+    with risk_db() as session:
+        for symbol in symbols:
+            session.add(ContractExecution(
+                id=symbol, symbol=symbol, action="STOP", status="WORKING", environment=env,
+                payload={"exchange_id": symbol}, created_at=now, updated_at=now,
+            ))
+    algos = [{"symbol": s, "algoId": s, "clientAlgoId": s} for s in symbols]
+    client.open_orders.side_effect = lambda algo=False: algos if algo else []
+    # All four must be in flight together. The normal account/history loop must not run between contracts.
+    barrier = asyncio.Barrier(4)
+
+    async def cancel(symbol):
+        await asyncio.wait_for(barrier.wait(), 3)
+
+    async def query(symbol, client_id, algo):
+        return {"symbol": symbol, "clientAlgoId": client_id, "algoId": symbol, "algoStatus": "CANCELED"}
+
+    async def position(symbol=None):
+        if not symbol:
+            return [{"symbol": sym, "positionAmt": "2"} for sym in symbols]
+        return [] if symbol == "SPYUSDT" else [{"symbol": symbol, "positionAmt": "1"}]
+
+    async def submit(order):
+        assert order["symbol"] != "SPYUSDT" and order["quantity"] == "1"
+        return dict(order, status="FILLED", orderId=7, executedQty="1", clientOrderId=order["newClientOrderId"])
+
+    client.cancel_stop.side_effect = cancel
+    client.query.side_effect = query
+    client.positions.side_effect = position
+    client.submit.side_effect = submit
+    await execution.expedite_close(env, client, gate, rules, bind)
+    assert client.submit.await_count == 3 and not commands.active_commands(env)
+    assert risk.risk_summary(env)["liquidating"]  # still waiting for a complete sync
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("env", ["paper", "live"])
+async def test_manual_batch_uncertain_or_partial_fill_never_resends(risk_db, env):
+    client, gate, rules, bind = _manual_batch(env, ["BTCUSDT", "ETHUSDT"])
+
+    async def submit(order):
+        if order["symbol"] == "BTCUSDT":
+            raise execution.DemoError("NETWORK", uncertain=True)
+        return dict(order, status="PARTIALLY_FILLED", orderId=9, executedQty="1",
+                    clientOrderId=order["newClientOrderId"])
+
+    client.submit.side_effect = submit
+    await execution.expedite_close(env, client, gate, rules, bind)
+    assert {r["status"] for r in commands.active_commands(env)} == {"UNKNOWN", "ACCEPTED"}
+    await execution.expedite_close(env, client, gate, rules, bind)
+    assert client.submit.await_count == 2
+    assert risk.risk_summary(env)["liquidating"]
+
+
+@pytest.mark.asyncio
+async def test_manual_close_checks_binding_and_lease_and_rate_limit(risk_db):
+    client, gate, rules, bind = _manual_batch("live", ["BTCUSDT"])
+    bind("different")
+    with pytest.raises(ValueError, match="ACCOUNT_CHANGED"):
+        await execution.expedite_close("live", client, gate, rules, bind)
+    client.open_orders.assert_not_awaited()
+    client.balances.return_value = [{"accountAlias": "different"}]
+    client.submit.side_effect = execution.LiveReadError(429)
+    with pytest.raises(execution.LiveReadError):
+        await execution.expedite_close("live", client, gate, rules, bind)
+    assert client.submit.await_count == 1
+    gate.leader.renew.return_value = False
+    with pytest.raises(RuntimeError, match="admission failed"):
+        await execution.expedite_close("live", client, gate, rules, bind)
+    assert gate.stop.is_set() and client.submit.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_manual_close_unconfirmed_stop_and_private_wake(risk_db):
+    client, gate, rules, bind = _manual_batch("paper", ["BTCUSDT"])
+    now = utc_now()
+    with risk_db() as session:
+        session.add(ContractExecution(
+            id="stop", symbol="BTCUSDT", action="STOP", environment="paper", status="WORKING",
+            payload={"exchange_id": "8"}, created_at=now, updated_at=now - timedelta(hours=1),
+        ))
+    algo = {"symbol": "BTCUSDT", "algoId": "8", "clientAlgoId": "stop"}
+    client.open_orders.side_effect = lambda algo_order=False: [algo] if algo_order else []
+    client.query.side_effect = execution.DemoError(-2013)
+    await execution.expedite_close("paper", client, gate, rules, bind)
+    client.submit.assert_not_called()
+    assert commands.active_commands("paper")[0]["status"] == "CANCELING"
+    # An old WORKING timestamp must not consume the cancel reconciliation grace period.
+    await execution.expedite_close("paper", client, gate, rules, bind)
+    assert client.cancel_stop.await_count == 1
+    client.submit.assert_not_called()
+    changed = asyncio.Event()
+    changed.set()
+    store = SimpleNamespace(get=AsyncMock(side_effect=[b"101", b"99"]))
+    assert await execution.wait_for_change("paper", store, changed, 100)
+    assert not await execution.wait_for_change("paper", store, changed, 100)

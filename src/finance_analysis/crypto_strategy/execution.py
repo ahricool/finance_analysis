@@ -1,4 +1,4 @@
-"""Execute one committed portfolio across venues, reconciling each write before any subsequent order."""
+"""Execute portfolio orders across venues. Independent manual exits can run concurrently by symbol."""
 import asyncio
 import logging
 import time
@@ -7,10 +7,13 @@ from decimal import ROUND_CEILING, ROUND_FLOOR
 
 from redis.exceptions import RedisError
 
+from finance_analysis.core.shutdown import join_owned
+from finance_analysis.core.time import utc_isoformat, utc_now
 from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP, MARGIN_ROOM, leverage_parameters
 from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, rebalance_quantity, safety_ceiling, symbol_cap
 from finance_analysis.crypto_strategy.leverage import exchange_leverages
+from finance_analysis.integrations.crypto.account_records import usdt_perpetual_symbols
 from finance_analysis.integrations.crypto.binance_demo import DemoError
 from finance_analysis.integrations.crypto.binance_live import LiveReadError
 from finance_analysis.paper_trade.strategy import D, contract_rule, filters, sized_quantity, validate_order
@@ -20,6 +23,7 @@ EXCHANGE_ERRORS = (DemoError, LiveReadError)
 STOP_REPLACE_MIN_DIFF = D("0.002")
 STOP_REPLACE_MARK_BUFFER = D("0.0015")
 MISSING_ORDER_GRACE_MS = 60_000
+CLOSE_CONCURRENCY = 4
 
 
 class Stopping(Exception):
@@ -78,15 +82,18 @@ def millis():
 
 async def wait_for_change(env, redis, changed, sync_started):
     """Wake an idle account loop on a private event or a new admin request."""
-    while not changed.is_set():
+    while True:
         try:
-            await asyncio.wait_for(changed.wait(), timeout=1)
+            await asyncio.wait_for(changed.wait(), timeout=0.5)
         except TimeoutError:
-            try:
-                if int(await redis.get(risk.wake_key(env)) or 0) > sync_started:
-                    return
-            except (RedisError, TimeoutError, ValueError):
-                return await changed.wait()
+            pass
+        try:
+            if int(await redis.get(risk.wake_key(env)) or 0) >= sync_started:
+                return True
+        except (RedisError, TimeoutError, ValueError, TypeError):
+            await changed.wait()
+        if changed.is_set():
+            return False
 
 
 def position_amount(positions, symbol):
@@ -380,6 +387,10 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
             await asyncio.to_thread(risk.complete_liquidation, env, risk.parse_equity(view))
         return False
 
+    return await _submit_liquidation(env, client, leader, held, rules, locked, risk_state)
+
+
+async def _submit_liquidation(env, client, leader, held, rules, locked, risk_state):
     trigger_iso = risk_state.get("triggered_at") or risk_state.get("risk_updated_at")
     trigger_tag = int(datetime.fromisoformat(trigger_iso).timestamp() * 1000) if trigger_iso else millis()
     trigger_tag = risk_state.get("manual_revision", trigger_tag)
@@ -421,12 +432,95 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
             await asyncio.to_thread(
                 commands.transition, env, key, "UNKNOWN" if exc.uncertain else "FAILED", str(exc)
             )
+            if risk_state.get("manual_revision") and exc.code in {418, 429, -1003}:
+                raise
         except ValueError as exc:
             await asyncio.to_thread(commands.transition, env, key, "FAILED", str(exc))
         else:
             await record_order(env, {"id": key, "symbol": symbol}, result)
         return True
     return False
+
+
+async def expedite_close(env, client, leader, rules, bind_account):
+    """Run a bounded manual exit before history reconciliation. Only a full sync can declare flat."""
+    state = await asyncio.to_thread(risk.risk_summary, env)
+    if not state.get("manual_revision") or state["manual_revision"] > millis():
+        return
+    leader.check()
+    await client.sync_clock()
+    balances = await client.balances()
+    alias = next((b["accountAlias"] for b in balances if b.get("accountAlias")), None)
+    await asyncio.to_thread(bind_account, alias)
+    leader.check()
+    rules = rules or await client.rules()
+    supported = usdt_perpetual_symbols(rules)
+    started = millis()
+    # Finish the order reads before sizing. A stop may have filled during the previous sync.
+    orders = await client.open_orders()
+    leader.check()
+    algos = await client.open_orders(True)
+    leader.check()
+    positions = risk.non_zero_positions(await client.positions())
+    pending = await asyncio.to_thread(commands.active_commands, env)
+    locked = {r["symbol"] for r in pending if r["action"] != "LEVERAGE" and r["status"] != "WORKING"}
+    stops = {r["id"]: r for r in pending if r["action"] == "STOP" and r["status"] == "WORKING"}
+    opened = {(a["symbol"], a.get("clientAlgoId")) for a in algos}
+    # A missing stop could have spawned a child order. Reconcile it before touching that contract.
+    locked.update(r["symbol"] for key, r in stops.items() if (r["symbol"], key) not in opened)
+    symbols = sorted(({r["symbol"] for r in positions + orders + algos} & supported) - locked)
+
+    async def close_symbol(symbol):
+        # Keep protective stops until ordinary orders can no longer change exposure.
+        refreshed = False
+        for order in orders:
+            if order["symbol"] != symbol:
+                continue
+            if not await leader.renew():
+                return
+            await client.cancel(symbol, str(order["orderId"]), False)
+            refreshed = True
+        for algo in algos:
+            if algo["symbol"] != symbol:
+                continue
+            stop = stops.get(algo.get("clientAlgoId"))
+            if stop:
+                expected = stop["payload"].get("exchange_id")
+                if stop["symbol"] != symbol or (expected and str(expected) != str(algo["algoId"])):
+                    return
+                if not await _claim(leader, commands.claim_stop_cancel, env, stop["id"]):
+                    return
+            if not await _admit_claimed(leader, env, stop["id"] if stop else None):
+                return
+            await client.cancel_stop(str(algo["algoId"]))
+            refreshed = True
+            if stop:
+                # Resolve actualOrderId too. A cancel acknowledgement alone is not proof of cancellation.
+                canceling = {**stop, "status": "CANCELING", "updated_at": utc_isoformat(utc_now())}
+                await reconcile_stop(env, client, canceling, {"open_algos": []})
+                if any(r["symbol"] == symbol and r["action"] == "STOP" and r["id"] == stop["id"]
+                       for r in await asyncio.to_thread(commands.active_commands, env)):
+                    return
+        leader.check()
+        latest = positions
+        if refreshed or millis() - started > 5000:
+            latest = risk.non_zero_positions(await client.positions(symbol))
+        held = [p for p in latest if p["symbol"] == symbol]
+        if held:
+            await _submit_liquidation(env, client, leader, held, rules, set(), state)
+
+    # Drain each wave before propagating errors. Never abandon an admitted exchange write.
+    for offset in range(0, len(symbols), CLOSE_CONCURRENCY):
+        leader.check()
+        if millis() - started > 90_000:
+            break
+        chunk = symbols[offset:offset + CLOSE_CONCURRENCY]
+        results = await join_owned(asyncio.gather(*(close_symbol(s) for s in chunk), return_exceptions=True))
+        for symbol, result in zip(chunk, results, strict=True):
+            if isinstance(result, EXCHANGE_ERRORS) and result.code not in {418, 429, -1003}:
+                logger.warning("Manual close awaiting reconciliation: %s %s %s", env, symbol, result.code)
+            elif isinstance(result, BaseException):
+                raise result
 
 
 async def run_risk_guard(env, client, leader, view, rules):
@@ -452,7 +546,8 @@ async def run_risk_guard(env, client, leader, view, rules):
             # A sync started before the request or a newly reconciled fill can predate the actual position.
             if view.get("sync_started", 0) < revision or previous_trades.difference(row["id"] for row in pending):
                 return {"liquidating": True, "acted": True, "pending": pending}
-            if not view.get("positions") and pending and not (view.get("open_orders") or view.get("open_algos")):
+            # Writes are owned by expedite_close. Never trade twice from the post-batch snapshot.
+            if pending or view.get("positions") or view.get("open_orders") or view.get("open_algos"):
                 return {"liquidating": True, "acted": False, "pending": pending}
         acted = await liquidate_account(env, client, leader, view, rules, pending, risk_state)
         still_liquidating = bool((await asyncio.to_thread(risk.risk_summary, env)).get("liquidating"))

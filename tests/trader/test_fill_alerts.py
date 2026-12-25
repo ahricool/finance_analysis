@@ -8,7 +8,8 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 
-from finance_analysis.database.models.notification import Notification, TradeAlertPreference
+from finance_analysis.database.models.crypto_strategy import ContractExecution, ContractRiskState
+from finance_analysis.database.models.notification import Notification, TradeAlertPreference, TradeAlertReceipt
 from finance_analysis.database.models.user import User
 from finance_analysis.trader.fill_alerts import prepare, VENUES
 
@@ -17,7 +18,7 @@ from finance_analysis.trader.fill_alerts import prepare, VENUES
 def test_private_opt_in_partial_close_reversal_and_replay(scope):
     engine = create_engine("sqlite://")
     _, record, snapshot = VENUES[scope]
-    for model in (User, Notification, record, snapshot):
+    for model in (User, Notification, record, snapshot, ContractExecution, ContractRiskState):
         model.__table__.create(engine)
     migration = ScriptDirectory.from_config(Config("alembic.ini")).get_revision("0110_trade_alerts").module
     with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
@@ -133,3 +134,90 @@ def test_strategy_detail_switches_are_independent_and_admin_only():
         assert client.put(paths[0], json={"enabled": False}).is_success
         assert client.get(paths[1]).json()["enabled"] and client.get(paths[2]).json()["enabled"]
         assert client.put("/contracts/unknown/trade-alerts", json={"enabled": True}).status_code == 404
+
+
+@pytest.mark.parametrize("scope", ["paper", "live"])
+def test_order_and_close_all_summaries_keep_every_receipt(scope):
+    engine = create_engine("sqlite://")
+    _, record, snapshot = VENUES[scope]
+    for model in (User, Notification, record, snapshot, ContractExecution, ContractRiskState,
+                  TradeAlertReceipt, TradeAlertPreference):
+        model.__table__.create(engine)
+    now = datetime.fromtimestamp(5, timezone.utc)
+    with Session(engine) as s:
+        s.add(User(id=1, username="admin", role="admin", email="admin@example.org"))
+        s.add(TradeAlertPreference(scope=scope, uid=1, enabled_at=now))
+        s.add(snapshot(payload={"complete": True, "sync_started": 12000,
+                                "last_reconciled_at": "1970-01-01T00:00:13+00:00",
+                                "synced_at": "1970-01-01T00:00:14+00:00", "positions": [], "account": {}}))
+        risk = ContractRiskState(environment=scope, updated_at=now, liquidating=True)
+        s.add(risk)
+        for symbol, count in zip(("ETHUSDT", "QQQUSDT", "SPYUSDT", "XAUUSDT"), (5, 12, 1, 138)):
+            s.add(ContractExecution(environment=scope, id=symbol, action="LIQUIDATE", status="FILLED",
+                                    revision=5000, payload={"manual_close": True, "exchange_id": "8",
+                                                            "filled": str(count)},
+                                    created_at=now, updated_at=now, symbol=symbol))
+            for i in range(count):
+                s.add(record(kind="trade", symbol=symbol, exchange_id=str(i), timestamp=8000,
+                             payload={"orderId": 8, "qty": "1", "price": "10", "side": "SELL",
+                                      "commission": "0.01", "commissionAsset": "USDT", "realizedPnl": "1"}))
+        for i, price in enumerate(("10", "14", "12")):
+            s.add(record(kind="trade", symbol="XAUUSDT", exchange_id=str(200+i), timestamp=6000,
+                         payload={"orderId": 7, "qty": "46", "side": "BUY", "price": price,
+                                  "commissionAsset": "USDT", "commission": "0.1", "realizedPnl": "0"}))
+        s.commit()
+        opening, = prepare(s, scope)
+        assert "开多 XAUUSDT" in opening[2] and "均价 12 · 数量 138" in opening[2]
+        assert "手续费 0.3 USDT" in opening[2]
+        s.commit()
+        assert prepare(s, scope) == []
+        risk.liquidating = False
+        # A final acknowledgement can arrive one feed update before the last fill.
+        last = s.get(record, ("trade", "XAUUSDT", "137"))
+        payload = dict(last.payload)
+        s.delete(last)
+        s.commit()
+        assert prepare(s, scope) == []
+        s.add(record(kind="trade", symbol="XAUUSDT", exchange_id="137", timestamp=8000, payload=payload))
+        s.commit()
+        closing, = prepare(s, scope)
+        assert "一键平仓 · 4 单 / 156 笔成交" in closing[2]
+        assert "合计已实现盈亏 156 USDT" in closing[2] and "手续费 1.38 USDT" in closing[2]
+        assert "平多 XAUUSDT" in closing[2] and "138 笔成交" in closing[2]
+        assert closing[3] != opening[3]
+        s.commit()
+        assert len(list(s.scalars(select(TradeAlertReceipt)))) == 159
+        assert prepare(s, scope) == []
+
+
+def test_partial_order_waits_for_terminal_quantity_and_only_reports_new_fills():
+    engine = create_engine("sqlite://")
+    _, record, snapshot = VENUES["paper"]
+    for model in (User, Notification, record, snapshot, ContractExecution, ContractRiskState,
+                  TradeAlertReceipt, TradeAlertPreference):
+        model.__table__.create(engine)
+    with Session(engine) as s:
+        s.add(User(id=1, username="admin", role="admin", email="admin@example.org"))
+        s.add(TradeAlertPreference(scope="paper", uid=1, enabled_at=datetime.fromtimestamp(1, timezone.utc)))
+        view = snapshot(payload={"complete": True, "sync_started": 9000,
+                                 "last_reconciled_at": "1970-01-01T00:00:10+00:00",
+                                 "synced_at": "1970-01-01T00:00:10+00:00", "account": {},
+                                 "positions": [{"symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmt": "-4"}]})
+        order = record(kind="order", symbol="ETHUSDT", exchange_id="11", timestamp=5000,
+                       payload={"status": "PARTIALLY_FILLED", "executedQty": "1"})
+        trade = {"orderId": "11", "qty": "1", "price": "10", "side": "SELL",
+                 "commission": "0.1", "commissionAsset": "USDT"}
+        s.add_all([view, order, record(kind="trade", symbol="ETHUSDT", exchange_id="1", timestamp=5000, payload=trade)])
+        s.commit()
+        assert prepare(s, "paper") == []
+        order.payload = {"status": "FILLED", "executedQty": "4"}
+        s.commit()
+        assert prepare(s, "paper") == []
+        s.add(record(kind="trade", symbol="ETHUSDT", exchange_id="2", timestamp=6000,
+                     payload={**trade, "qty": "3", "price": "14", "commissionAsset": "BNB"}))
+        s.commit()
+        message, = prepare(s, "paper")
+        assert "开空 ETHUSDT" in message[2] and "均价 13 · 数量 4" in message[2]
+        assert "0.1 BNB" in message[2] and "0.1 USDT" in message[2]
+        s.commit()
+        assert prepare(s, "paper") == []
