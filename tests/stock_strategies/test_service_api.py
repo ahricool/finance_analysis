@@ -78,9 +78,10 @@ def test_views_validate_contract_and_get_never_initializes_ledger(repository):
         response = client.get("/strategies?market=US")
         assert response.status_code == 200
         assert [item["strategy"]["key"] for item in response.json()["items"]] == [
-            "us_sp500_idio_beta_s4", "us_ndx_amihud_idio_s4", "us_ndx_rvol_accel_idio_s4", "us_ndx_amihud_upvol_barbell_s4"]
+            "us_sp500_idio_beta_s4", "us_ndx_amihud_idio_s4",
+            "us_non_ndx_gap_drift_s3", "us_non_ndx_pullback_barbell_s5"]
         assert [item["strategy"]["key"] for item in client.get("/strategies?market=CN").json()["items"]] == [
-            "cn_dual20_s2_tilt65", "cn_allmarket_20cm_bonus", "cn_dual20_amihud_idio_s2", "cn_allmarket_p60_n5"]
+            "cn_dual20_s2_tilt65", "cn_allmarket_p60_n5", "cn_capitulation_mr_s2", "cn_mainboard10_lowvol_s2"]
         ndx = client.get("/strategies/us_ndx100_p60_s4?market=US").json()["strategy"]
         assert ndx["metadata"]["cadence"] == "每日补仓，每周最后一个交易日复核"
         rules = {row["key"]: row["text"] for row in ndx["rules"]}

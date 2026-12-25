@@ -734,7 +734,8 @@ def select_portfolio(
                 continue
             if long_only and e_sc <= 0.0:
                 continue
-            if abs(e_sc) < entry_th or (not settings.get("sizing_multiple") and
+            align = not settings.get("sizing_multiple") or settings.get("require_hold_align", False)
+            if abs(e_sc) < entry_th or (align and
                     ((abs(h_sc) - wrap_pen) < max(0.14, hold_th + 0.08) or e_sc * h_sc <= 0.0)):
                 continue
             side = 1.0 if e_sc > 0.0 else -1.0

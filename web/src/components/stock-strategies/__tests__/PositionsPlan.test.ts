@@ -10,6 +10,15 @@ function fixture() {
 }
 const mountPlan = (detail: Detail) => mount(PositionsPlan, { props: { detail }, global: { stubs: { StockLink: { props: ['code', 'name'], template: '<span>{{ name }} {{ code }}</span>' } } } });
 describe('positions and frozen plan', () => {
+  it('shows portfolio exposure and MA50 breadth independently from the ETF regime', () => {
+    const d = fixture();
+    d.latest!.payload.plan.market = { score: 48, regime: 'NEUTRAL', weakDays: 0, target: 0.65,
+      stockOn: false, forceOn: false, parkOn: false, cashOnly: true };
+    const wrapper = mountPlan(d);
+    expect(wrapper.text()).toContain('股票预算上限 65.00%');
+    expect(wrapper.text()).toContain('MA50 广度 48%');
+    expect(wrapper.text()).not.toContain('ETF NEUTRAL');
+  });
   it('distinguishes qualified totals from the frozen buy list', () => {
     const d = fixture();
     d.latest!.payload.plan.market = { score: 65, regime: 'RISK_ON', weakDays: 0,

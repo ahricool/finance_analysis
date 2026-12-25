@@ -41,6 +41,7 @@ def contract_research(key):
         intrabar_margin_pct=r["intrabar_margin_pct"],
         avg_hold_hours=r["avg_hold_hours"],
         avg_daily_trades=r["avg_daily_trades"],
+        **{k: v for k, v in r.items() if k.startswith(("ew4_", "max_daily_", "max_both_", "max_same_"))},
     )
 
 
@@ -48,7 +49,7 @@ def ledger_version(market, key):
     if market == "contract":
         return strategy_metadata(key)["research_round"]
     spec = definition(key, market, LEDGER_STRATEGIES)
-    if spec in RETIRED:
+    if spec in RETIRED and spec.family not in ("r9x4_fuse", "rvol_accel_idio_126", "amihud_upvol_60"):
         return "2026-12-22-high-cagr-factors"
     return spec.describe(market)["metadata"]["research_round"]
 

@@ -38,10 +38,17 @@ export function researchMetrics(strategy: Strategy) {
     ['long_cagr_pct', contract ? '5 年灵活年化' : '15 年年化'], ['long_maxdd_pct', contract ? '5 年灵活回撤' : '15 年回撤'],
     ['t2_cagr_pct', 'T+2 年化'], ['t2_maxdd_pct', 'T+2 回撤'], ['double_cost_cagr_pct', '双倍成本年化'],
     ['u10_cagr_pct', 'U10 年化'], ['top5_removed_cagr_pct', '剔除前五年化'],
+    ['ew4_cagr_pct', '等权四策略年化'], ['ew4_maxdd_pct', '等权四策略最大回撤'],
+    ['ew4_sharpe', '等权四策略 Sharpe'], ['ew4_calmar', '等权四策略 Calmar'],
+    ['max_daily_hold_jaccard', '新策略最高日持仓重合度'], ['max_both_active_hold_jaccard', '双方在仓时最高重合度'],
+    ['max_daily_ret_corr', '新策略最高日收益相关系数'], ['max_same_day_buy_overlap', '新策略最高同日买入重合度'],
+    ['avg_daily_trades', strategy.market === 'US' ? '日均成交笔数' : '日均交易次数'],
     ['avg_hold_days', '平均持有天数'], ['avg_hold_hours', '平均持有小时'],
     ['intrabar_margin_pct', '盘中保证金峰值'], ['liquidations', '主期强平次数'], ['long_liquidations', '5 年强平次数'],
   ] as const;
   return fields.flatMap(([key, title]) => r[key] == null ? [] : [{
-    key, title, value: num(r[key], key.endsWith('liquidations') ? 0 : 2) + (key.endsWith('_pct') ? '%' : ''),
+    key, title, value: key.endsWith('_jaccard') || key.endsWith('_overlap')
+      ? pct(r[key])
+      : num(r[key], key.endsWith('liquidations') ? 0 : 2) + (key.endsWith('_pct') ? '%' : ''),
   }]);
 }

@@ -128,7 +128,8 @@ class Bars:
             anchor = sessions.index(DAY)
             prices = [100 * np.exp(slope * (i - anchor)) for i in range(len(sessions))]
             yield code, [
-                dict(date=d, open=p, high=p * 1.0001, low=p * 0.999, close=p, volume=2e6, amount=None)
+                dict(date=d, open=p, high=p * 1.0001, low=p * 0.999, close=p, volume=2e6,
+                     amount=getattr(self, "turnover", None))
                 for d, p in zip(sessions, prices)
             ]
 
@@ -528,11 +529,12 @@ def test_large_cross_section_caps_ranked_stocks_and_funds_separately():
 
 def test_default_roster_advances_four_new_cn_accounts(repository):
     loader = raw_loader()
+    loader.repo.turnover = 2e8
     service = StockStrategyService(repository, loader, lock_factory=lock)
-    result = service.run("CN", now=datetime(2026, 12, 22, 12, tzinfo=timezone.utc))
-    assert result["success"] == 4
+    result = service.run("CN", now=datetime(2026, 12, 28, 12, tzinfo=timezone.utc))
+    assert result["success"] == 4, result
     assert repository.state(ALL, "CN") is None
-    assert repository.state(definition(ALL.key, "CN"), "CN")["last_date"] == date(2026, 12, 22)
+    assert repository.state(definition(ALL.key, "CN"), "CN")["last_date"] == date(2026, 12, 28)
     assert repository.state(DUAL, "CN") is None
     assert loader.repo.panel_calls == 0
     with pytest.raises(ValueError, match="未知策略"):

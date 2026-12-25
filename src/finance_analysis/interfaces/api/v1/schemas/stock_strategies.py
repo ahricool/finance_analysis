@@ -52,6 +52,7 @@ Leg = Literal["stock", "force", "park"]
 
 
 class Candidate(BaseModel):
+    target: float | None = None
     leg: Leg | None = None
     score_label: str | None = None
     code: str
@@ -63,6 +64,7 @@ class Candidate(BaseModel):
 
 
 class MarketGate(BaseModel):
+    target: float | None = None
     score: float
     regime: str
     weak_days: int
