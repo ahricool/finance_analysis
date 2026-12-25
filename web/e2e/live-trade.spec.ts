@@ -244,7 +244,11 @@ for (const env of ['live', 'paper'] as const) {
     const view = state.view!;
     view.positions[0]!.unRealizedProfit = '-12.345600';
     view.positions.push({ symbol: 'ETHUSDT', direction: 'SHORT', positionAmt: '-2', unRealizedProfit: '2.58', source: 'STRATEGY' });
-    state.trades[0]!.realizedPnl = '2.58';
+    const fill = { ...state.trades[0], orderId: '12345678901234567890', commission: '0.01', commissionAsset: 'USDT' };
+    state.trades = [
+      { ...fill, qty: '0.3', price: '30000', realizedPnl: '2.58' },
+      { ...fill, id: '124', qty: '0.1', price: '30004', realizedPnl: '-0.58' },
+    ];
     state.trades.push({ symbol: 'ETHUSDT', id: '999', side: 'SELL', realizedPnl: '-1' });
     const writes: unknown[] = [];
     state.control.enabled = true;
@@ -280,6 +284,19 @@ for (const env of ['live', 'paper'] as const) {
     await expect(panel.getByText('+2.58')).toHaveClass(/text-market-up/);
     await expect(page.getByRole('tabpanel').getByText('买入')).toHaveClass(/text-market-up/);
     await expect(page.getByRole('tabpanel').getByText('卖出')).toHaveClass(/text-market-down/);
+    const activity = page.getByRole('tabpanel');
+    await expect(activity.locator('tbody tr')).toHaveCount(2);
+    for (const text of ['0.4', '30001', '+2.00', '0.02 USDT']) {
+      await expect(activity.getByRole('cell', { name: text, exact: true })).toBeVisible();
+    }
+    await activity.getByRole('button', { name: /查看 BTCUSDT 订单 .* 的 2 笔成交/ }).click();
+    const fills = page.getByRole('dialog', { name: /逐笔成交/ });
+    await expect(fills).toContainText('12345678901234567890');
+    await expect(fills.getByRole('cell', { name: '124', exact: true })).toBeVisible();
+    await expect(fills.getByRole('cell', { name: '123', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(fills).toHaveCount(0);
+    await expect(activity.getByTestId('instrument-chart-row')).toHaveCount(0);
     for (const label of ['资产余额', '执行记录', '交易开关变更记录', '普通订单', '条件订单']) {
       await expect(page.getByText(label, { exact: true })).toHaveCount(0);
     }
@@ -306,5 +323,29 @@ for (const env of ['live', 'paper'] as const) {
     await expect(button).toBeDisabled();
     await expect(page.getByRole('combobox', { name: '交易策略' })).toBeEnabled();
     await expect(page.getByTestId(env + '-trading-switch')).not.toBeChecked();
+
+    state.trades = [
+      ...Array.from({ length: 10 }, (_, i) => ({ ...fill, id: String(i), orderId: String(100 + i), qty: '1' })),
+      ...Array.from({ length: 138 }, (_, i) => ({ ...fill, id: String(500 + i), qty: '0.1', price: '30000' })),
+    ];
+    await page.getByRole('button', { name: '刷新' }).click();
+    await expect(activity.getByRole('button', { name: '下一页' })).toBeEnabled();
+    const count = activity.getByRole('columnheader', { name: /成交笔数/ });
+    await count.getByRole('button').first().click();
+    await expect(count).toHaveAttribute('aria-sort', 'ascending');
+    await count.getByRole('button').first().click();
+    await expect(count).toHaveAttribute('aria-sort', 'descending');
+    const first = activity.locator('tbody tr').first();
+    await expect(first).toContainText('13.8');
+    await first.getByRole('button', { name: /138 笔成交/ }).click();
+    await expect(fills).toContainText('共 138 笔');
+    await fills.getByRole('button', { name: '下一页' }).click();
+    await expect(fills.getByRole('cell', { name: '510', exact: true })).toBeVisible();
+    for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect.poll(() => fills.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      await expect.poll(() => fills.evaluate(el => el.getBoundingClientRect().width <= innerWidth)).toBe(true);
+    }
+    await page.keyboard.press('Escape');
   });
 }
