@@ -18,6 +18,7 @@ const props = defineProps<{ rows: Row[]; columns: Column[]; contracts?: Map<stri
 const contractTable = computed(() => props.columns.some(col => col.key === 'symbol'));
 function contractSymbol(row: Row) { return contractTable.value && typeof row.symbol === 'string' ? row.symbol : ''; }
 function recordKey(row: Row) {
+  if (typeof row.key === 'string') return row.key;
   return JSON.stringify([row.symbol, row.id, row.algoId, row.orderId, row.positionSide, row.time, row.tranId, row.incomeType, row.asset]);
 }
 function contract(row: Row): ContractQuote {
@@ -123,9 +124,13 @@ function display(row: Row, column: Column) {
                 class="font-semibold"
                 :class="signedTextClass(sortNumber(row[column.key]))"
               >{{ display(row, column) }}</span>
-              <template v-else>
+              <slot
+                v-else
+                :name="column.key"
+                :row="row"
+              >
                 {{ display(row, column) }}
-              </template>
+              </slot>
             </td>
             <template #chart="{ period }">
               <ContractRowChart
