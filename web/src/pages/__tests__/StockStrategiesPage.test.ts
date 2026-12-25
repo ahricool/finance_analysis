@@ -137,6 +137,7 @@ describe('stock strategy page', () => {
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     expect(wrapper.get('[data-testid="strategy-detail-metadata"]').text()).toContain('US_local_f20_s50_long_n1_a0_dd0.3_c7');
     await selectTab(wrapper, '策略规则');
+    expect(wrapper.text()).toContain('最近结算股票池 1');
     const rulesText = wrapper.get('[data-testid="strategy-rules-panel"]').text();
     expect(rulesText).toContain('进场条件');
     expect(rulesText).toContain('止损条件');

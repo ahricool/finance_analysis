@@ -18,7 +18,7 @@ def describe(spec, capital):
     sizing = f"等权，单笔不超过开盘净值的 {1 / spec.slots:.2%}，不调整留仓。"
     if family in evo.US:
         policy = evo.US[family]
-        pool = "us_sp500" if policy.sp500 else "us_nasdaq100"
+        pool = "us_daily_sync 内的 " + ("us_sp500" if policy.sp500 else "us_nasdaq100")
         cadence = "每日收盘补仓，月末复核"
         gate = (
             "指数ETF广度≥42%、前3只20日平均涨幅>2%、标普500站上MA150"
@@ -26,7 +26,7 @@ def describe(spec, capital):
             else "纳指100站上MA150、标普500站上MA200、趋势池广度≥35%"
         )
         entry = (
-            f"{gate}。在 us_trend 内按 {formula(family)} 排名。池内收盘高于MA50和MA100，"
+            f"{gate}。在 us_daily_sync 股票中按 {formula(family)} 排名。池内收盘高于MA50和MA100，"
             "MA200有效，ADV20≥500万美元，126日最差单日收益>−25%，60日收益为正，候选前30。"
         )
         stop = "跌破MA100" if policy.lead else "跌破含当日最高收盘减4倍当日ATR14"
@@ -50,7 +50,7 @@ def describe(spec, capital):
         else:
             sizing += "闲置资金保留现金。"
     elif family == evo.AA:
-        pool = "双创 688/300/301 + cn_index_etf"
+        pool = "cn_daily_sync 双创 688/300/301 + cn_index_etf"
         entry = (
             f"市场20≥60，ETF为RISK_ON，广度≥35%。各腿ADV20≥1亿元，排除159565.SZ - 名称暂缺。"
             f"股票站上MA20、突破昨高、20日涨幅为正、不低于前20日低点、波动质量≥40。流动性池排名 {formula(family)}。"
@@ -64,7 +64,10 @@ def describe(spec, capital):
     elif family in cn.ENTRY_BREADTH:
         dual = family == "dual_s3" or family in cn.BREAKOUT
         r = cn.BREAKOUT.get(family, cn.CAPACITY if dual else cn.ALL_MARKET)
-        pool = ("双创 688/300/301" if family in ("dual_s3", "dual20_tilt") else "cn_trend") + " + cn_index_etf"
+        pool = "cn_daily_sync" if family in ("dual20_tilt", "all20_bonus", "allmarket") else "cn_trend"
+        if family in ("dual_s3", "dual20_tilt"):
+            pool += " 双创 688/300/301"
+        pool += " + cn_index_etf"
         entry = (
             f"股票与回踩 ETF 均要求全市场合格股站上 MA50 比例 ≥ {cn.ENTRY_BREADTH[family]:.0%}，"
             f"广度分母须 MA200 有效、ADV20 ≥ {cn.ALL_MARKET.amount:,} 元。各分支 ADV20 ≥ {r.amount:,} 元。"
@@ -206,7 +209,7 @@ def describe(spec, capital):
             "研究与适配",
             f"{source} · 自 {spec.observation_start} 独立空仓观察。"
             + (
-                "静态成分存在幸存者偏差，已见样本不构成盲测。 "
+                "模拟按日线同步池更新成分，收盘计划在次日执行前保持不变。研究静态成分存在幸存者偏差，已见样本不构成盲测。"
                 if audited
                 else "策略规则与审计原型一致。静态成分存在幸存者偏差，2026 年为回顾性研究。研究单边成本 10bp，模拟零费用。"
                 if family in us.HIGH_CAGR or family in cn.BREAKOUT

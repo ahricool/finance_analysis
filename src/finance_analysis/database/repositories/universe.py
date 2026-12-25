@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, select, update
@@ -138,15 +139,28 @@ class UniverseRepository:
         return MembershipSyncStats(inserted=inserted, deleted=len(stale_codes), total=len(codes))
 
 
+@dataclass
+class UniverseComposition:
+    """Optional attribution from the same traversal that supplies the daily sync instruments."""
+
+    members: dict[str, set[str]] = field(default_factory=dict)
+    index_codes: set[str] = field(default_factory=set)
+    observed_at: datetime | None = None
+
+
 class UniverseResolver:
     def __init__(self, repository: UniverseRepository | None = None):
         self.repository = repository or UniverseRepository()
 
-    def resolve_universe(self, key: str) -> tuple[Instrument, ...]:
-        resolved = self._resolve(key, path=())
+    def resolve_universe(
+        self, key: str, *, composition: UniverseComposition | None = None,
+    ) -> tuple[Instrument, ...]:
+        resolved = self._resolve(key, path=(), composition=composition)
         return tuple(resolved[code] for code in sorted(resolved))
 
-    def _resolve(self, key: str, path: tuple[str, ...]) -> dict[str, Instrument]:
+    def _resolve(
+        self, key: str, path: tuple[str, ...], composition: UniverseComposition | None,
+    ) -> dict[str, Instrument]:
         if key in path:
             raise UniverseCycleError(f"Universe include cycle: {' -> '.join((*path, key))}")
         universe = self.repository.get_by_key(key)
@@ -155,11 +169,37 @@ class UniverseResolver:
         if universe.universe_type == "MARKET":
             members = self.repository.list_market_instruments(universe.market)
         else:
-            members = [member.instrument for member in self.repository.list_members(universe.id)]
+            rows = self.repository.list_members(universe.id)
+            members = [member.instrument for member in rows]
+            if composition is not None and universe.universe_type == "INDEX":
+                composition.index_codes.update(item.code for item in members)
+                for row in rows:
+                    if row.updated_at and (not composition.observed_at or row.updated_at > composition.observed_at):
+                        composition.observed_at = row.updated_at
         resolved = {item.code: item for item in members}
         for child in self.repository.list_included_universes(universe.id):
-            resolved.update(self._resolve(child.key, (*path, key)))
+            resolved.update(self._resolve(child.key, (*path, key), composition))
+        if composition is not None:
+            composition.members[key] = set(resolved)
         return resolved
 
 
-__all__ = ["MembershipSyncStats", "UniverseCycleError", "UniverseRepository", "UniverseResolver"]
+def resolve_daily_sync_scope(
+    market: str, resolver: UniverseResolver, *, composition: UniverseComposition | None = None,
+) -> list[Instrument]:
+    """Resolve the explicit system-owned daily synchronization universe."""
+    key = f"{market.lower()}_daily_sync"
+    if composition is None:
+        rows = resolver.resolve_universe(key)
+    else:
+        rows = resolver.resolve_universe(key, composition=composition)
+    return [
+        instrument for instrument in rows
+        if instrument.market == market and instrument.listing_status == "ACTIVE"
+    ]
+
+
+__all__ = [
+    "MembershipSyncStats", "UniverseComposition", "UniverseCycleError",
+    "UniverseRepository", "UniverseResolver", "resolve_daily_sync_scope",
+]

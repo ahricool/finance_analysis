@@ -1,4 +1,4 @@
-"""Bulk persisted inputs, frozen membership and bounded in-memory sharing."""
+"""Daily synchronization scope, strategy-owned prices and bounded in-memory sharing."""
 
 from dataclasses import replace
 from datetime import date, timedelta
@@ -6,8 +6,12 @@ from hashlib import sha256
 import json
 
 from finance_analysis.database.repositories.stock_strategies import StockStrategyRepository
-from finance_analysis.database.repositories.universe import UniverseRepository, UniverseResolver
-from finance_analysis.market_review.trading_calendar import get_trading_days_between, get_upcoming_trading_days
+from finance_analysis.database.repositories.universe import (
+    UniverseComposition, UniverseRepository, UniverseResolver, resolve_daily_sync_scope,
+)
+from finance_analysis.market_review.trading_calendar import (
+    get_market_now, get_trading_days_between, get_upcoming_trading_days,
+)
 from finance_analysis.stock_strategies.cn_raw_panel import raw_inputs
 from finance_analysis.stock_strategies.features import DailyInputs, DataNotReady, etf_strength, indicators
 
@@ -16,64 +20,43 @@ BENCHMARKS = {"CN": "510300.SH", "US": "SPY.US"}
 
 
 class InputLoader:
-    def __init__(self, db_manager=None, resolver=None, repository=None):
+    def __init__(self, db_manager=None, resolver=None, repository=None, market_data=None):
+        self.market_data = market_data
         self.repo = repository or StockStrategyRepository(db_manager)
         self.resolver = resolver or UniverseResolver(UniverseRepository(self.repo.db))
 
-    def _supplement(self, market, metadata):
-        keys = ("cn_csi300", "cn_csi500") if market == "CN" else ("us_nasdaq100",)
-        codes = set()
-        if not hasattr(self.resolver, "resolve_universe"):
-            return []
-        for key in keys:
-            try:
-                rows = self.resolver.resolve_universe(key)
-            except KeyError:
-                continue
-            except ValueError as exc:
-                if "Enabled universe not found" not in str(exc):
-                    raise
-                continue
-            for row in rows:
-                if row.instrument_type == "STOCK" and row.listing_status == "ACTIVE":
-                    codes.add(row.code)
-                    metadata.setdefault(row.code, dict(name=row.name, type="STOCK"))
-        return sorted(codes)
-
-    def extend_frozen(self, market, frozen):
-        """Supplement a pre-round launch once, retaining the historical universe hash."""
-        key = "csi800" if market == "CN" else "nasdaq100"
-        if key in frozen and (market == "CN" or "safe_etfs" in frozen):
-            return frozen
-        metadata = dict(frozen["instruments"])
-        updated = dict(frozen, instruments=metadata)
-        if key not in updated:
-            updated[key] = self._supplement(market, metadata)
-        if market == "US":
-            updated.setdefault("safe_etfs", list(SAFE))
-        updated["extended_hash"] = sha256(json.dumps(updated, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        return updated
-
     def freeze(self, market):
-        stocks = self.resolver.resolve_universe("cn_trend" if market == "CN" else "us_trend")
-        etfs = self.resolver.resolve_universe("cn_index_etf" if market == "CN" else "us_index_etf")
-        breadth = self.resolver.resolve_universe("us_sp500") if market == "US" else stocks
-        stock_codes = sorted(r.code for r in stocks if r.instrument_type == "STOCK" and r.listing_status == "ACTIVE")
-        etf_codes = sorted(r.code for r in etfs if r.instrument_type == "ETF" and r.listing_status == "ACTIVE")
-        if not stock_codes or not etf_codes or not breadth:
-            raise DataNotReady("等待股票/ETF/广度Universe主数据同步")
-        metadata = {r.code: dict(name=r.name, type=r.instrument_type) for r in (*stocks, *etfs, *breadth)}
+        """Snapshot the public sync scope for this session, before checking available prices."""
+        composition = UniverseComposition()
+        daily = resolve_daily_sync_scope(market, self.resolver, composition=composition)
+        groups = composition.members
+        # Several US sector ETFs are classified as STOCK by the upstream directory.
+        stocks = {r.code for r in daily if r.instrument_type == "STOCK" and r.code in composition.index_codes}
+        funds = groups.get(f"{market.lower()}_index_etf", set())
+        etfs = {r.code for r in daily if r.code in funds and r.instrument_type == "ETF"}
+        breadth = stocks & groups.get("us_sp500", set()) if market == "US" else stocks
+        if not stocks or not etfs or not breadth:
+            raise DataNotReady("等待日线同步池、指数ETF或广度成分同步")
+        metadata = {r.code: dict(name=r.name, type=r.instrument_type) for r in daily}
         metadata.setdefault(BENCHMARKS[market], dict(name="沪深300ETF" if market == "CN" else "SPY", type="ETF"))
         frozen = dict(
-            stocks=stock_codes,
-            etfs=etf_codes,
-            breadth=sorted(r.code for r in breadth if r.instrument_type == "STOCK"),
+            source=f"{market.lower()}_daily_sync",
+            stocks=sorted(stocks),
+            etfs=sorted(etfs),
+            breadth=sorted(breadth),
             instruments=metadata,
         )
-        frozen["csi800" if market == "CN" else "nasdaq100"] = self._supplement(market, metadata)
-        if market == "US":
-            frozen["safe_etfs"] = list(SAFE)
+        if market == "CN":
+            frozen["csi800"] = sorted(stocks & (groups.get("cn_csi300", set()) | groups.get("cn_csi500", set())))
+        else:
+            frozen["nasdaq100"] = sorted(stocks & groups.get("us_nasdaq100", set()))
+            if not frozen["nasdaq100"]:
+                raise DataNotReady("等待日线同步池内纳指100成分")
+            frozen["safe_etfs"] = sorted(SAFE)
         frozen["hash"] = sha256(json.dumps(frozen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        observed = composition.observed_at
+        if observed:
+            frozen["observed_date"] = get_market_now(market.lower(), observed).date().isoformat()
         return frozen
 
     def load(self, market, day, universe, anchor_dates=(), *, raw_db=False):
@@ -126,31 +109,63 @@ class InputLoader:
         if not future or not sessions or sessions[-1] != day:
             raise DataNotReady("交易日历缺少当前或下一交易日")
         codes = sorted(set(universe["stocks"] + universe["etfs"] + universe["breadth"] + [BENCHMARKS[market]]))
+        public = set(codes)
         metadata = dict(universe["instruments"])
         extra, safe = (), ()
         if raw_db:
             key = "csi800" if market == "CN" else "nasdaq100"
-            extra = tuple(universe[key] if key in universe else self._supplement(market, metadata))
+            extra = tuple(universe.get(key, ()))
             if market == "US":
                 safe = tuple(universe.get("safe_etfs", SAFE))
                 for code in safe:
                     metadata.setdefault(code, dict(name=SAFE.get(code), type="ETF"))
             codes = sorted(set(codes).union(extra, safe))
+        # Execution-only symbols never enlarge the stock/ETF ranking or coverage denominators.
+        custom = {c: item for c, item in universe.get("custom", {}).items() if c not in public}
+        for code, item in custom.items():
+            metadata.setdefault(code, item)
+        codes = sorted(set(codes).union(custom))
         if len(codes) > 10000:
-            raise DataNotReady("冻结范围超过10000证券的计算预算，请核对Universe配置")
+            raise DataNotReady("策略范围超过10000证券的计算预算，请核对Universe配置")
         anchors = set(anchor_dates) | {d.isoformat() for d in sessions[-2:]}
         features, prices = {}, {}
         digest = sha256()
-        for code, rows in self.repo.daily_groups(codes, start, day):
+
+        def consume(code, rows):
             if rows:
                 features[code] = indicators(rows, sessions, raw_db=raw_db)
                 prices[code] = {r["date"].isoformat(): r["close"] for r in rows if r["date"].isoformat() in anchors}
                 digest.update(json.dumps([code, rows], default=str, sort_keys=True).encode())
+
+        cached = {}
+        for code, rows in self.repo.daily_groups(codes, start, day):
+            if code in custom:
+                cached[code] = rows
+            else:
+                consume(code, rows)
         older_anchors = sorted(date.fromisoformat(d) for d in anchors if d and d < start.isoformat())
+        # Query historical marks before falling back. A remote window must supply its own marks.
+        required_marks = {
+            code: {d for d in older_anchors if d.isoformat() in marks}
+            for code, marks in universe.get("custom_anchors", {}).items()
+        }
         if older_anchors:
             for code, anchor_date, close in self.repo.anchor_prices(codes, older_anchors):
+                if code in custom:
+                    if anchor_date in required_marks.get(code, ()):
+                        cached.setdefault(code, []).append(dict(date=anchor_date, close=close))
+                    continue
                 prices.setdefault(code, {})[anchor_date.isoformat()] = close
                 digest.update(json.dumps([code, str(anchor_date), close]).encode())
+        remote, errors = {}, {}
+        if custom:
+            from .custom_prices import custom_prices
+
+            remote, errors = custom_prices(
+                custom, cached, sessions, self.market_data, older_anchors=required_marks,
+            )
+            for code in sorted(cached):
+                consume(code, cached[code])
         ready = sum(bool(features.get(c, {}).get("valid")) for c in universe["stocks"])
         coverage = ready / len(universe["stocks"])
         if coverage < 0.98:
@@ -166,6 +181,7 @@ class InputLoader:
             next_day=future[0],
             month_end=future[0].month != day.month,
             features=features,
+            custom_errors=errors,
             instruments=metadata,
             csi800_codes=extra if market == "CN" else (),
             nasdaq100_codes=extra if market == "US" else (),
@@ -177,6 +193,9 @@ class InputLoader:
             benchmark=BENCHMARKS[market],
             provenance=dict(
                 universe_hash=universe["hash"],
+                universe_source=universe.get("source", "legacy"),
+                universe_observed_date=universe.get("observed_date"),
+                custom_price_sources=remote,
                 **({"extended_hash": universe["extended_hash"]} if raw_db and "extended_hash" in universe else {}),
                 price_window_hash=digest.hexdigest(),
                 anchor_dates=sorted(d for d in anchors if d),

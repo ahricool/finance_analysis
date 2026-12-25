@@ -23,6 +23,7 @@ def test_active_metadata_and_historical_baseline():
         for spec in specs:
             description = spec.describe(market)
             assert description["metadata"]["strategy_key"] == spec.key
+            assert f"{market.lower()}_daily_sync" in description["metadata"]["universe"]
             assert len(description["rules"]) >= 7
             if spec.key == "regression_dd20":
                 assert spec == definition(spec.key, market, HISTORICAL_STRATEGIES)
@@ -162,19 +163,15 @@ def test_us_prefix_and_inverse_atr_caps():
     np.testing.assert_allclose(budgets(SPECS["quality"], batch, 8, 800, 1000), [145, 100, 55])
 
 
-def test_legacy_membership_extended_once_under_launch_lock(repository):
-    from types import SimpleNamespace
-    from finance_analysis.stock_strategies.inputs import InputLoader
+def test_legacy_launch_is_only_the_baseline_for_each_days_independent_scope(repository):
+    from finance_analysis.database.repositories.stock_strategies import restore_scope, scope_delta
 
-    row = SimpleNamespace(code=A, name="样本", instrument_type="STOCK", listing_status="ACTIVE")
-    resolver = SimpleNamespace(resolve_universe=lambda key: [row])
-    loader = InputLoader(repository=repository, resolver=resolver)
-    legacy = {"hash": "original", "instruments": {}, "stocks": [B]}
+    legacy = {"hash": "original", "instruments": {B: {"name": "旧成员"}}, "stocks": [B]}
+    legacy["extended_hash"] = "old"
     repository.launch(START, "CN", lambda: legacy)
-    _, frozen = repository.launch(START, "CN", lambda: None, extend=loader.extend_frozen)
-    assert frozen["hash"] == "original" and frozen["csi800"] == [A] and frozen["stocks"] == [B]
-    resolver.resolve_universe = lambda key: pytest.fail("membership must remain frozen")
-    assert repository.launch(START, "CN", lambda: None, extend=loader.extend_frozen)[1] == frozen
+    current = dict(stocks=[A], instruments={A: {"name": "新成员"}}, csi800=[A], hash="new")
+    assert restore_scope(legacy, scope_delta(legacy, current)) == current
+    assert repository.launch(START, "CN", lambda: pytest.fail("immutable launch"))[1] == legacy
 
 
 def test_us_path_aligns_trailing_ranges_and_requires_thirty_returns():

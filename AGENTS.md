@@ -456,7 +456,9 @@ Streamer 页面行情只读 Redis；CN/US 共用日内方向状态，US 1min 使
 CN 为 H1、H2、AA1_03、CN1_v2，US 为 M2、T1、Y3_7、AD1_6。历史版本保留。
 `scheduled.stock_strategies` 单任务在盘后读取 DB 日线自算，逐策略事务隔离失败。
 2026-12-22 独立空仓观察，每账户 100 万本币，收盘信号、次开盘成交、单边成本 10bp。GET 不回算。
-首次运行冻结 Universe，美股广度为趋势池。见 `docs/stock-strategies.md`。
+股票策略的公共指数成分股池直接复用市场日线同步池（`cn_daily_sync` / `us_daily_sync`），只取有效股票，随成分更新。不得把首次启动名单长期用作新交易日的选股池。指数子集在同步池内筛选，ETF 和基准按各自用途单独处理。
+策略自定义池由策略负责补齐行情。先批量读取 DB，对缺失的标的通过 `MarketDataService` 调用 Provider 获取前复权日线，不扩大公共同步范围，不在查询中写库。已调出的持仓和待执行计划仍需行情，不纳入新选股或公共覆盖率分母。
+保留各交易日实际使用的成分和已冻结的次日执行计划，不用新成分改写历史。见 `docs/stock-strategies.md`。
 迁移`0076_stock_strategies`，页面`/strategies`，离线测试`tests/stock_strategies/`。
 10/23新增CN趋势质量/市场35退出与US均线市场开关/DD30暂停3交易日；独立观察起点不早于2026-10-23，
 只读同日正式Trend10及CN Trend40 Path/趋势条件，不请求外部API。

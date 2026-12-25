@@ -10,7 +10,7 @@ from time import monotonic, sleep
 from typing import Any
 
 from finance_analysis.database.repositories.stock import StockRepository
-from finance_analysis.database.repositories.universe import UniverseResolver
+from finance_analysis.database.repositories.universe import UniverseResolver, resolve_daily_sync_scope
 from finance_analysis.integrations.market_data.batch_pacing import daily_batch_scope, reset_daily_batch_sequence
 from finance_analysis.integrations.market_data.config import (
     DataProviderConfig,
@@ -35,14 +35,6 @@ ADJUSTMENT_SCALE_MAX_DRIFT = 0.005
 
 class MarketDataSyncError(RuntimeError):
     pass
-
-
-def resolve_daily_sync_scope(market: str, resolver: UniverseResolver) -> list[Any]:
-    """Resolve the explicit system-owned daily synchronization universe."""
-    return [
-        instrument for instrument in resolver.resolve_universe(f"{market.lower()}_daily_sync")
-        if instrument.market == market and instrument.listing_status == "ACTIVE"
-    ]
 
 
 class MarketDataSyncService:
