@@ -40,7 +40,8 @@ def fixtures():
     package("integrations.market_data").MarketDataService = object
     fake("finance_analysis.database.config", get_database_config=None)
     fake("finance_analysis.database.session", DatabaseManager=SimpleNamespace(get_instance=bootstrap))
-    fake("finance_analysis.database.repositories", contracts=None, paper_trade=None, live_trade=None)
+    fake("finance_analysis.database.repositories", contracts=None, paper_trade=SimpleNamespace(bind_account=None),
+         live_trade=SimpleNamespace(bind=None))
     fake("finance_analysis.database.repositories.intraday_simulation", load_universe_symbols=lambda: ())
     fake("finance_analysis.integrations.market_data.config", provider_order=None, CN_STREAM_MINUTE_PROVIDERS=())
     fake("finance_analysis.integrations.market_data.registry", MINUTE_BARS=None)

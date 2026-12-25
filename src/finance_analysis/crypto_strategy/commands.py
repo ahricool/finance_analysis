@@ -485,6 +485,8 @@ def claim_liquidation_order(env, trigger_tag, symbol, leg, payload):
         risk_row = session.get(ContractRiskState, env, with_for_update=True)
         if not risk_row or not risk_row.liquidating:
             return None
+        if payload.get("manual_close") and int(coerce_aware_utc(risk_row.updated_at).timestamp() * 1000) != trigger_tag:
+            return None
         if session.scalar(select(Command.id).where(
             Command.environment == env,
             Command.symbol == symbol,

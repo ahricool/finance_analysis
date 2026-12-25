@@ -101,8 +101,8 @@ class LiveReader:
     async def balances(self):
         return await self._request("GET", "/fapi/v3/balance")
 
-    async def positions(self):
-        return await self._request("GET", "/fapi/v3/positionRisk")
+    async def positions(self, symbol=None):
+        return await self._request("GET", "/fapi/v3/positionRisk", {"symbol": symbol} if symbol else None)
 
     async def configuration(self):
         return await self._request("GET", "/fapi/v1/accountConfig")
