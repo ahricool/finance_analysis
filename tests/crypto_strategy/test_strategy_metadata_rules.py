@@ -32,7 +32,13 @@ REQUIRED_RULE_KEYS = {"entry", "exit", "stop_loss", "take_profit", "sizing", "ex
 def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
     payload = backtests()
     items = payload["items"]
-    assert {item["key"] for item in items} == {"perp_gk_exp_ccgk_early_8h_1x", TRADFI, "perp_macro_squeeze_8h_1x", "perp_vchan_semivol_8h_1x"}
+    assert {item["key"] for item in items} == {
+        "perp_gk_exp_ccgk_early_8h_1x",
+        TRADFI,
+        "perp_macro_squeeze_8h_1x",
+        "perp_vchan_semivol_8h_1x",
+        "soxl_sqbox_3h_s2_1x",
+    }
 
     by_key = {item["key"]: item for item in items}
     for key in CATALOG:

@@ -1,4 +1,6 @@
 import asyncio
+import json
+from decimal import Decimal
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -51,7 +53,7 @@ def test_enabled_symbols_with_quotes_but_no_closed_minutes_produce_no_alert(monk
         await MarketStreamService._update_trend_state(owner, symbol, "US", as_of=START)
         now_ms = int(START.timestamp() * 1000)
         assert summarize("BTCUSDT", [{"closed": False}], now_ms, include_alerts=True) is None
-        await opportunity_alert.dispatch_minute(redis, START + timedelta(minutes=1))
+        await opportunity_alert.dispatch_minute(redis, START + timedelta(minutes=1), asyncio.Queue())
         service.assert_not_called()
 
     asyncio.run(check())
@@ -164,12 +166,16 @@ def test_stock_stream_table_matches_contract_and_options_for_identical_closed_ba
         now = bars[-1].bar_time + timedelta(seconds=61)
         monkeypatch.setattr(stream, "utc_now", lambda: now)
         repo = RealtimeStateRepository(FakeRedis())
-        q = replace(quote(now), symbol=symbol)
-        owner = SimpleNamespace(bars_1m={symbol: bars}, pending_trends={}, repository=repo, quotes={symbol: q},
-                                lease_lost=False)
+        q = replace(quote(now), symbol=symbol, pre_close=Decimal("100"))
+        owner = SimpleNamespace(bars_1m={symbol: bars}, alert_history={}, awaiting_quote={}, pending_trends={}, repository=repo,
+                                quotes={symbol: q}, lease_lost=False)
         await stream.MarketStreamService._update_trend_state(owner, symbol, market, as_of=now)
         trend = await repo.get_trend_state(symbol)
-        assert opportunity_alert.minute_key(int(now.timestamp()) // 60) in repo.redis.hashes
+        key = opportunity_alert.minute_key(int(now.timestamp()) // 60)
+        equity = json.loads(next(iter(repo.redis.hashes[key].values())))
+        assert equity["price"] == 100.5 and equity["change_pct"] == pytest.approx(.5)
+        assert equity["signals"] and equity["structure"]["kind"]
+        assert [w["minutes"] for w in equity["windows"]] == [5, 15, 30, 60]
 
         owner.lease_lost = True
         writes = repo.redis.pipeline_executes
@@ -181,7 +187,9 @@ def test_stock_stream_table_matches_contract_and_options_for_identical_closed_ba
         displayed = _quote_payload(stock, q, trend, None, now=now)["opportunity"]
         rows = [dict(timestamp=int(b.bar_time.timestamp() * 1000), closed=True, open=b.open, high=b.high,
                      low=b.low, close=b.close, volume=b.volume, turnover=0) for b in bars]
-        contract = summarize("TESTUSDT", rows, int(now.timestamp() * 1000))
+        contract = summarize("TESTUSDT", rows, int(now.timestamp() * 1000), include_alerts=True)
+        for field in ("summary", "windows", "structure", "signals", "context_24h"):
+            assert equity[field] == contract["alert_observation"][field]
         await Publisher(repo).publish(symbol, bars, now, active_symbols={symbol})
         await repo.write_quote(q)
         options = (await read_snapshot(repo, {}, now, symbols=[symbol]))["items"][0]["ranked_opportunity"]

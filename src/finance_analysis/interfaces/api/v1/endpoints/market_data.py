@@ -18,7 +18,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
 from finance_analysis.database.repositories import opportunity_alert as alert_preferences
 from finance_analysis.core.time import utc_isoformat, utc_now
 from finance_analysis.database.repositories.daily_forecast import DailyForecastRepository
@@ -39,6 +38,7 @@ from finance_analysis.interfaces.api.v1.schemas.market_data import (
     ForwardReturnsResponse,
     IntradayBarsResponse,
     OpportunityAlertPreferencePayload,
+    OpportunityAlertPreferences,
     OpportunityTrackingResponse,
 )
 from finance_analysis.interfaces.api.deps import get_db, get_effective_uid, require_admin, require_current_user
@@ -103,19 +103,19 @@ def get_opportunity_tracking(db: Session = Depends(get_db)):
 
 
 @router.get("/opportunity-alert/{symbol}", dependencies=[Depends(require_current_user)])
-def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> OpportunityAlertPreferencePayload:
+def get_opportunity_alert(symbol: str, db: Session = Depends(get_db)) -> OpportunityAlertPreferences:
     symbol, _ = _market_symbol(symbol)
-    return OpportunityAlertPreferencePayload(enabled=db.get(OpportunityAlertPreference, symbol) is not None)
+    return OpportunityAlertPreferences(enabled_kinds=alert_preferences.enabled_kinds(db, symbol))
 
 
 @router.put("/opportunity-alert/{symbol}", dependencies=[Depends(require_admin)])
 def set_opportunity_alert(
     symbol: str, payload: OpportunityAlertPreferencePayload, db: Session = Depends(get_db),
-) -> OpportunityAlertPreferencePayload:
+) -> OpportunityAlertPreferences:
     symbol, _ = _market_symbol(symbol)
-    alert_preferences.set_enabled(db, symbol, payload.enabled)
+    kinds = alert_preferences.set_kind(db, symbol, payload.kind, payload.enabled)
     db.commit()
-    return payload
+    return OpportunityAlertPreferences(enabled_kinds=kinds)
 
 
 @router.get("/intraday/{symbol}", response_model=IntradayBarsResponse, dependencies=[Depends(require_current_user)])

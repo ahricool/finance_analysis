@@ -75,6 +75,7 @@ const tabs = computed<Array<{ value: StockDetailTab; label: string }>>(() => !st
 ] : [
   { value: 'overview', label: '行情' },
   { value: 'holdings', label: '持仓' },
+  { value: 'alerts', label: '提醒' },
   { value: 'options', label: '期权' },
   { value: 'polymarket', label: 'Polymarket' },
   ...(props.stock?.marketType !== 'HK' ? [
@@ -228,11 +229,6 @@ function movementClass(value: number | null | undefined): string {
             :code="stock.code"
           />
         </DialogHeader>
-        <OpportunityAlertSwitch
-          v-if="stock && stockMarket && isOpen"
-          :symbol="stock.code"
-          class="mx-4 mb-3 sm:mx-6"
-        />
       </div>
       <Tabs
         v-model="activeTab"
@@ -282,6 +278,11 @@ function movementClass(value: number | null | undefined): string {
               </p>
             </section>
           </div>
+          <OpportunityAlertSwitch
+            v-else-if="activeTab === 'alerts'"
+            :symbol="stock.code"
+            class="p-4 sm:p-6"
+          />
           <HoldingsDetailPanel
             v-else-if="activeTab === 'holdings'"
             :symbol="stock.code"

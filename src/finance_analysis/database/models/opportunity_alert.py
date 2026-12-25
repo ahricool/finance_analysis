@@ -10,4 +10,5 @@ class OpportunityAlertPreference(Base):
 
     symbol = Column(String(32), primary_key=True)
     enabled_at = Column(DateTime(timezone=True), nullable=True)
+    kind_enabled_at = Column(JSON, nullable=False, server_default="{}")
     tracking = Column(JSON, nullable=True)

@@ -79,8 +79,11 @@ def test_fixed_pool_is_added_without_modifying_personal_watchlists(monkeypatch):
     from finance_analysis.database.repositories import intraday_simulation
     monkeypatch.setattr(intraday_simulation, "load_universe_symbols", lambda: SYMBOLS)
     monkeypatch.setattr(intraday_simulation, "open_retired_symbols", lambda: set())
+    from finance_analysis.database.repositories import opportunity_alert
+    monkeypatch.setattr(opportunity_alert, "subscribed_stocks", lambda: ["KO.US", "600519.SH", "0700.HK"])
     values = load_stream_targets()
-    assert len(values) == len(SYMBOLS) + 1 and set(SYMBOLS).issubset(values)
+    assert values["600519.SH"].market_type == "CN" and values["0700.HK"].market_type == "HK"
+    assert len(values) == len(SYMBOLS) + 3 and set(SYMBOLS).issubset(values)
     assert values["SPCX.US"].symbol == "SPCX.US"
 
 

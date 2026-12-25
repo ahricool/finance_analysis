@@ -1,4 +1,4 @@
-"""Track closed minutes continuously and publish one shared report per quarter-hour."""
+"""Process closed minutes and publish each triggered symbol immediately."""
 import asyncio
 from datetime import datetime, timedelta
 import json
@@ -6,14 +6,14 @@ import logging
 
 from finance_analysis.core.shutdown import join_thread
 from finance_analysis.core.time import utc_now
-from finance_analysis.database.repositories.opportunity_alert import enabled_symbols, record_observations, save_digest
+from finance_analysis.database.repositories.opportunity_alert import record_observations
 from finance_analysis.notification.routing import TelegramTopic
 from finance_analysis.notification.service import get_notification_service
 
 logger = logging.getLogger(__name__)
 
 
-async def queue_observation(redis, symbol, sample, quote_at, now):
+async def queue_observation(redis, symbol, sample, quote_at, now, *, waiting=None):
     if not sample:
         return
     at = datetime.fromisoformat(sample["at"])
@@ -21,7 +21,15 @@ async def queue_observation(redis, symbol, sample, quote_at, now):
         return
     # Delayed closes can still reveal a protection breach, including the last bar of a session.
     quote_fresh = quote_at and timedelta(0) <= now - quote_at <= timedelta(seconds=60)
-    if now - at >= timedelta(minutes=1) or not quote_fresh:
+    expired = now - at >= timedelta(minutes=1)
+    if waiting is not None:
+        # A close can arrive before the first fresh ticker. Retain at most one
+        # candidate per symbol, replacing it on corrections or the next close.
+        if not expired and sample["signals"]:
+            waiting[symbol] = sample
+        else:
+            waiting.pop(symbol, None)
+    if expired or not quote_fresh:
         sample = {**sample, "signals": []}
     key = minute_key(int(now.timestamp()) // 60)
     pipe = redis.pipeline(transaction=True)
@@ -31,6 +39,8 @@ async def queue_observation(redis, symbol, sample, quote_at, now):
     pipe.hsetnx(key, field, json.dumps(sample, allow_nan=False))
     pipe.expire(key, 180)
     await pipe.execute()
+    if waiting is not None and variant == "signal" and waiting.get(symbol) is sample:
+        waiting.pop(symbol)
 
 
 def minute_key(minute):
@@ -46,7 +56,7 @@ def push(message):
     )
 
 
-async def dispatch_minute(redis, now):
+async def dispatch_minute(redis, now, pending):
     minute = int(now.timestamp()) // 60
     for bucket in (minute - 2, minute - 1, minute):
         key = minute_key(bucket)
@@ -58,39 +68,11 @@ async def dispatch_minute(redis, now):
                 at, _, symbol = field.split("|", 2)
                 by_close.setdefault(at, {})[symbol] = rows[field]
             for samples in by_close.values():
-                await join_thread(record_observations, samples, now)
+                messages = await join_thread(record_observations, samples, now)
+                # Queue committed notifications before Redis acknowledgement. A replay has no new events.
+                for message in messages:
+                    pending.put_nowait(message)
             await redis.hdel(key, *rows)
-
-
-def due_boundary(now):
-    """Give the last closed candle time to reach both table publishers."""
-    boundary = now.replace(minute=now.minute // 15 * 15, second=0, microsecond=0)
-    if timedelta(seconds=20) <= now - boundary < timedelta(minutes=1):
-        return boundary
-    return None
-
-
-async def dispatch_digest(redis, boundary, now):
-    from finance_analysis.contracts.cache import live_snapshot
-    from finance_analysis.database.repositories.intraday_simulation import load_universe_symbols
-    from finance_analysis.integrations.market_data.realtime_state.repository import RealtimeStateRepository
-    from finance_analysis.intraday_options.runtime import read_snapshot
-
-    enabled = set(await asyncio.to_thread(enabled_symbols, boundary))
-    if not enabled:
-        return None
-    contracts = (await live_snapshot(redis, symbols=enabled))["items"]
-    rows = {row["symbol"]: {**row, "source": "contract", "observed_at": now} for row in contracts}
-    stocks = sorted(enabled - rows.keys())
-    if stocks:
-        universe = set(await asyncio.to_thread(load_universe_symbols))
-        fallback = set(stocks) - universe
-        snapshot = await read_snapshot(
-            RealtimeStateRepository(redis), {}, now, symbols=stocks, compute_symbols=fallback,
-        )
-        for row in snapshot["items"]:
-            rows[row["symbol"]] = {**row, "source": "stock" if row["symbol"] in fallback else "options"}
-    return await join_thread(save_digest, boundary, rows)
 
 
 async def dispatch_loop(redis):
@@ -107,31 +89,29 @@ async def dispatch_loop(redis):
                     raise
                 logger.exception("短线机会外部推送失败: %s", message[0])
 
-    async def summarize():
-        completed = None
-        while True:
-            now = utc_now()
-            boundary = due_boundary(now)
-            if boundary is not None and boundary != completed:
-                try:
-                    message = await dispatch_digest(redis, boundary, now)
-                    if message:
-                        pending.put_nowait(message)
-                    completed = boundary
-                except Exception:
-                    if asyncio.current_task().cancelling():
-                        raise
-                    logger.exception("短线机会汇总失败: %s", boundary)
-            await asyncio.sleep(1)
+    async def drain_pending():
+        while not pending.empty():
+            message = pending.get_nowait()
+            try:
+                await join_thread(push, message)
+            except Exception:
+                logger.exception("停机补发短线机会外部推送失败: %s", message[0])
 
-    async with asyncio.TaskGroup() as group:
-        group.create_task(deliver())
-        group.create_task(summarize())
+    deliver_task = asyncio.create_task(deliver())
+    try:
         while True:
             try:
-                await dispatch_minute(redis, utc_now())
+                await dispatch_minute(redis, utc_now(), pending)
             except Exception:
                 if asyncio.current_task().cancelling():
                     raise
                 logger.exception("短线机会状态处理失败")
             await asyncio.sleep(1)
+    finally:
+        deliver_task.cancel()
+        await asyncio.gather(deliver_task, return_exceptions=True)
+        if not pending.empty():
+            try:
+                await asyncio.wait_for(drain_pending(), timeout=5.0)
+            except TimeoutError:
+                logger.warning("停机前未能在 5 秒内补发完剩余 %d 条短线机会推送", pending.qsize())

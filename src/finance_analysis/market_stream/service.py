@@ -25,6 +25,7 @@ from finance_analysis.market_stream.config import (
     MarketStreamConfig,
     is_regular_trade_session,
     market_trading_date,
+    market_timezone,
     us_minute_cutoff,
 )
 from finance_analysis.market_stream.leader_lock import ElectedRedis, LeaderLock, service_redis
@@ -46,10 +47,11 @@ from finance_analysis.market_stream.symbol_state import (
 from finance_analysis.intraday_options.scoring import rolling_bars, trend_summary
 from finance_analysis.intraday_options.opportunities import calculate_opportunities, table_summary
 from finance_analysis.intraday_options.opportunity_alert import queue_observation, dispatch_loop
+from finance_analysis.intraday_options.alert_window import Minute, stock_minutes
 from finance_analysis.intraday_options.opportunity_tracking import observation
 from finance_analysis.market_stream.trend import calculate_ma_trend
 from finance_analysis.market_stream.warmup import LongbridgeHistoryLoader, merge_warmup_bars, warmup_bar_starts
-from finance_analysis.market_stream.watchlist_monitor import WatchListMonitor
+from finance_analysis.market_stream.watchlist_monitor import WatchListMonitor, load_stream_targets
 from finance_analysis.stocks.markets import MarketType
 
 logger = logging.getLogger(__name__)
@@ -83,6 +85,35 @@ class WarmupResult:
     history_error: Exception | None = None
 
 
+def _session_alert_minutes(symbol, market, bars, now, previous):
+    # CN/HK replace the entire display window each day. Only merge observations from earlier days.
+    local = bars[-1].bar_time.astimezone(market_timezone(market))
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return stock_minutes(symbol, bars, now, previous, int(midnight.timestamp()) // 60)
+
+
+async def _queue_stock_alert(owner, symbol, sample, *, retry=False):
+    if owner.lease_lost or not sample:
+        return
+    now = utc_now()
+    quote = owner.quotes.get(symbol)
+    quote_at = None
+    if (quote and quote.last_price and quote.last_price > 0 and quote.timestamp_kind != "received"
+            and quote.received_at and timedelta(0) <= now - quote.received_at <= timedelta(seconds=30)):
+        quote_at = quote.event_time
+    if retry and now - datetime.fromisoformat(sample["at"]) >= timedelta(minutes=1):
+        owner.awaiting_quote.pop(symbol, None)
+        return
+    if retry and (not quote_at or not timedelta(0) <= now - quote_at <= timedelta(minutes=1)):
+        return
+    if quote_at:
+        change = None
+        if quote.pre_close and quote.pre_close > 0:
+            change = (float(quote.last_price / quote.pre_close) - 1) * 100
+        sample = dict(sample, price=float(quote.last_price), change_pct=change)
+    await queue_observation(owner.repository.redis, symbol, sample, quote_at, now, waiting=owner.awaiting_quote)
+
+
 class MarketStreamService:
     def __init__(
         self,
@@ -106,6 +137,12 @@ class MarketStreamService:
         self.event_queue: asyncio.Queue[MarketEvent] = asyncio.Queue(maxsize=self.config.event_queue_size)
         self.quotes: dict[str, QuoteState] = {}
         self.bars_1m: dict[str, deque[CandleState]] = {}
+        self.awaiting_quote: dict[str, dict] = {}
+        self.alert_history: dict[str, list[Minute]] = {}
+        self.alert_symbols: frozenset[str] | None = None
+        self._alert_symbols_at: float = 0.0
+        self._alert_symbols_lock: asyncio.Lock = asyncio.Lock()
+        self._stock_alerts_enabled = self.watchlist_monitor.loader is load_stream_targets
         self.current_candles: dict[str, CandleState] = {}
         self.warming_buffers: dict[
             WarmupTaskKey,
@@ -421,6 +458,12 @@ class MarketStreamService:
                     self.quote_snapshot_dates[event.symbol] = quote_date
                     self.quote_snapshot_attempts.pop(event.symbol, None)
                 self.pending_quotes[event.symbol] = quote
+                waiting = self.awaiting_quote.get(event.symbol)
+                if waiting:
+                    try:
+                        await _queue_stock_alert(self, event.symbol, waiting, retry=True)
+                    except Exception:
+                        logger.exception("形态提醒报价恢复入队失败: %s", event.symbol)
                 await self._schedule_pattern_preview(event.symbol, state.market_type, quote=quote)
         elif event.event_type == "candle_1m":
             candle = event_to_candle(event)
@@ -504,7 +547,11 @@ class MarketStreamService:
                 self.bars_1m.get(candle.symbol, ()),
             )
             if state.market_type != "US":
-                self.bars_1m.pop(candle.symbol, None)
+                prev_bars = self.bars_1m.pop(candle.symbol, None)
+                if prev_bars:
+                    self.alert_history[candle.symbol] = stock_minutes(
+                        candle.symbol, prev_bars, utc_now(), self.alert_history.get(candle.symbol, ()),
+                    )
                 self.current_candles.pop(candle.symbol, None)
             self.pattern_states.pop(candle.symbol, None)
             self.pending_patterns.pop(candle.symbol, None)
@@ -572,6 +619,26 @@ class MarketStreamService:
             quote.pre_close = previous_close
             self.pending_quotes[symbol] = quote
 
+    async def _refresh_stock_alert_symbols(self, *, min_interval: float = 2.0) -> None:
+        from finance_analysis.database.repositories.opportunity_alert import subscribed_stocks
+
+        async with self._alert_symbols_lock:
+            if self.alert_symbols is not None and time.monotonic() - self._alert_symbols_at < min_interval:
+                return
+            if self.alert_symbols is None and self._alert_symbols_at > 0 and time.monotonic() - self._alert_symbols_at < min_interval:
+                return
+            try:
+                subscribed = frozenset(await asyncio.to_thread(subscribed_stocks))
+            except Exception:
+                self._alert_symbols_at = time.monotonic()
+                logger.warning("刷新证券形态提醒订阅失败", exc_info=True)
+                return
+            self.alert_symbols = subscribed
+            self._alert_symbols_at = time.monotonic()
+            for symbol in list(self.awaiting_quote):
+                if symbol not in subscribed:
+                    self.awaiting_quote.pop(symbol, None)
+
     async def _update_trend_state(
         self,
         symbol: str,
@@ -596,17 +663,24 @@ class MarketStreamService:
                 opportunities = await asyncio.to_thread(calculate_opportunities, ordered)
                 if trend.bar_time == ordered[-1].bar_time:
                     trend.opportunity = table_summary(opportunities)
-                quote = self.quotes.get(symbol)
-                now = utc_now()
-                quote_at = None
-                if (quote and quote.last_price and quote.last_price > 0 and quote.timestamp_kind != "received"
-                        and quote.received_at and timedelta(0) <= now - quote.received_at <= timedelta(seconds=30)):
-                    quote_at = quote.event_time
-                combined, windows = await asyncio.to_thread(trend_summary, ordered, ordered[0].bar_time)
-                sample = observation(opportunities, ordered, combined, windows)
-                if self.lease_lost:
-                    return
-                await queue_observation(self.repository.redis, symbol, sample, quote_at, now)
+                alert_symbols = getattr(self, "alert_symbols", None)
+                if getattr(self, "_stock_alerts_enabled", False):
+                    if time.monotonic() - getattr(self, "_alert_symbols_at", 0.0) >= 2.0:
+                        await self._refresh_stock_alert_symbols(min_interval=2.0)
+                        alert_symbols = self.alert_symbols
+                if alert_symbols is None or symbol in alert_symbols:
+                    combined, windows = await asyncio.to_thread(trend_summary, ordered, ordered[0].bar_time)
+                    if market_type == "US":
+                        minutes = await asyncio.to_thread(stock_minutes, symbol, bars, now)
+                    else:
+                        minutes = _session_alert_minutes(
+                            symbol, market_type, bars, now, self.alert_history.get(symbol, ())
+                        )
+                        self.alert_history[symbol] = minutes
+                    sample = await asyncio.to_thread(
+                        observation, opportunities, ordered, combined, windows, minutes=minutes
+                    )
+                    await _queue_stock_alert(self, symbol, sample)
             except Exception:
                 logger.exception("短线机会计算或入队失败: %s", symbol)
         try:
@@ -829,6 +903,10 @@ class MarketStreamService:
                     cutoff = us_minute_cutoff(observed)
                     bars = [bar for bar in bars if bar.bar_time >= cutoff]
                 else:
+                    # Preserve warmup minutes still inside the alert horizon before trimming the display session.
+                    self.alert_history[state.symbol] = _session_alert_minutes(
+                        state.symbol, state.market_type, bars, utc_now(), self.alert_history.get(state.symbol, ()),
+                    )
                     bars = [bar for bar in bars if market_trading_date(bar.bar_time, state.market_type) == trading_date]
             else:
                 trading_date = market_trading_date(utc_now(), state.market_type)
@@ -973,6 +1051,8 @@ class MarketStreamService:
         async with self._symbol_lock(symbol):
             self.quotes.pop(symbol, None)
             self.bars_1m.pop(symbol, None)
+            self.alert_history.pop(symbol, None)
+            self.awaiting_quote.pop(symbol, None)
             self.current_candles.pop(symbol, None)
             for key in [key for key in self.warming_buffers if key.symbol == symbol]:
                 self.warming_buffers.pop(key, None)

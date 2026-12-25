@@ -6,7 +6,8 @@ from decimal import Decimal as D
 
 from sqlalchemy import delete, select
 
-from finance_analysis.crypto_strategy.catalog import DUAL_ALPHA_BETA
+from finance_analysis.crypto_strategy import soxl_sqbox
+from finance_analysis.crypto_strategy.catalog import DUAL_ALPHA_BETA, SOXL_SQBOX
 from finance_analysis.database.models.crypto_simulation import SimulationAccount, SimulationFunding, SimulationTrade
 from finance_analysis.database.models.crypto_strategy import CryptoStrategyPeriod
 
@@ -65,6 +66,8 @@ def release(session, period, exits):
                 trade.closed, trade.exit, trade.reason = row.timestamp, price, "MANUAL_EXIT"
                 trade.profit = trade.quantity * (price - trade.entry)
                 account.realized += trade.profit
+                if period.strategy == SOXL_SQBOX:
+                    state = soxl_sqbox.settle_external_close(state, trade, price)
         if period.strategy == DUAL_ALPHA_BETA:
             for sleeve in state.get("sleeves", {}).values():
                 pos = sleeve["positions"].get(symbol)

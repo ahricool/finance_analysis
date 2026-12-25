@@ -1,6 +1,6 @@
 """Single elected streamer publishes real-time USD-M contract data to Redis."""
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import batched
 import json
 import logging
@@ -28,6 +28,12 @@ from finance_analysis.contracts.cache import (
 )
 from finance_analysis.database.repositories import contracts as repository
 from finance_analysis.integrations.crypto.binance import BinanceClient, number, parse_bar
+
+
+def _default_alert_symbols():
+    from finance_analysis.database.repositories.opportunity_alert import subscribed_contracts
+
+    return subscribed_contracts()
 
 logger = logging.getLogger(__name__)
 WS_MARKET = "wss://fstream.binance.com/market/stream"
@@ -75,15 +81,22 @@ class UniverseChanged(Exception):
 
 
 class ContractCollector:
-    def __init__(self, redis, client, connect=None, *, can_write=None):
+    def __init__(self, redis, client, connect=None, *, can_write=None, alert_symbols_loader=None):
         self.can_write = can_write
         self.redis = redis
         self.client = client
         self.connect = connect or websockets.connect
+        self._alert_symbols_loader = alert_symbols_loader or _default_alert_symbols
+        self._alert_symbols_lock = asyncio.Lock()
+        self._alert_symbols_loaded = False
+        self.alert_symbols: frozenset[str] | None = None
+        self._alert_symbols_at: float = 0.0
         self.minute_slots = asyncio.Semaphore(4)
+        self.analysis_slots = asyncio.Semaphore(8)
         self.minutes = {}
         self.prefix = {}
         self.quotes = {}
+        self.awaiting_quote = {}
         self.funding = {}
         self.daily_current = {}
         self.dirty = set()
@@ -91,11 +104,30 @@ class ContractCollector:
     async def symbols(self):
         return {row["symbol"] for row in await asyncio.to_thread(repository.contracts)}
 
+    async def refresh_alert_symbols(self, *, min_interval: float = 0.0):
+        async with self._alert_symbols_lock:
+            if min_interval > 0 and time.monotonic() - self._alert_symbols_at < min_interval:
+                return
+            try:
+                subscribed = frozenset(await asyncio.to_thread(self._alert_symbols_loader))
+            except Exception:
+                self._alert_symbols_at = time.monotonic()
+                logger.warning("Failed to refresh subscribed contract alert symbols", exc_info=True)
+                return
+            self.alert_symbols = subscribed
+            self._alert_symbols_at = time.monotonic()
+            for symbol in list(self.awaiting_quote):
+                if symbol not in subscribed:
+                    self.awaiting_quote.pop(symbol, None)
+
     async def load(self, symbols):
         self.minutes = {}
         self.prefix = {}
         self.quotes, self.funding, self.daily_current = {}, {}, {}
         self.dirty.clear()
+        self.awaiting_quote.clear()
+        self._alert_symbols_loaded = True
+        await self.refresh_alert_symbols()
         now = now_ms()
         for symbol in symbols:
             mark = await read_json(self.redis, key(symbol, "mark"), None)
@@ -222,7 +254,10 @@ class ContractCollector:
         analyses = {}
         for symbol, kind in dirty:
             if kind == "analysis":
-                analyses[symbol] = sorted(self.minutes[symbol].values(), key=lambda b: b["timestamp"])
+                # The display cache includes the forming minute. Recover the oldest closed slot
+                # from the existing prefix without changing display or strategy cache boundaries.
+                bars = sorted(self.minutes[symbol].values(), key=lambda b: b["timestamp"])
+                analyses[symbol] = bars, tuple(self.prefix.get(symbol, {}).values())
             elif kind == "minute":
                 rows = self.minutes[symbol]
                 p_rows = self.prefix.setdefault(symbol, {})
@@ -257,30 +292,64 @@ class ContractCollector:
                 if row["timestamp"] == now // DAY * DAY:
                     pipe.set(key(symbol, kind), json.dumps(row), ex=180)
                     writes += 1
+        # Refresh subscribed contract alerts before minute-close fanout if cache is older than 2s,
+        # so newly enabled alerts take effect on the very next closed minute even during warmup/repair.
+        if analyses and (self._alert_symbols_loaded or self.alert_symbols is not None) and time.monotonic() - self._alert_symbols_at >= 2.0:
+            await self.refresh_alert_symbols(min_interval=2.0)
+            now = now_ms()
         # Freeze all mutable market inputs before yielding to live WS updates.
-        alerts = []
-        for symbol, bars in analyses.items():
-            summary = await asyncio.to_thread(summarize, symbol, bars, now, include_alerts=True)
-            sample = summary.pop("alert_observation") if summary else None
-            pipe.set(key(symbol, "analysis"), json.dumps(summary), ex=120)
+        alert_symbols = self.alert_symbols
+        quotes_snapshot = {symbol: dict(self.quotes[symbol]) for symbol in analyses if symbol in self.quotes}
+        now_dt = datetime.fromtimestamp(now / 1000, UTC)
+
+        async def run_analysis(symbol, bars, prefix):
+            nonlocal writes
+            include_alerts = alert_symbols is None or symbol in alert_symbols
+            try:
+                async with self.analysis_slots:
+                    summary = await asyncio.to_thread(
+                        summarize, symbol, bars, now, include_alerts=include_alerts, alert_prefix=prefix
+                    )
+                sample = summary.pop("alert_observation", None) if summary else None
+                encoded = json.dumps(summary)
+            except Exception:
+                logger.warning("USD-M analysis failed for %s", symbol, exc_info=True)
+                return
+            pipe.set(key(symbol, "analysis"), encoded, ex=120)
             writes += 1
-            quote = self.quotes.get(symbol)
             if sample:
-                alerts.append((symbol, sample, quote["timestamp"] if quote else None))
+                quote = quotes_snapshot.get(symbol) or {}
+                sample.update(contract=True, price=quote.get("price"), change_pct=quote.get("change_pct"))
+                await self.queue_alert(symbol, sample, quote.get("timestamp"))
+
+        async with asyncio.TaskGroup() as group:
+            for symbol, kind in dirty:
+                if kind != "quote" or symbol in analyses or symbol not in self.awaiting_quote:
+                    continue
+                if alert_symbols is not None and symbol not in alert_symbols:
+                    self.awaiting_quote.pop(symbol, None)
+                    continue
+                pending_sample = self.awaiting_quote[symbol]
+                if now_dt - datetime.fromisoformat(pending_sample["at"]) >= timedelta(minutes=1):
+                    self.awaiting_quote.pop(symbol, None)
+                    continue
+                quote = self.quotes[symbol]
+                if 0 <= now - quote["timestamp"] <= MINUTE:
+                    sample = dict(pending_sample, price=quote["price"], change_pct=quote["change_pct"])
+                    group.create_task(self.queue_alert(symbol, sample, quote["timestamp"]))
+            for symbol, (bars, prefix) in analyses.items():
+                group.create_task(run_analysis(symbol, bars, prefix))
         if self.can_write and not await self.can_write():
             return
         if writes:
             await pipe.execute()
-        async with asyncio.TaskGroup() as group:
-            for symbol, sample, quote_at in alerts:
-                group.create_task(self.queue_alert(symbol, sample, quote_at))
 
     async def queue_alert(self, symbol, sample, quote_at):
         if self.can_write and not await self.can_write():
             return
         try:
             when = datetime.fromtimestamp(quote_at / 1000, UTC) if quote_at is not None else None
-            await queue_observation(self.redis, symbol, sample, when, datetime.now(UTC))
+            await queue_observation(self.redis, symbol, sample, when, datetime.now(UTC), waiting=self.awaiting_quote)
         except RedisError:
             self.dirty.add((symbol, "analysis"))
             logger.warning("USD-M opportunity observation will retry for %s", symbol, exc_info=True)
@@ -310,6 +379,7 @@ class ContractCollector:
         while True:
             if await self.symbols() != symbols:
                 raise UniverseChanged
+            await self.refresh_alert_symbols()
             if time.monotonic() - last_repair >= 60:
                 await self.repair_all(symbols)
                 last_repair = time.monotonic()

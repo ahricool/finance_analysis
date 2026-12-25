@@ -1,25 +1,82 @@
 """Shared per-symbol opt-ins for rolling opportunity alerts."""
 import json
+import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 
 from finance_analysis.core.time import coerce_aware_utc, utc_now
 from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
 from finance_analysis.database.session import DatabaseManager
 
+logger = logging.getLogger(__name__)
 
-def set_enabled(session, symbol, enabled):
+
+def clear_preferences(session, symbol):
+    session.execute(delete(OpportunityAlertPreference).where(OpportunityAlertPreference.symbol == symbol))
+
+
+def enabled_kinds(session, symbol):
+    pref = session.get(OpportunityAlertPreference, symbol)
+    return sorted(pref.kind_enabled_at) if pref else []
+
+
+def subscribed_stocks():
+    """Include active stock alerts even if the last personal watch-list entry disappears."""
+    with DatabaseManager.get_instance().session_scope() as session:
+        return [
+            symbol for symbol, kinds in session.execute(select(
+                OpportunityAlertPreference.symbol, OpportunityAlertPreference.kind_enabled_at,
+            ))
+            if kinds and symbol.endswith((".SH", ".SZ", ".BJ", ".US", ".HK"))
+        ]
+
+
+def subscribed_contracts():
+    """Return contract symbols with at least one enabled opportunity alert kind."""
+    with DatabaseManager.get_instance().session_scope() as session:
+        return {
+            symbol for symbol, kinds in session.execute(select(
+                OpportunityAlertPreference.symbol, OpportunityAlertPreference.kind_enabled_at,
+            ))
+            if kinds and not symbol.endswith((".SH", ".SZ", ".BJ", ".US", ".HK"))
+        }
+
+
+def set_kind(session, symbol, kind, enabled):
+    # Serialize edits to the shared symbol, including simultaneous first subscriptions.
     if enabled:
-        session.execute(insert(OpportunityAlertPreference).values(symbol=symbol, enabled_at=utc_now()).on_conflict_do_nothing())
+        stmt = insert(OpportunityAlertPreference).values(symbol=symbol, enabled_at=utc_now())
+        # Lock even an existing row until the read/modify/write finishes, including a concurrent last disable.
+        session.execute(stmt.on_conflict_do_update(index_elements=["symbol"], set_={"symbol": symbol}))
+    pref = session.get(OpportunityAlertPreference, symbol, with_for_update=True, populate_existing=True)
+    if pref is None:
+        return []
+    kinds = dict(pref.kind_enabled_at)
+    if enabled:
+        now = utc_now()
+        if not kinds:
+            pref.enabled_at = now
+            pref.tracking = None
+        kinds.setdefault(kind, now.isoformat())
     else:
-        session.execute(delete(OpportunityAlertPreference).where(OpportunityAlertPreference.symbol == symbol))
+        kinds.pop(kind, None)
+    if kinds:
+        pref.kind_enabled_at = kinds
+    else:
+        session.delete(pref)
+        session.flush()
+    return sorted(kinds)
 
 
 def tracking_views(session):
     views = {}
-    for symbol, state in session.execute(select(OpportunityAlertPreference.symbol, OpportunityAlertPreference.tracking)):
+    for symbol, kinds, state in session.execute(select(
+        OpportunityAlertPreference.symbol, OpportunityAlertPreference.kind_enabled_at, OpportunityAlertPreference.tracking,
+    )):
+        if not kinds:
+            continue
         state = state or {}
         position = state.get("position")
         event = state.get("last_event") or {}
@@ -35,7 +92,7 @@ def tracking_views(session):
 
 def record_observations(rows, now):
     with DatabaseManager.get_instance().session_scope() as session:
-        record_batch(session, rows, now)
+        return record_batch(session, rows, now)
 
 
 def record_batch(session, rows, now):
@@ -45,62 +102,49 @@ def record_batch(session, rows, now):
     preferences = session.scalars(select(OpportunityAlertPreference).where(
         OpportunityAlertPreference.symbol.in_(rows)
     ).order_by(OpportunityAlertPreference.symbol).with_for_update()).all()
+    alerts = {}
     for pref in preferences:
-        sample = json.loads(rows[pref.symbol])
-        at = datetime.fromisoformat(sample["at"])
-        if pref.enabled_at and at < coerce_aware_utc(pref.enabled_at):
+        if not pref.kind_enabled_at:
             continue
-        if now - at >= timedelta(minutes=1):
-            sample["signals"] = []
-        pref.tracking, _ = transition(pref.tracking, sample)
+        try:
+            sample = json.loads(rows[pref.symbol])
+            at = datetime.fromisoformat(sample["at"])
+            if at > now or (pref.enabled_at and at < coerce_aware_utc(pref.enabled_at)):
+                continue
+            if now - at >= timedelta(minutes=1):
+                sample["signals"] = []
+            elif sample["signals"]:
+                active = {kind for kind, since in pref.kind_enabled_at.items()
+                          if since is None or at >= datetime.fromisoformat(since)}
+                sample["signals"] = [s for s in sample["signals"] if s["kind"] in active]
+            pref.tracking, event = transition(pref.tracking, sample)
+            if event and event["signals"]:
+                alerts[pref.symbol] = (sample, pref.tracking)
+        except Exception:
+            logger.exception("短线机会状态更新失败，跳过异常样本: %s", pref.symbol)
+    return _save_alerts(session, alerts) if alerts else []
 
 
-def _enabled_preferences(boundary):
-    return select(OpportunityAlertPreference).where(or_(
-        OpportunityAlertPreference.enabled_at.is_(None),
-        OpportunityAlertPreference.enabled_at <= boundary,
-    )).order_by(OpportunityAlertPreference.symbol)
-
-
-def enabled_symbols(boundary):
-    with DatabaseManager.get_instance().session_scope() as session:
-        query = _enabled_preferences(boundary).with_only_columns(OpportunityAlertPreference.symbol)
-        return list(session.scalars(query))
-
-
-def save_digest(boundary, rows):
-    with DatabaseManager.get_instance().session_scope() as session:
-        return record_digest(session, boundary, rows)
-
-
-def record_digest(session, boundary, rows):
-    """Commit one shared notification per quarter, using the currently enabled switches."""
+def _save_alerts(session, alerts):
+    """Persist one notification per symbol in the same transaction as its minute transition."""
+    from finance_analysis.database.models.contracts import FuturesContract
     from finance_analysis.database.models.notification import Notification
     from finance_analysis.database.repositories.stock import InstrumentRepository
-    from finance_analysis.intraday_options.opportunity_report import digest_title, render_digest
+    from finance_analysis.intraday_options.opportunity_report import render_alert
 
-    title = digest_title(boundary)
-    if session.get_bind().dialect.name == "postgresql":
-        session.execute(text("SELECT pg_advisory_xact_lock(hashtext('rolling-opportunity-digest'))"))
-    if session.scalar(select(Notification.id).where(
-        Notification.uid.is_(None), Notification.route_type == "alert",
-        Notification.created_at >= boundary, Notification.title == title,
-    ).limit(1)) is not None:
-        return None
-
-    preferences = session.scalars(_enabled_preferences(boundary).where(
-        OpportunityAlertPreference.symbol.in_(rows)
-    ).with_for_update()).all()
-    if not preferences:
-        return None
-    selected = [rows[pref.symbol] for pref in preferences]
+    contracts = [symbol for symbol, (sample, _) in alerts.items() if sample.get("contract")]
+    anchors = dict(session.execute(select(FuturesContract.symbol, FuturesContract.underlying_symbol).where(
+        FuturesContract.symbol.in_(contracts)
+    )).all()) if contracts else {}
     names = InstrumentRepository.names_in_session(session, [
-        code for row in selected for code in (row["symbol"], row.get("underlying_symbol")) if code
+        anchors.get(symbol) or symbol for symbol in alerts
     ])
-    tracking = {pref.symbol: pref.tracking or {} for pref in preferences}
-    content = render_digest(boundary, selected, names, tracking)
-    row = Notification(uid=None, message_type="opportunity",
-                       route_type="alert", severity="info", title=title, content=content)
-    session.add(row)
+    messages = []
+    for symbol, (sample, state) in alerts.items():
+        title, content = render_alert(symbol, anchors.get(symbol), names, sample, state)
+        row = Notification(uid=None, message_type="opportunity", route_type="alert", severity="info",
+                           title=title, content=content)
+        session.add(row)
+        messages.append(row)
     session.flush()
-    return row.id, row.title, row.content, row.severity
+    return [(row.id, row.title, row.content, row.severity) for row in messages]

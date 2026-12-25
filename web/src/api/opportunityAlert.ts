@@ -1,4 +1,8 @@
 import apiClient from './index';
+import type { OpportunityBranch } from './intradayOptions';
+
+export type AlertKind = Exclude<OpportunityBranch['kind'], 'opening_breakout'>;
+type AlertPreferences = { enabled_kinds: AlertKind[] };
 
 function preferencePath(symbol: string, contract: boolean) {
   const code = encodeURIComponent(symbol);
@@ -6,12 +10,12 @@ function preferencePath(symbol: string, contract: boolean) {
 }
 
 export async function fetchOpportunityAlert(symbol: string, signal: AbortSignal, contract: boolean) {
-  const { data } = await apiClient.get<{ enabled: boolean }>(preferencePath(symbol, contract), { signal });
+  const { data } = await apiClient.get<AlertPreferences>(preferencePath(symbol, contract), { signal });
   return data;
 }
 
-export async function saveOpportunityAlert(symbol: string, enabled: boolean, contract: boolean) {
-  const { data } = await apiClient.put<{ enabled: boolean }>(preferencePath(symbol, contract), { enabled });
+export async function saveOpportunityAlert(symbol: string, kind: AlertKind, enabled: boolean, contract: boolean) {
+  const { data } = await apiClient.put<AlertPreferences>(preferencePath(symbol, contract), { kind, enabled });
   return data;
 }
 
@@ -24,7 +28,7 @@ export interface OpportunityTracking {
   event_at: string | null;
   action: string | null;
   exit: { direction: 'bullish' | 'bearish'; reason: string; at: string } | null;
-  signals: { kind: import('./intradayOptions').OpportunityBranch['kind']; direction: 'bullish' | 'bearish'; status: string }[];
+  signals: { kind: OpportunityBranch['kind']; direction: 'bullish' | 'bearish'; status: string }[];
 }
 
 export async function fetchOpportunityTracking(signal: AbortSignal) {

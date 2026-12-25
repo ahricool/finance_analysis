@@ -96,6 +96,7 @@ def test_audited_research(strategy, mode):
         "tradfi_trend_recovery_4h_1x": (188, 188),
         "fa_corr_swing_12h_1x": (852, 505),
         "turtle_border_pyramid_1x": (106, 110),
+        "soxl_sqbox_3h_s2_1x": (77, 77),
     }
     path = Path(backtest.__file__).parent / "ledgers" / f"{strategy}-{mode}.csv"
     with path.open(encoding="utf-8") as file:
@@ -486,6 +487,7 @@ def test_current_performance_roster_excludes_unreviewed_versions(db):
         ("US", "us_sp500_idio_beta_s4"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
         ("contract", "perp_gk_exp_ccgk_early_8h_1x"), ("contract", "tradfi_trend_recovery_4h_1x"),
         ("contract", "perp_macro_squeeze_8h_1x"), ("contract", "perp_vchan_semivol_8h_1x"),
+        ("contract", "soxl_sqbox_3h_s2_1x"),
         ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_dual20_amihud_idio_s2"),
         ("US", "us_ndx_amihud_idio_s4"), ("US", "us_ndx_rvol_accel_idio_s4"), ("US","us_ndx_amihud_upvol_barbell_s4"),
     }
@@ -505,7 +507,7 @@ def test_backtest_profiles_and_range_api(db, market):
     client = TestClient(app)
     catalog = client.get("/performance/strategies").json()
     specs = [s for s in catalog if s["market"] == market]
-    assert len(specs) == 4
+    assert len(specs) == (5 if market == "contract" else 4)
     assert all(s["backtest_range"] is None for s in catalog if s["market"] == "options")
     since, until, base = backtest.window(market)
     assert since.tzinfo == until.tzinfo == UTC
@@ -557,6 +559,7 @@ def test_full_nav_receipts_and_legacy_archive():
         "PERP2_TradFi_v3_T11_g28_b33": (679.54, -23.83),
         "M01": (601.65, -27.10),
         "Y107": (558.33, -26.93),
+        "PERP5_SOXL_SqBox3h_S2": (4065.22, -47.87),
     }
     items = [s for s in service.catalog() if s["market"] != "options"]
     assert {s["research_id"] for s in items} == set(expected)

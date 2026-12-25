@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, text, inspect
 
 def test_retire_catalog_preserves_other_tasks_and_schema(monkeypatch):
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_current_head() == "0121_tradfi_strategy_key"
+    assert scripts.get_current_head() == "0122_opportunity_alert_kinds"
     migration = scripts.get_revision("0092_retire_prediction_catalog").module
     # The deletion itself is portable; production/empty bootstrap also verified on PostgreSQL.
     engine = create_engine("sqlite://")
