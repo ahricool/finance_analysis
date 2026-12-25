@@ -46,6 +46,8 @@ def _series_bars(n: int, step_ret: float, start_ts: int = 0, step_ms: int = 3_60
 def test_all_presets_share_unlevered_allocations():
     assert set(CATALOG) == {
         "perp_gk_exp_ccgk_early_8h_1x",
+        "perp_crypto5_ofi_carry_12h_1x",
+        "perp_lead15_xs_rv_24h_1x",
         "perp_macro_squeeze_8h_1x",
         "perp_vchan_semivol_8h_1x",
         "fa_corr_swing_12h_1x",

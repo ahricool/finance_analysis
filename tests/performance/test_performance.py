@@ -92,6 +92,8 @@ def test_metrics_mid_window_costs_and_attribution():
 def test_audited_research(strategy, mode):
     expected = {
         "perp_gk_exp_ccgk_early_8h_1x": (116,120), "perp_macro_squeeze_8h_1x": (169,171), "perp_vchan_semivol_8h_1x": (151,155),
+        "perp_crypto5_ofi_carry_12h_1x": (135, 135),
+        "perp_lead15_xs_rv_24h_1x": (338, 341),
         DUAL_ALPHA_BETA: (380, 1009),
         "tradfi_trend_recovery_4h_1x": (188, 188),
         "fa_corr_swing_12h_1x": (852, 505),
@@ -486,10 +488,10 @@ def test_current_performance_roster_excludes_unreviewed_versions(db):
     assert {(item["market"], item["key"]) for item in service.catalog()} == {
         ("US", "us_sp500_idio_beta_s4"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
         ("contract", "perp_gk_exp_ccgk_early_8h_1x"), ("contract", "tradfi_trend_recovery_4h_1x"),
-        ("contract", "perp_macro_squeeze_8h_1x"), ("contract", "perp_vchan_semivol_8h_1x"),
+        ("contract", "perp_crypto5_ofi_carry_12h_1x"), ("contract", "perp_lead15_xs_rv_24h_1x"),
         ("contract", "soxl_sqbox_3h_s2_1x"),
-        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_dual20_amihud_idio_s2"),
-        ("US", "us_ndx_amihud_idio_s4"), ("US", "us_ndx_rvol_accel_idio_s4"), ("US","us_ndx_amihud_upvol_barbell_s4"),
+        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_capitulation_mr_s2"), ("CN", "cn_mainboard10_lowvol_s2"),
+        ("US", "us_ndx_amihud_idio_s4"), ("US", "us_non_ndx_gap_drift_s3"), ("US", "us_non_ndx_pullback_barbell_s5"),
     }
     for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "retired")):
         with pytest.raises(ValueError, match="策略或市场不存在"):
@@ -528,7 +530,14 @@ def test_backtest_profiles_and_range_api(db, market):
         for report in reports:
             assert report["base"] == base
             if market != "contract":
-                assert report["cagr"] > .50  # Closed research trades, not the forward account.
+                # Closed-trade reports can differ from marked NAV when final holdings remain open.
+                closed = {"C2_P3_03": (493, .843994569), "C1_11": (127, .358826194),
+                          "P3S_04": (112, .425028554), "P2R_08": (511, .436027748)}
+                if spec["research_id"] in closed:
+                    count, rate = closed[spec["research_id"]]
+                    assert report["count"] == count and report["cagr"] == pytest.approx(rate)
+                else:
+                    assert report["cagr"] > .50
             buckets = [g for g in report["groups"] if g["dimension"] == "factor_bucket"]
             assert sum(g["count"] for g in buckets) == report["count"]
             assert sum(g["pnl"] for g in buckets) == pytest.approx(report["pnl"])
@@ -548,17 +557,17 @@ def test_backtest_profiles_and_range_api(db, market):
 def test_full_nav_receipts_and_legacy_archive():
     expected = {
         "H1_p5_b35_f1_B": (112.02, -19.71),
-        "H2_s2_w65_b35_A": (111.46, -21.38),
-        "AA1_03_dual_6040_a20_mh8": (73.38, -29.99),
+        "C2_P3_03": (82.11, -20.10),
+        "C1_11": (35.91, -17.61),
         "CN1_v2_br40": (72.56, -12.72),
         "M2": (116.43, -24.07),
         "T1": (103.00, -23.55),
-        "Y3_7": (102.31, -21.74),
-        "AD1_6": (102.03, -24.21),
+        "P3S_04": (42.54, -23.82),
+        "P2R_08": (43.42, -19.93),
         "AD402": (704.94, -29.31),
         "PERP2_TradFi_v3_T11_g28_b33": (679.54, -23.83),
-        "M01": (601.65, -27.10),
-        "Y107": (558.33, -26.93),
+        "P6A06": (249.62, -29.23),
+        "S4B05": (199.92, -29.32),
         "PERP5_SOXL_SqBox3h_S2": (4065.22, -47.87),
     }
     items = [s for s in service.catalog() if s["market"] != "options"]

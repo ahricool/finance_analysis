@@ -632,6 +632,8 @@ async def run_cycle(env, client, leader, view, rules, *, guard=None):
     pool = CATALOG[model["strategy"]]["declared_symbols"]
     targets = {s: t for s, t in model["targets"].items() if s in pool and s not in released}
     cap = min(6, FLEX_GROSS_CAP[model["strategy"]])
+    if mode == "flexible":
+        cap *= model.get("book_multiplier", 1.0)
     room = leverage_parameters(model["strategy"])["margin_room"]
     weight_scale = flexible_weight_scale(targets, cap, room) if mode == "flexible" else D(1)
     sym_filled_rev = {}

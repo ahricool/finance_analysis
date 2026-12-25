@@ -33,6 +33,8 @@ def data():
         long_short_ratio=random(),
         taker_buy_ratio=random(),
         funding_rate=random(),
+        funding_event=random(),
+        taker_buy_turnover=random(),
     )
 
 

@@ -25,13 +25,19 @@ class StrategyDefinition:
     observation_start: date | None = None
 
     def source_id(self, market):
+        if self.risk_engine == "20261226":
+            from .orthogonal import IDS
+
+            return IDS[self.family]
         if self.risk_engine == "20261222":
             return ROUND_IDS[self.family]
         return SOURCE_IDS[(self.key, market)] + ("_trend_periods_v2" if self.version == "2" else "")
 
     def describe(self, market):
         if self.raw_db:
-            if self.risk_engine == "20261222":
+            if self.risk_engine == "20261226":
+                from .orthogonal import describe
+            elif self.risk_engine == "20261222":
                 from .round_rules import describe
             else:
                 from .cn_raw import describe
@@ -392,13 +398,27 @@ HISTORICAL_STRATEGIES += (
     _raw("us_sp500_resid_mom", "标普500残差动量", "residual", 8, account_dd=0.20, cooldown=20),
     _raw("us_lowdbeta_quality", "标普500低下行贝塔品质", "quality", 8, account_dd=0.18, cooldown=15),
 )
+
+
+def _orthogonal(*args, **kwargs):
+    return replace(_raw(*args, **kwargs), risk_engine="20261226", observation_start=date(2026, 12, 26))
+
+
 ACTIVE_STRATEGIES = (
     _raw("cn_dual20_s2_tilt65", "双创20cm两仓偏权突破", "dual20_tilt", 2, atr=2.5),
-    _raw("cn_allmarket_20cm_bonus", "全市场双创加权两仓动量", "all20_bonus", 2, atr=3.0),
-    _raw("cn_dual20_amihud_idio_s2", "双创非流动性与特质波动", "r9x4_fuse", 2, atr=2.0),
     _ALLMARKET_V2,
     _raw("us_sp500_idio_beta_s4", "标普500特质波动与上行贝塔", "idio_beta_mh", 4, account_dd=0.18, cooldown=15),
     _raw("us_ndx_amihud_idio_s4", "纳指100非流动性与特质波动", "amihud_idio_60", 4, account_dd=0.18, cooldown=15),
+    _orthogonal("cn_capitulation_mr_s2", "全市场短线超跌与隔夜吸筹回归", "capitulation_mr", 2),
+    _orthogonal("cn_mainboard10_lowvol_s2", "纯主板10cm低波隔夜吸筹突破", "mainboard10_lowvol", 2, atr=1.8),
+    _orthogonal("us_non_ndx_gap_drift_s3", "非纳指标普500跳空催化漂移", "non_ndx_gap_drift", 3,
+                atr=4., account_dd=.24, cooldown=10),
+    _orthogonal("us_non_ndx_pullback_barbell_s5", "非纳指标普500短线弹性回踩与宏观杠铃", "non_ndx_pullback_barbell", 5,
+                atr=3., account_dd=.16, cooldown=10),
+)
+RETIRED = (
+    _raw("cn_allmarket_20cm_bonus", "全市场双创加权两仓动量", "all20_bonus", 2, atr=3.0),
+    _raw("cn_dual20_amihud_idio_s2", "双创非流动性与特质波动", "r9x4_fuse", 2, atr=2.0),
     _raw(
         "us_ndx_rvol_accel_idio_s4", "纳指100量能加速与特质动量", "rvol_accel_idio_126", 4, account_dd=0.18, cooldown=15
     ),
@@ -410,8 +430,6 @@ ACTIVE_STRATEGIES = (
         account_dd=0.18,
         cooldown=15,
     ),
-)
-RETIRED = (
     _raw("cn_largecap_s2_150m", "高流动大中盘两仓突破", "largecap_s2", 2, atr=2.5),
     next(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2"),
     _raw("us_resid_reg_5", "美股残差回归趋势与避险停泊", "resid_reg", 5, account_dd=0.20, cooldown=15),

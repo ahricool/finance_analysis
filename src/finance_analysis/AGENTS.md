@@ -353,4 +353,4 @@ Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活�
 
 ## 2026-12-22 因子与绩效
 
-因子库 CN、US、PERP 的 round 文件由 scripts/export_factors.py 校验并导出。绩效用 contract 标识合约，按 Factor.strategies 反查构成，回测仅读 scripts/export_performance.py 生成的 CSV。研究成交与当前规则的差异见 docs/stock-strategies.md。LEAD15 在闭合小时线上计算，8 小时选仓，分钟保护。保留历史策略定义及成交，公开目录只读活跃项。
+因子库 CN、US、PERP 的 round 文件由 scripts/export_factors.py 校验并导出。绩效用 contract 标识合约，按 Factor.strategies 反查构成，回测仅读 scripts/export_performance.py 生成的 CSV。研究成交与当前规则的差异见 docs/stock-strategies.md。AD402、P6A06、S4B05 使用闭合小时线，分别每 8、12、24 小时选仓，分钟保护。保留历史策略定义及成交，公开目录只读活跃项。

@@ -87,7 +87,7 @@ def market_gate(data, policy):
     return gate, bad, b, b >= 0.60 and bull
 
 
-def exposure(state, policy, strong):
+def exposure(state, policy, strong, *, floor=FLOOR):
     nav = state["nav"]
     dd = 1 - nav / max(nav, state["nav_peak"])
     returns = state.get("returns20", [])
@@ -96,7 +96,7 @@ def exposure(state, policy, strong):
         vt = np.clip(policy.target / max(0.10, np.std(returns, ddof=1) * np.sqrt(252)), 0.30, 1.0)
     if strong and (policy.sp500 or dd <= 0.08):
         vt = 1.0
-    cppi = np.clip((FLOOR - dd) / (FLOOR - 0.08), 0.25, 1.0) if dd > 0.08 else 1.0
+    cppi = np.clip((floor - dd) / (floor - 0.08), 0.25, 1.0) if dd > 0.08 else 1.0
     return min(vt, cppi)
 
 
@@ -201,15 +201,21 @@ def decide(spec, state, data):
     )
 
 
-def budgets(spec, selected, free, cash, opening):
+def budgets(spec, selected, free, cash, opening, *, held=None):
+    from . import orthogonal as ortho
+
     if not selected:
         return []
-    amount = min(cash, max(0.0, selected[0]["target"] * opening - (opening - cash)) * (1 + COST))
+    used = held if spec.family in ortho.US and held is not None else opening - cash
+    amount = min(cash, max(0.0, selected[0]["target"] * opening - used) * (1 + COST))
     if selected[0]["leg"] == "park":
         return [amount]
     vol = np.array([v["atr"] / v["signal_close"] for v in selected])
     weights = np.ones(free)
     weights[: len(vol)] = np.clip(np.median(vol) / vol, 0.55, 1.45)
-    if US[spec.family].tilt and free > 1:
+    if spec.family in ortho.US:
+        if ortho.US[spec.family].tilt and free > 1:
+            weights *= ortho.TILT[:free]
+    elif US[spec.family].tilt and free > 1:
         weights *= TILT[:free]
     return amount * weights / weights.sum()

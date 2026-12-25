@@ -28,9 +28,12 @@ def test_active_metadata_and_historical_baseline():
             if spec.key == "regression_dd20":
                 assert spec == definition(spec.key, market, HISTORICAL_STRATEGIES)
             else:
-                assert spec.observation_start == START and spec.raw_db
+                new = spec.risk_engine == "20261226"
+                assert spec.observation_start == (date(2026, 12, 26) if new else START) and spec.raw_db
                 source = ("2026-12-22-evolution-3markets" if market=="US" or spec.family=="r9x4_fuse"
                           else "2026-12-22-high-cagr-factors")
+                if new:
+                    source = "2026-12-26-orthogonal-high-cagr"
                 assert description["metadata"]["research_round"] == source
                 assert (
                     description["metadata"]["research_url"]
@@ -314,8 +317,8 @@ def test_cn_breadth_keeps_missing_ma50_out_of_numerator_only():
 
 def test_active_roster_excludes_retired_families_and_projects_rules():
     assert [s.family for s in ACTIVE_STRATEGIES] == [
-        "dual20_tilt", "all20_bonus", "r9x4_fuse", "allmarket",
-        "idio_beta_mh", "amihud_idio_60", "rvol_accel_idio_126", "amihud_upvol_60",
+        "dual20_tilt", "allmarket", "idio_beta_mh", "amihud_idio_60",
+        "capitulation_mr", "mainboard10_lowvol", "non_ndx_gap_drift", "non_ndx_pullback_barbell",
     ]
     for family in ("dual_s3", "core", "wheel", "ndx", "residual", "quality"):
         assert SPECS[family] in HISTORICAL_STRATEGIES and SPECS[family] not in ACTIVE_STRATEGIES

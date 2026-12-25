@@ -6,13 +6,13 @@ import pytest
 
 from finance_analysis.stock_strategies import evolution as evo
 from finance_analysis.stock_strategies.engine import advance, initial_state
-from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES
+from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, RETIRED
 from finance_analysis.stock_strategies.signals import decide
 from .helpers import inputs
 from .test_cn_raw import A, B, MAIN, panel
 
 START = date(2026, 12, 22)
-SPECS = {s.family: s for s in ACTIVE_STRATEGIES}
+SPECS = {s.family: s for s in (*ACTIVE_STRATEGIES, *RETIRED)}
 
 
 def cn_data(day=START):

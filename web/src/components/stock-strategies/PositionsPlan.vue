@@ -144,7 +144,12 @@ const tone = (v: number | null) => v == null || v === 0 ? '' : v > 0 ? 'text-mar
             v-if="plan.market"
             class="mt-2 text-xs leading-relaxed"
           >
-            自算市场分 {{ num(plan.market.score) }} · ETF {{ plan.market.regime }} · 连续弱市 {{ plan.market.weakDays }} 日<br>
+            <template v-if="plan.market.target != null">
+              MA50 广度 {{ num(plan.market.score) }}% · 股票预算上限 {{ pct(plan.market.target) }} · {{ plan.market.regime }}
+            </template>
+            <template v-else>
+              自算市场分 {{ num(plan.market.score) }} · ETF {{ plan.market.regime }} · 连续弱市 {{ plan.market.weakDays }} 日
+            </template><br>
             {{ plan.market.stockOn ? '股票允许新增' : '股票停止新增' }}
             {{ plan.market.forceOn ? ' · 回踩 ETF 开启' : plan.market.parkOn ? ' · 防御 ETF 开启' : ' · ETF 停止新增' }}
           </p>

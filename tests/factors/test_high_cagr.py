@@ -9,7 +9,7 @@ from finance_analysis.interfaces.api.v1.schemas.factors import Record
 from finance_analysis.performance.service import catalog
 
 
-@pytest.mark.parametrize("market,count", [("CN", 23), ("US", 26), ("PERP", 19)])
+@pytest.mark.parametrize("market,count", [("CN", 31), ("US", 31), ("PERP", 23)])
 def test_frozen_record_and_prefixes(market, count):
     payload = files("finance_analysis.factors").joinpath(f"round_{market}.json").read_bytes()
     record = Record.model_validate_json(payload)
@@ -31,6 +31,8 @@ def test_frozen_record_and_prefixes(market, count):
         eligible=c > 0,
         taker_buy_ratio=c * 0.45,
         funding_rate=c * 0.001,
+        funding_event=c * 0.00001,
+        taker_buy_turnover=c * 9e7,
     )
     engine = Engine(market, frames)
     links = {f"{s['market']}/{s['key']}": {f["key"] for f in s["factors"]} for s in catalog()}

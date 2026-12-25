@@ -25,6 +25,12 @@ def _market_exits(family, regime, etf_regime, market_off, benchmark_ok, force_al
 
 
 def decide(spec, state, data):
+    if spec.risk_engine == "20261226":
+        from .orthogonal import current, decide as orthogonal_decide
+
+        if "orthogonal" not in data.trends:
+            data.trends["orthogonal"] = current(data)
+        return orthogonal_decide(spec, state, data)
     if spec.raw_db:
         if data.market == "US":
             from .evolution import US, decide as evolution_decide

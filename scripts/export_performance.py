@@ -1,9 +1,10 @@
-"""Offline export only. Run in the pinned finance_discovery environment from the FA repository root."""
+"""Offline export. Run uv run python scripts/export_performance.py DISCOVERY_ROOT from the FA repository root."""
 
 from pathlib import Path
 import json
 import csv
 import tempfile
+import subprocess
 import sys
 import numpy as np
 import pandas as pd
@@ -126,11 +127,18 @@ def export(panel, trades, key, mode, benchmark, events):
             qty += dq
             if abs(qty * px) < 1e-6:
                 qty = 0.0
-    with (OUTPUT / f"{key}-{mode}.csv").open("w", encoding="utf-8", newline="") as file:
+    path = OUTPUT / f"{key}-{mode}.csv"
+    with path.open("w", encoding="utf-8", newline="") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(FIELDS)
         for row in sorted(rows, key=lambda r: r[1]):
             writer.writerow(row)
+    check_csv(path, pd.DataFrame(sorted(rows, key=lambda r: r[1]), columns=FIELDS))
+
+
+def check_csv(path, expected):
+    actual = pd.read_csv(path, float_precision="round_trip", keep_default_na=False)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True, check_dtype=False)
 
 
 def regimes(panel):
@@ -307,7 +315,9 @@ def write_stock(x, fills, key, market, names, signal):
             ]
         )
     df = pd.DataFrame(rows, columns=FIELDS)
-    df.to_csv(OUTPUT / f"{market}-{key}-fixed.csv", index=False)
+    path = OUTPUT / f"{market}-{key}-fixed.csv"
+    df.to_csv(path, index=False)
+    check_csv(path, df)
     print(key, len(df), flush=True)
     return df
 
@@ -426,12 +436,30 @@ def evolution_stocks(root):
                 t2_maxdd_pct=stress.loc["T+2", "dd_pct"],
                 double_cost_cagr_pct=stress.loc["S20", "cagr_pct"],
             )
-    dump(OUTPUT.parent / "research.json", info)
+    target = OUTPUT.parent / "research.json"
+    dump(target, {**json.loads(target.read_bytes()), **info})
 
 
 def main(root):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(OUTPUT.parents[2].resolve()))
+    if "legacy" not in sys.argv:
+        import orthogonal_replay as replay
+        from finance_analysis.factors.orthogonal import ROUND
+
+        run = root / "data/runs" / ROUND
+        if "perp" in sys.argv:
+            with tempfile.TemporaryDirectory() as work:
+                target = OUTPUT.parents[1] / "crypto_strategy/research_v2.json"
+                replay.perp(run / "perp", Path(work), target, export, regimes, dump)
+        elif "stocks" in sys.argv:
+            for market in ("CN", "US"):
+                replay.stocks(run / market.lower(), market, write_stock)
+            replay.stock_metrics(run, OUTPUT.parent / "research.json", dump)
+        else:
+            for env, kind in ((Path(".venv"), "stocks"), (root / ".research-venv", "perp")):
+                subprocess.run([env / "bin/python", "-B", __file__, root, kind], check=True)
+        return
     run = root / "data/runs" / EVOLUTION
     if "stocks" not in sys.argv:
         with tempfile.TemporaryDirectory() as work:

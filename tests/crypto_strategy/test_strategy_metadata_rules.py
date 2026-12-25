@@ -35,8 +35,8 @@ def test_all_crypto_strategies_expose_complete_metadata_and_structured_rules():
     assert {item["key"] for item in items} == {
         "perp_gk_exp_ccgk_early_8h_1x",
         TRADFI,
-        "perp_macro_squeeze_8h_1x",
-        "perp_vchan_semivol_8h_1x",
+        "perp_crypto5_ofi_carry_12h_1x",
+        "perp_lead15_xs_rv_24h_1x",
         "soxl_sqbox_3h_s2_1x",
     }
 

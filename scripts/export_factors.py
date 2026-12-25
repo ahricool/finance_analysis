@@ -25,6 +25,8 @@ def panels(run, market, tmp):
     from finance_analysis.factors.evolution import KEYS, equities
     from finance_analysis.factors.perp_evolution import panels as hourly_panels
 
+    from finance_analysis.factors import orthogonal
+
     evolution = run.parent / EVOLUTION / market.lower()
     if market == "CN":
         sys.path.insert(0, str(run / "cn"))
@@ -57,6 +59,9 @@ def panels(run, market, tmp):
             if ref is not None:
                 np.testing.assert_allclose(v, ref, atol=1e-9, err_msg=k)
             scores[k] = (np.where(x.liquid[ix], v[ix], np.nan), x.o[ix, :n])
+        for k in orthogonal.keys(market):
+            v = orthogonal.calculate(k, raw).to_numpy()
+            scores[k] = (np.where(x.liquid[ix], v[ix], np.nan), x.o[ix, :n])
         return dates, prices, scores, count
     if market == "US":
         sys.path.insert(0, str(run / "us"))
@@ -85,6 +90,9 @@ def panels(run, market, tmp):
             v = values[k].to_numpy()
             np.testing.assert_allclose(v, z.F[k][:, : x.n], atol=1e-9, err_msg=k)
             scores[k] = (np.where(z.eligible[ix, : x.n], v[ix], np.nan), op, subset)
+        for k in orthogonal.keys(market):
+            v = orthogonal.calculate(k, raw).to_numpy()
+            scores[k] = (np.where(z.eligible[ix, : x.n], v[ix], np.nan), op, subset)
         return x.d[ix], x.spy[ix], scores, x.n
 
     # Copy Python modules and the required reference receipt. bootstrap.py locates its dependencies relative to this tree.
@@ -112,6 +120,11 @@ def panels(run, market, tmp):
     raw["funding_rate"] = pd.DataFrame(h.ann_fr_1h)
     for k, v in hourly_panels(raw).items():
         feats[k] = v.to_numpy()[h.ms.searchsorted(decision) - 1]
+    raw["amount"] = pd.DataFrame(h.q).where(h.valid)
+    raw["taker_buy_turnover"] = pd.DataFrame(h.bq).where(h.valid)
+    raw["funding_event"] = pd.DataFrame(h.fr)
+    for k in orthogonal.keys(market):
+        feats[k] = orthogonal.calculate(k, raw).to_numpy()[h.ms.searchsorted(decision) - 1]
     return dates, close[ix, 0], {k: (v[ix], op, close[ix]) for k, v in feats.items()}, len(p.symbols)
 
 
@@ -243,8 +256,12 @@ def export(run, market, panel):
     daily = pd.read_parquet(parquet).rename(columns={"signal_day": "date"})
     from finance_analysis.factors.evolution import KEYS
 
+    from finance_analysis.factors import orthogonal
+
     digest = hashlib.sha256(
-        (OUTPUT / "evolution.py").read_bytes()
+        (OUTPUT / "orthogonal.py").read_bytes()
+        + (OUTPUT / "high_cagr.py").read_bytes()
+        + (OUTPUT / "evolution.py").read_bytes()
         + (OUTPUT / "perp_evolution.py").read_bytes()
         + path.read_bytes()
         + parquet.read_bytes()
@@ -261,7 +278,7 @@ def export(run, market, panel):
             target = item if pool != "ndx" else item.setdefault("ndx", {})
             for phase, ix in parts.items():
                 target[phase] = []
-                if key in KEYS[market]:
+                if key in KEYS[market] or key in orthogonal.keys(market):
                     from finance_analysis.factors.evaluation import evaluate
 
                     a, op = values[:2]
@@ -316,9 +333,9 @@ def export(run, market, panel):
     data = dict(
         id=digest[:32],
         digest=digest,
-        created=datetime.fromtimestamp(max(path.stat().st_mtime, parquet.stat().st_mtime), UTC).isoformat(),
+        created=datetime.fromisoformat(orthogonal.ROUND[:10]).replace(tzinfo=UTC).isoformat(),
         market=market,
-        environment=dict(round=EVOLUTION, python=sys.version.split()[0], pandas=pd.__version__),
+        environment=dict(round=orthogonal.ROUND, python=sys.version.split()[0], pandas=pd.__version__),
         catalog=[REGISTRY[k].metadata() for k in scores],
         plan=dict(
             start=dates[0],

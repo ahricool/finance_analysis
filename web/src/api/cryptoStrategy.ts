@@ -12,6 +12,10 @@ interface ResearchWindow {
 }
 export type LeverageMode = 'fixed' | 'flexible';
 export interface StrategyResearch {
+  ew4_cagr_pct?: number; ew4_maxdd_pct?: number; ew4_sharpe?: number; ew4_calmar?: number;
+  max_daily_ret_corr?: number; max_daily_hold_jaccard?: number;
+  max_both_active_hold_jaccard?: number; max_same_day_buy_overlap?: number;
+  avg_daily_trades?: number; avg_hold_days?: number; avg_hold_hours?: number;
   fixed_1x_cagr_pct?: number; fixed_1x_max_dd_pct?: number; fixed_1x_sharpe?: number; fixed_1x_calmar?: number;
   flexible_cagr_pct?: number; flexible_max_dd_pct?: number; flexible_avg_leverage?: number; flexible_max_leverage?: number;
   flexible_sharpe?: number; flexible_calmar?: number; flexible_liquidations?: number;

@@ -13,6 +13,7 @@ from finance_analysis.stock_strategies.registry import INITIAL_CAPITAL
 from finance_analysis.stock_strategies.signals import decide
 from finance_analysis.stock_strategies.us_raw import PARK_SLOTS, budgets
 from . import evolution as evo
+from . import orthogonal as ortho
 
 
 def native_scalars(value):
@@ -134,6 +135,9 @@ def _open_buys(plan, positions, traded, data, free, blocked, *, strict):
 
 
 def _atr_multiple(spec, item):
+    if spec.family == ortho.MB and "entry_price" in item:
+        mfe = item["peak"] / item["entry_price"] - 1
+        return spec.atr * min([1.] + [mult for level, mult in ortho.MFE if mfe >= level])
     if spec.family == evo.AA and item["leg"] != "stock":
         return PARK_ATR
     if spec.family in MFE and item.get("leg") == "stock" and "entry_price" in item:
@@ -145,9 +149,10 @@ def _atr_multiple(spec, item):
 def advance(spec, previous, data, start_date):
     us = spec.raw_db and data.market == "US"
     strict = spec.family in BREAKOUT or (spec.family == "allmarket" and spec.version == "2")
-    evolved = spec.family in evo.US
+    strict = strict or spec.family in ortho.WEIGHTS
+    evolved = spec.family in evo.US or spec.family in ortho.US
     audited = (
-        evolved
+        evolved or spec.family in ortho.WEIGHTS
         or spec.family in (evo.AA, "dual20_tilt", "all20_bonus")
         or (spec.family == "allmarket" and spec.version == "2")
     )
@@ -180,6 +185,8 @@ def advance(spec, previous, data, start_date):
                 continue
             if not executable(data, code, "SELL", strict=strict):
                 pos["pending_exit"] = reasons
+                if spec.family in ortho.IDS:
+                    pos.setdefault("pending_signal", plan["signal_date"])
                 blocked.append(
                     dict(code=code, name=pos["name"], action="SELL", reason="卖出开盘不可交易，保留待卖出状态")
                 )
@@ -202,12 +209,12 @@ def advance(spec, previous, data, start_date):
                     fee=quantity * price * rate,
                     pnl=pnl,
                     reasons=reasons,
-                    signal_date=plan["signal_date"],
+                    signal_date=pos.get("pending_signal", plan["signal_date"]),
                 )
             )
             del positions[code]
             traded.add(code)
-        opening = state["cash"] + sum(
+        held_value = sum(
             p["quantity"]
             * (
                 data.features[c]["open"]
@@ -216,6 +223,7 @@ def advance(spec, previous, data, start_date):
             )
             for c, p in positions.items()
         )
+        opening = state["cash"] + held_value
         if evolved and state["stopped"] and not positions:
             state.update(stopped=False, pause_remaining=spec.cooldown - 1, cycle_peak=state["cash"])
             paused = True
@@ -238,9 +246,12 @@ def advance(spec, previous, data, start_date):
         if can_buy:
             available = state["cash"]
             selected = _open_buys(plan, positions, traded, data, free, blocked, strict=strict)
-            amounts = (evo.budgets if evolved else budgets)(spec, selected, free, available, opening) if us else []
+            if evolved:
+                amounts = evo.budgets(spec, selected, free, available, opening, held=held_value)
+            elif us:
+                amounts = budgets(spec, selected, free, available, opening)
             tilt = (
-                spec.family in (*TILTED, evo.AA)
+                spec.family in (*TILTED, evo.AA, *ortho.WEIGHTS)
                 and free == len(selected) == 2
                 and all(item["leg"] == "stock" for item in selected)
             )
@@ -255,6 +266,8 @@ def advance(spec, previous, data, start_date):
                 atr = candidate["atr"] * scale
                 if us:
                     budget = min(state["cash"], amounts[index])
+                elif spec.family in ortho.WEIGHTS and tilt:
+                    budget = min(state["cash"], available * ortho.WEIGHTS[spec.family][index])
                 elif spec.family == evo.AA and tilt:
                     budget = available * (evo.CN_TILT if index == 0 else 1 - evo.CN_TILT)
                 elif spec.family in TILTED:
@@ -285,7 +298,8 @@ def advance(spec, previous, data, start_date):
                     mark=price,
                     mark_date=data.day.isoformat(),
                     peak=price,
-                    stop=price - _atr_multiple(spec, candidate) * atr if spec.atr else None,
+                    stop=(price - _atr_multiple(spec, candidate) * atr
+                          if spec.atr and spec.family not in ortho.US else None),
                     **role,
                     pending_exit=[],
                 )
@@ -330,7 +344,7 @@ def advance(spec, previous, data, start_date):
         raise ValueError("模拟账户净值或现金守恒校验失败")
     state["nav"] = nav
     state["turnover_ratio"] += sum(f["amount"] for f in fills) / nav
-    if spec.risk_engine == "20261222":
+    if spec.risk_engine in ("20261222", "20261226"):
         for p in positions.values():
             p["held_sessions"] = p.get("held_sessions", 0) + 1
     liquidate = []
@@ -347,16 +361,23 @@ def advance(spec, previous, data, start_date):
     if evolved and state["sessions"]:
         state["returns20"] = (state.get("returns20", []) + [nav / old_nav - 1])[-20:]
     for code in liquidate:
-        decision["exits"].setdefault(code, []).append("账户回撤触发清仓与暂停")
+        reasons = decision["exits"].setdefault(code, [])
+        if spec.family in ortho.US:
+            reasons.insert(0, "账户回撤触发清仓与暂停")
+        else:
+            reasons.append("账户回撤触发清仓与暂停")
     # Compare with the existing stop before incorporating this close's peak/ATR.
     for code, pos in positions.items():
         f = data.features.get(code, {})
         reasons = decision["exits"].setdefault(code, [])
         if stop_breached(pos, f):
-            reasons.append("收盘跌破此前ATR跟踪线")
+            if spec.family == ortho.MB and not pos.get("pending_exit"):
+                reasons.clear()
+            if not (spec.family == ortho.MB and pos.get("pending_exit")):
+                reasons.append("收盘跌破此前ATR跟踪线")
         if f.get("valid"):
             pos["peak"] = max(pos["peak"], f["close"])
-            if spec.atr and finite(f.get("atr")):
+            if spec.atr and spec.family not in ortho.US and finite(f.get("atr")):
                 pos["stop"] = max(pos["stop"], pos["peak"] - _atr_multiple(spec, pos) * f["atr"])
     state["macro_bad"], state["breadth_bad"] = decision["macro_bad"], decision["breadth_bad"]
     for item in decision["candidates"]:
@@ -413,7 +434,8 @@ def advance(spec, previous, data, start_date):
         pause_remaining=state["pause_remaining"],
         breadth=decision["breadth"],
         breadth_denominator=decision["breadth_denominator"],
-        provenance=data.provenance,
+        provenance=(dict(data.provenance, formula="2026-12-26-orthogonal-high-cagr")
+                    if spec.family in ortho.IDS else data.provenance),
         next_is_historical=False,
     )
     snapshot = dict(

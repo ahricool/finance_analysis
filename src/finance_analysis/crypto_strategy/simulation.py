@@ -15,6 +15,7 @@ from finance_analysis.contracts.cache import key, read_strategy_minutes
 from finance_analysis.crypto_strategy import (
     dual_alpha_beta,
     evolution,
+    orthogonal,
     protection,
     soxl_sqbox,
     tradfi_trend_recovery,
@@ -28,7 +29,7 @@ from finance_analysis.crypto_strategy.catalog import (
     DUAL_ALPHA_BETA,
     FLEX_GROSS_CAP,
     INTERVAL_SECONDS,
-    RESEARCH_ROUND,
+    execution_round,
     SOXL_SQBOX,
     SYMBOL,
     TRADFI,
@@ -63,6 +64,7 @@ PROTECTIVE_REASONS = frozenset({
     "INITIAL_STOP",
     "RATCHET_LOCK",
     "RATCHET_TRAIL",
+    "STALL_EXIT",
     "MAX_LOSS",
 })
 
@@ -269,7 +271,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
 
     if not valid_quotes and (strategy not in (TURTLE, SOXL_SQBOX) or not open_trades or in_max_loss):
         # Confirmed bars still carry stop and TP events during a quote outage.
-        if not in_max_loss and strategy in (CORR_SWING, TRADFI, *evolution.SIGNALS):
+        if not in_max_loss and strategy in (CORR_SWING, TRADFI, *evolution.STRATEGIES):
             for t in open_trades:
                 if fa_core.valid_profile(t.profile or {}, risk_bounds=settings.get("risk_bounds")):
                     protection.monitor(session, account, t, strategy, snapshots.get(t.symbol, {}), None, now)
@@ -385,6 +387,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         account.signal_state = state
     drawdown = float(max(D(0), 1 - equity / peak)) if peak > 0 else 0.0
 
+    if settings.get("bt_bph"):
+        state["book"] = orthogonal.throttle(
+            state.get("book"), now // MINUTE, float(equity), float(INITIAL_EQUITY), settings["bt_bph"]
+        )
+        account.signal_state = dict(state)
+        settings["leverage_parameters"]["risk_budget_sl"] *= state["book"]["mult"]
+
     closed_protective_now: set[str] = set()
     for t in open_trades:
         q = valid_quotes.get(t.symbol)
@@ -462,7 +471,13 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         candidates = _tradfi_ready_candidates(candidates, end, now)
         if candidates is None:
             return
-    if strategy in evolution.SIGNALS:
+    if strategy in orthogonal.PARAMS and now - end < TRADFI_READY_GRACE_MS:
+        # Allow asynchronous cache refresh before locking the cross-section at a UTC boundary.
+        if any(not snap.get("hourly") or not dual_alpha_beta._hourly_is_fresh_for(snap, end)
+               for snap in candidates.values()):
+            account.status = "WAITING_BARS"
+            return
+    if strategy in evolution.STRATEGIES:
         feats = [f for f in evolution.score(strategy, snapshots, end, declared) if f["symbol"] in candidates]
         candidates = {}
     for sym, snap in candidates.items():
@@ -488,7 +503,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         account.status = "WAITING_BARS"
         return
 
-    if strategy == TRADFI or strategy in evolution.SIGNALS:
+    if strategy == TRADFI or strategy in evolution.STRATEGIES:
         scored = {f["symbol"]: f for f in feats}
     else:
         scored = fa_core.score_universe(feats, settings)
@@ -502,13 +517,16 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         else:
             rebalanceable[t.symbol] = t
 
+    clusters, groups = fa_core.CLUSTER_MAP, fa_core.PAIR_GROUP_MAP
+    if strategy in orthogonal.PARAMS:
+        clusters, groups = evolution.CLUSTERS, {}
     frozen_syms = {t.symbol for t in frozen_trades}
     frozen_clusters: dict[int, int] = {}
     frozen_pgs: set[int] = set()
     for t in frozen_trades:
-        cid = fa_core.CLUSTER_MAP.get(t.symbol, 6)
+        cid = clusters.get(t.symbol, 6)
         frozen_clusters[cid] = frozen_clusters.get(cid, 0) + 1
-        pg = fa_core.PAIR_GROUP_MAP.get(t.symbol, 0)
+        pg = groups.get(t.symbol, 0)
         if pg > 0:
             frozen_pgs.add(pg)
 
@@ -554,6 +572,8 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     top_audit = sorted(scored.values(), key=lambda item: -abs(float(item.get("entry_score", 0.0) or 0.0)))[:6]
     next_state = dict(account.signal_state) if isinstance(account.signal_state, dict) else {}
     next_state["peak_equity"] = str(peak)
+    if settings.get("bt_bph"):
+        next_state["book_multiplier"] = state["book"]["mult"]
     next_state["last_decision"] = {
         "end": end,
         "targets": {sym: round(w, 6) for sym, w in targets.items()},
@@ -604,7 +624,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         return
 
     max_gross = D(str(settings["max_gross_weight"]))
-    if strategy in evolution.SIGNALS:
+    if strategy in evolution.STRATEGIES:
         max_gross = D(settings["leverage_parameters"]["margin_room"])
     max_slot = D(str(settings.get("max_slot_weight", "0.45")))
     tiered = settings.get("universe_policy", "all19_tiered") == "all19_tiered"
@@ -671,7 +691,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
     avail_gross = max(D(0), max_gross * equity - reserved)
     total_desired = sum(desired_notional.values(), D(0))
     gross_scale = min(D(1), avail_gross / total_desired) if total_desired > D(0) else D(0)
-    if strategy in evolution.SIGNALS:
+    if strategy in evolution.STRATEGIES:
         # LEAD15 routes in declared order after gross scaling. Remaining margin
         # is checked per fill, with a reserve for fees and adverse slippage.
         targets = {s: targets[s] for s in declared if s in targets}
@@ -793,9 +813,9 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         cl_used = dict(frozen_clusters)
         pg_used = set(frozen_pgs)
         for t in rebalanceable.values():
-            cid = fa_core.CLUSTER_MAP.get(t.symbol, 6)
+            cid = clusters.get(t.symbol, 6)
             cl_used[cid] = cl_used.get(cid, 0) + 1
-            pg = fa_core.PAIR_GROUP_MAP.get(t.symbol, 0)
+            pg = groups.get(t.symbol, 0)
             if pg > 0:
                 pg_used.add(pg)
 
@@ -808,12 +828,12 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 break
             if sym in rebalanceable or sym in frozen_syms or sym in stopped_this_window or sym not in final_notional:
                 continue
-            cid = fa_core.CLUSTER_MAP.get(sym, 6)
-            pg = fa_core.PAIR_GROUP_MAP.get(sym, 0)
+            cid = clusters.get(sym, 6)
+            pg = groups.get(sym, 0)
             if cl_used.get(cid, 0) >= cluster_cap or (pg > 0 and pg in pg_used):
                 continue
             rem_gross = max(D(0), max_gross * equity - cur_used_gross)
-            if strategy in evolution.SIGNALS:
+            if strategy in evolution.STRATEGIES:
                 friction = dual_alpha_beta.fee_rate_for(sym) + dual_alpha_beta.SLIP_RATE
                 rem_gross /= 1 + friction * D("1.001")
             notional = min(final_notional[sym], slot_caps[sym] * equity, rem_gross)
@@ -843,7 +863,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
             session.add(SimulationTrade(
                 strategy=ledger,
                 symbol=sym,
-                opened=now, performance={"version": RESEARCH_ROUND, "reason": "组合选仓"},
+                opened=now, performance={"version": execution_round(strategy), "reason": "组合选仓"},
                 entry=px,
                 quantity=signed_qty,
                 profile=prof,
@@ -1047,6 +1067,8 @@ def publish_allocation(session, strategy, now, *, ledger=None):
             # Legacy holdings without a usable stop retain their target until the next scored decision.
             flex_targets.update({s: t for s, t in targets.items() if s not in flex_positions and not t["flexible_eligible"]})
         allocation.update(flexible_targets=flex_targets, flexible_quantities=flex_quantities)
+    if strategy in orthogonal.PARAMS:
+        allocation["book_multiplier"] = (account.signal_state or {}).get("book_multiplier", 1.)
     _update_guards(strategy, rows, sleeves, allocation)
     for row in rows:
         if (row.profile or {}).get("tp1_time") != now:

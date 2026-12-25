@@ -94,6 +94,7 @@ def monitor(session, account, trade, strategy, snap, quote, now, levels=None):
     cap = entry * (1 - side * D(config(strategy)["max_stop"])) if strategy in (TRADFI, CORR_SWING, *EVOLUTION) else None
     if cap is not None:
         stop = tighter(cap)
+    stall = EVOLUTION.get(strategy, {}).get("stall")
     for bar, stamp, opening, high, low in observations(snap, trade.opened, p, now, quote):
         active = D(p.get("bar_stop", stop)) if bar else stop
         if bar and cap is not None:
@@ -102,13 +103,19 @@ def monitor(session, account, trade, strategy, snap, quote, now, levels=None):
             stop = tighter(levels[1].trail(side))
             active = fa.tighten_stop_price(active, levels[1].trail(side), side)
         adverse = low if side > 0 else high
-        if side * (adverse - active) <= 0:
+        stalled = (
+            stall and trade.stage == 0 and stamp >= trade.opened + stall * MINUTE
+            and side * (opening - entry) < D(EVOLUTION[strategy]["stall_r"]) * risk
+        )
+        if stalled or side * (adverse - active) <= 0:
             price = min(opening, active) if side > 0 else max(opening, active)
-            trade.closed, trade.exit = now, price
+            trade.closed, trade.exit = now, opening if stalled else price
             trade.reason = (
                 "CHANNEL_STOP" if strategy == TURTLE else ("INITIAL_STOP", "RATCHET_LOCK", "RATCHET_TRAIL")[trade.stage]
             )
-            trade.profit = trade.quantity * (price - trade.entry)
+            if stalled:
+                trade.reason = "STALL_EXIT"
+            trade.profit = trade.quantity * (trade.exit - trade.entry)
             account.realized += trade.profit
             p.update(exit_quote_time=stamp, stop_price=str(stop))
             trade.profile = p

@@ -23,6 +23,13 @@ export function researchMetrics(r?: StrategyResearch | null) {
       { label: '盘中保证金峰值', value: pct(r.intrabar_margin_pct) },
       { label: '强平次数（主期 / 5 年）', value: [r.flexible_liquidations ?? '—', r.historical_liquidations ?? '—'].join(' / ') },
     ]),
+    ...(r.ew4_cagr_pct == null ? [] : [
+      { label: '四策略等权年化 / 最大回撤', value: [pct(r.ew4_cagr_pct), pct(r.ew4_maxdd_pct)].join(' / ') },
+      { label: '四策略等权 Sharpe / Calmar', value: pair(r.ew4_sharpe, r.ew4_calmar) },
+      { label: '新策略最高日持仓重合度', value: pct(r.max_daily_hold_jaccard == null ? undefined : 100 * r.max_daily_hold_jaccard) },
+      { label: '新策略最高日收益相关系数', value: r.max_daily_ret_corr?.toFixed(3) ?? '—' },
+      { label: '平均持仓小时 / 日均交易次数', value: pair(r.avg_hold_hours, r.avg_daily_trades) },
+    ]),
     { label: '灵活 Sharpe / Calmar', value: pair(r.sharpe, r.calmar) },
     { label: '固定 Sharpe / Calmar', value: pair(r.fixed_1x_sharpe, r.fixed_1x_calmar) },
   ];

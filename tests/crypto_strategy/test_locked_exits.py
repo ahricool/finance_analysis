@@ -150,7 +150,8 @@ def test_m27_cap_and_flexible_room():
 
     assert TP_FRACTION == .30
     from finance_analysis.crypto_strategy.evolution import AD402, M01, Y107
-    assert TP == {AD402:(2.5,.30), M01:(2,.30), Y107:(2.5,.30),
+    from finance_analysis.crypto_strategy.orthogonal import FLOW, RV
+    assert TP == {FLOW: (2.8, .30), RV: (2.5, .30), AD402: (2.5, .30), M01: (2, .30), Y107: (2.5, .30),
                   DUAL_ALPHA_BETA: (3, .25), CORR_SWING: (3, .25), TURTLE: (3, .30)}
     for side in (-1, 1):
         profile = exit_profile(.08, config(CORR_SWING), 100, signed_quantity=side)

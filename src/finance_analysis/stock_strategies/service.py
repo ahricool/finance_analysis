@@ -15,6 +15,7 @@ from finance_analysis.market_review.trading_calendar import (
 )
 from finance_analysis.stock_strategies.engine import advance
 from finance_analysis.stock_strategies.evolution import BARBELL, MACRO
+from finance_analysis.stock_strategies.orthogonal import PB
 from finance_analysis.stock_strategies.features import DataNotReady
 from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, RETIRED, definition, parameters
 
@@ -27,7 +28,7 @@ def custom_instruments(spec, state, scope):
     """Strategy-owned prices are separate from the public ranking and coverage denominators."""
     public = set(scope["stocks"]) | set(scope["etfs"])
     extra = {}
-    if spec.family == BARBELL:
+    if spec.family in (BARBELL, PB):
         for code in MACRO:
             if code in public:
                 continue

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from . import orthogonal
 from .evolution import AD402, M01, Y107, SIGNALS
 from .soxl_sqbox import (
     BRAKE_FLOOR as SOXL_BRAKE_FLOOR,
@@ -171,12 +172,14 @@ EVOLUTION = {
         entry="168小时顺向通道≥1.7且效率≥0.18，或满足挤压突破，均需72小时半波动同向确认。",
     ),
 }
+EVOLUTION.update(orthogonal.PARAMS)
 EVOLUTION_GIVEBACK = (3.2, 0.40, 0.50)
 for key, params in EVOLUTION.items():
-    CATALOG[key] = _preset(key, params["name"], params["entry"], LEAD15, 480)
+    pool = orthogonal.CRYPTO5 if key == orthogonal.FLOW else LEAD15
+    CATALOG[key] = _preset(key, params["name"], params["entry"], pool, params.get("minutes", 480))
     TP[key] = (params["tp"], 0.30)
-    POOL_NAMES[key] = "LEAD15"
-ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, M01, Y107, SOXL_SQBOX)}
+    POOL_NAMES[key] = params.get("pool", "LEAD15")
+ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, orthogonal.FLOW, orthogonal.RV, SOXL_SQBOX)}
 
 
 def require_selectable(strategy: str) -> None:
@@ -299,8 +302,8 @@ for key, params in EVOLUTION.items():
     RISK_BUDGET_SL[key] = params["budget"]
     _PRESET_OVERRIDES[key] = dict(
         portfolio=True,
-        scope_symbol="LEAD15",
-        eval_minutes=480,
+        scope_symbol=POOL_NAMES[key],
+        eval_minutes=params.get("minutes", 480),
         max_loss="1000",
         top_k=params["slots"],
         cluster_cap=2,
@@ -323,6 +326,21 @@ for key, params in EVOLUTION.items():
         sizing_multiple=2.0,
         universe_policy="declared",
     )
+
+    if key in orthogonal.PARAMS:
+        _PRESET_OVERRIDES[key].update(
+            target_port_vol=params["tv"],
+            hold_th=params["hold"],
+            incumbent_bonus=params["bonus"],
+            require_hold_align=params["align"],
+            t1_trig_r="2",
+            t2_trig_r=str(params["t2"]),
+            trail_r=str(params["trail"]),
+            cooldown_minutes=params["cooldown"],
+            bt_bph=params["bt_bph"],
+            stall_minutes=params["stall"],
+            stall_min_r=params["stall_r"],
+        )
 
 
 def leverage_parameters(key):
@@ -372,7 +390,14 @@ _IDENTITY = {
 }
 
 
+def execution_round(key):
+    return orthogonal.factors.ROUND if key in orthogonal.PARAMS else RESEARCH_ROUND
+
+
 def strategy_metadata(key):
+    round_name = RESEARCH_ROUND if key in (*SIGNALS, SOXL_SQBOX) else "2026-12-22-high-cagr-factors"
+    if key in orthogonal.PARAMS:
+        round_name = orthogonal.factors.ROUND
     preset = CATALOG[key]
     cfg = config(key)
     symbols = preset["declared_symbols"]
@@ -388,10 +413,8 @@ def strategy_metadata(key):
         "version": cfg["version"],
         "name": preset["name"],
         "research_id": _IDENTITY[key][0],
-        "research_round": RESEARCH_ROUND if key in (*SIGNALS, SOXL_SQBOX) else "2026-12-22-high-cagr-factors",
-        "research_url": RESEARCH_URL
-        if key in (*SIGNALS, SOXL_SQBOX)
-        else "https://data.ahri.cool/research/2026-12-22-high-cagr-factors/",
+        "research_round": round_name,
+        "research_url": f"https://data.ahri.cool/research/{round_name}/",
         "category": _IDENTITY[key][1],
         "direction": "多空双向",
         "cadence": (
@@ -464,7 +487,9 @@ def strategy_rules(key):
                 else "对数 EMA24/120 确定方向，72h 波动归一化强度超过 0.20。前六小时曾在 EMA72 逆侧，现已收复且近三小时收益同向。"
             )
             if key in EVOLUTION:
-                entry = EVOLUTION[key]["entry"] + "方向调整后的168小时平均年化资金费率≤25%。"
+                entry = EVOLUTION[key]["entry"]
+                if key not in orthogonal.PARAMS:
+                    entry += "方向调整后的168小时平均年化资金费率≤25%。"
             entry += f"入场阈值 {cfg['entry_th']:.2f}。"
             exit_rule = f"持仓方向得分低于 {cfg['hold_th']:.2f}、方向反转或排名淘汰时退出。"
             sizing = (
@@ -478,6 +503,13 @@ def strategy_rules(key):
                 if key in EVOLUTION:
                     stop = f"14个不重叠24小时真波幅均值为R，初始{cfg['sl_r']}R，硬封顶{cfg['max_stop']:.1%}，定仓按2R。"
                     exit_rule += f"保护退出冷却{cfg['cooldown_minutes']}分钟。"
+                if key in orthogonal.PARAMS:
+                    step = cfg["bt_bph"]
+                    sizing += (f"留仓加分{cfg['incumbent_bonus']:.2f}。灵活预算与毛敞口按近{24*step}/{72*step}分钟"
+                               f"回撤缩至最低一半，短窗回撤低于2%持续{12*step}分钟后可恢复。")
+                    if cfg["stall_minutes"]:
+                        exit_rule += (f"满{cfg['stall_minutes']//60}小时且尚未锁盈，"
+                                      f"浮盈低于{cfg['stall_min_r']:g}R时退出。")
                 trigger, giveback, minimum = EVOLUTION_GIVEBACK if key in EVOLUTION else GIVEBACK
                 profit += f"峰值 ≥ {trigger:g}R 时保留至少 {minimum:g}R，最大回吐 {giveback:.0%}。"
         sizing += " A3_Core_Auto 以风险预算除以保护距离，再按确信度、方向共识、伸展程度与组合相关性调整。"
