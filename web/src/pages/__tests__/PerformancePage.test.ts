@@ -24,8 +24,9 @@ describe('绩效分析', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
   it('uses the authenticated API prefix and the static strategy route', async () => {
     const get = vi.spyOn(client,'get').mockResolvedValue({data: []});
-    await api.catalog();
-    expect(get).toHaveBeenCalledWith('/api/v1/performance/strategies');
+    const { signal } = new AbortController();
+    await api.catalog(signal);
+    expect(get).toHaveBeenCalledWith('/api/v1/performance/strategies', { signal });
     expect(strategyNavItems[1].to).toBe('/strategies/performance');
   });
   it('shows missing venues, opens a close, and refreshes in the selected timezone', async () => {

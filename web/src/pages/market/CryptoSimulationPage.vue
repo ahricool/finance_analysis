@@ -6,7 +6,7 @@ import { useCryptoSimulation } from '@/composables/useCryptoSimulation';
 import { researchMetrics } from '@/utils/strategyResearch';
 import DeclaredSymbols from '@/components/crypto-strategy/DeclaredSymbols.vue';
 import ResearchWindows from '@/components/crypto-strategy/ResearchWindows.vue';
-import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
+import StrategyPerformanceRow from '@/components/strategies/StrategyPerformanceRow.vue';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { ArrowUpRight } from 'lucide-vue-next';
 import { Button } from '@/components/ui/button';

@@ -48,7 +48,7 @@ const summaryText = computed(() => props.metadata?.summary ?? props.fallbackDesc
     <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
       <Badge
         variant="outline"
-        class="font-mono text-[11px]"
+        class="h-auto max-w-full whitespace-normal break-all font-mono text-[11px]"
       >
         {{ keyText }}
       </Badge>

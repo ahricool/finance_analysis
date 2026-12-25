@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { RouterLink, useRoute } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { RefreshCw } from 'lucide-vue-next';
 import { performanceApi, type Report, type Strategy } from '@/api/performance';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
@@ -13,6 +13,7 @@ import FieldSelect from '@/components/forms/FieldSelect.vue';
 import PageHeader from '@/components/layout/PageHeader.vue';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import StrategyFactors from '@/components/strategies/StrategyFactors.vue';
 import PerformanceTable from '@/components/performance/PerformanceTable.vue';
 import Attribution from '@/components/performance/Attribution.vue';
 import { contributionBasis, duration, environments, label, num, pct, researchMetrics, version } from '@/components/performance/display';
@@ -75,7 +76,7 @@ async function load() {
   loading.value = true;
   try {
     if (!catalog.value.length) {
-      const list = await performanceApi.catalog();
+      const list = await performanceApi.catalog(controller.signal);
       if (disposed || controller.signal.aborted) return;
       catalog.value = list;
       selectRoute();
@@ -241,23 +242,7 @@ onBeforeUnmount(() => { disposed = true; clear(); });
         </div>
       </dl>
     </section>
-    <section
-      v-if="active?.factors?.length"
-      class="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-4"
-    >
-      <h2 class="mr-2 text-sm font-semibold">
-        核心因子构成
-      </h2>
-      <RouterLink
-        v-for="factor in active.factors"
-        :key="factor.key"
-        :to="{ path: '/strategies/factors', query: { market: factor.market, factor: factor.key } }"
-        :aria-label="factor.name + ' · ' + factor.formula"
-        class="rounded-full bg-muted px-3 py-1 text-xs hover:text-brand"
-      >
-        {{ factor.name }}
-      </RouterLink>
-    </section>
+    <StrategyFactors :factors="active?.factors" />
     <AppApiErrorAlert
       v-if="error"
       :error="error"
