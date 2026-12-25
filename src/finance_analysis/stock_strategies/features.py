@@ -143,6 +143,7 @@ class DailyInputs:
     csi800_codes: tuple[str, ...] = ()
     nasdaq100_codes: tuple[str, ...] = ()
     safe_etfs: tuple[str, ...] = ()
+    custom_errors: dict[str, str] = field(default_factory=dict)
 
     def stock_eligible(self, code):
         f = self.features.get(code, {})

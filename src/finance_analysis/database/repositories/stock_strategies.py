@@ -27,6 +27,46 @@ def query_budget(session):
         session.execute(text("SET LOCAL lock_timeout = '5000'"))
 
 
+def scope_delta(baseline, scope):
+    """Compact per-day evidence relative to the immutable launch, never a chain of daily patches."""
+    delta = {key: None for key in baseline.keys() - scope.keys()}
+    for key, value in scope.items():
+        original = baseline.get(key)
+        if value == original:
+            continue
+        if isinstance(value, list):
+            before, after = set(original or ()), set(value)
+            delta[key] = dict(add=sorted(after - before), remove=sorted(before - after))
+        elif key == "instruments":
+            before = original or {}
+            delta[key] = dict(
+                add={c: item for c, item in value.items() if item != before.get(c)},
+                remove=sorted(before.keys() - value.keys()),
+            )
+        else:
+            delta[key] = value
+    return delta
+
+
+def restore_scope(baseline, delta):
+    if not delta:
+        return baseline
+    scope = dict(baseline)
+    for key, change in delta.items():
+        if change is None:
+            scope.pop(key, None)
+        elif key == "instruments":
+            items = dict(scope.get(key, {}))
+            for code in change["remove"]:
+                items.pop(code)
+            scope[key] = {**items, **change["add"]}
+        elif isinstance(change, dict) and "add" in change:
+            scope[key] = sorted(set(scope.get(key, ())).difference(change["remove"]).union(change["add"]))
+        else:
+            scope[key] = change
+    return scope
+
+
 class StockStrategyRepository:
     def __init__(self, db_manager=None):
         if db_manager is None:
@@ -35,7 +75,7 @@ class StockStrategyRepository:
             db_manager = DatabaseManager.get_instance()
         self.db = db_manager
 
-    def launch(self, day, market, freeze, *, extend=None):
+    def launch(self, day, market, freeze):
         with self.db.session_scope() as session:
             query_budget(session)
             session.execute(
@@ -48,11 +88,43 @@ class StockStrategyRepository:
             row = session.scalar(select(StockStrategyLaunch).where(StockStrategyLaunch.id == 1).with_for_update())
             if market not in row.universes:
                 row.universes = dict(row.universes, **{market: freeze()})
-            elif extend is not None:
-                extended = extend(market, row.universes[market])
-                if extended != row.universes[market]:
-                    row.universes = {**row.universes, market: extended}
             return row.launch_date, deepcopy(row.universes[market])
+
+    def last_universe(self, market, day, baseline):
+        """Reuse the actual membership of a settled day, including partial multi-account retries."""
+        with self.db.get_session() as session:
+            query_budget(session)
+            model = StockStrategyDay
+            row = session.execute(
+                select(model.trade_date, model.payload["scope_delta"])
+                .where(model.market == market, model.trade_date <= day)
+                .order_by(model.trade_date.desc(), model.created_at.desc())
+                .limit(1)
+            ).first()
+            return (row[0], restore_scope(baseline, row[1])) if row else (None, baseline)
+
+    def pin_daily_scope(self, market, day, baseline, resolve):
+        """Keep one in-flight scope per market until a successful day can supply its own evidence."""
+        last_day, previous = self.last_universe(market, day, baseline)
+        if last_day == day:
+            return previous
+        key = f"latest_scope_{market}"
+        with self.db.session_scope() as session:
+            query_budget(session)
+            row = session.scalar(select(StockStrategyLaunch).where(StockStrategyLaunch.id == 1).with_for_update())
+            saved = row.universes.get(key)
+            if saved and saved["day"] == day.isoformat():
+                return restore_scope(baseline, saved["delta"])
+            scope = resolve()
+            if scope.get("observed_date", "") > day.isoformat():
+                if last_day is None:
+                    return None
+                scope = previous
+            # Older catch-up runs must never displace a later in-flight observation.
+            if not saved or saved["day"] < day.isoformat():
+                record = dict(day=day.isoformat(), delta=scope_delta(baseline, scope))
+                row.universes = {**row.universes, key: record}
+            return scope
 
     def initialize(self, spec, market, start):
         with self.db.session_scope() as session:
@@ -209,7 +281,9 @@ class StockStrategyRepository:
                 .limit(1)
             )
             launch = session.get(StockStrategyLaunch, 1) if include_universe else None
-            universe = deepcopy((launch.universes or {}).get(market)) if launch else None
+            universe = (launch.universes or {}).get(market) if launch else None
+            if universe and snapshot:
+                universe = restore_scope(universe, snapshot.payload.get("scope_delta"))
             return (
                 values(snapshot),
                 values(attempt),

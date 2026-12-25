@@ -109,6 +109,7 @@ LLM 调用统一进入 `llm/LLMClient`，固定 Codex → API。每次尝试由 
 - 日线只接受/返回前复权；`stock_daily` 是持久化权威数据。
 - US 日线维护使用 `MarketDataService(daily_sync=True)`：Alpaca SIP `adjustment=all` 优先，yfinance 降级。
   凭据为 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY`；普通查询和实时路由不变。详见 `docs/market-data-providers.md`。
+- 股票策略公共指数成分股池复用 `resolve_daily_sync_scope`，按市场筛选有效股票。策略自定义池先批量查 DB，缺失行情由策略通过 `MarketDataService.get_daily_bars()` 路由到 Provider 补取，不向公共池加成员。
 - `get_daily_bars()` 查询不写库。只有 `tasks/celery/jobs/market_data_sync` 等维护任务能写日线。
 - 个股详情 `/market-data/daily-bars/{symbol}` 在历史日线后按需请求当天报价生成临时日 K，按交易日期去重拼接，只读不落库；不依赖 Streamer 采集池或 Redis 报价是否存在。实时表格／分钟图继续只读 Streamer 缓存。
 - `db_only` 只读数据库；`db_first` 本地有任何历史就使用，否则远程；`db_fresh` 比较最新日期并批量补尾部到内存；`remote_only` 绕过 DB。

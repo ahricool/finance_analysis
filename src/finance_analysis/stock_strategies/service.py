@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from time import monotonic
 
 from finance_analysis.core.secret_redact import redact_secrets
+from finance_analysis.database.repositories.stock_strategies import StockStrategyRepository, scope_delta
 from finance_analysis.market_review.trading_calendar import (
     get_completed_trading_days,
     get_effective_trading_date,
@@ -13,6 +14,7 @@ from finance_analysis.market_review.trading_calendar import (
     get_trading_days_between,
 )
 from finance_analysis.stock_strategies.engine import advance
+from finance_analysis.stock_strategies.evolution import BARBELL, MACRO
 from finance_analysis.stock_strategies.features import DataNotReady
 from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, RETIRED, definition, parameters
 
@@ -21,11 +23,29 @@ MAX_CATCHUP_DAYS = 5
 RUN_BUDGET_SECONDS = 180
 
 
+def custom_instruments(spec, state, scope):
+    """Strategy-owned prices are separate from the public ranking and coverage denominators."""
+    public = set(scope["stocks"]) | set(scope["etfs"])
+    extra = {}
+    if spec.family == BARBELL:
+        for code in MACRO:
+            if code in public:
+                continue
+            item = scope["instruments"].get(code, {})
+            extra[code] = dict(name=item.get("name") or "名称暂缺", type="ETF")
+
+    rows = dict(state["positions"])
+    rows.update({item["code"]: item for item in (state.get("plan") or {}).get("candidates", ())})
+    for code, item in rows.items():
+        if code not in public:
+            kind = "STOCK" if item.get("leg", "stock") == "stock" else "ETF"
+            extra[code] = dict(name=item.get("name"), type=kind)
+    return extra
+
+
 class StockStrategyService:
     def __init__(self, repository=None, loader=None, definitions=ACTIVE_STRATEGIES, lock_factory=None):
         if repository is None:
-            from finance_analysis.database.repositories.stock_strategies import StockStrategyRepository
-
             repository = StockStrategyRepository()
         self.repo, self.loader, self.definitions = repository, loader, definitions
         self.lock_factory = lock_factory
@@ -132,11 +152,16 @@ class StockStrategyService:
     def _market(self, market, end, key, now, deadline):
         specs = [parameters(s, market) for s in self.definitions if market in s.markets and (not key or s.key == key)]
         # The anchor persists before input checks, so late-ready strategies share the same starting session.
+        current = None
+
+        def current_scope():
+            nonlocal current
+            if current is None:
+                current = self.loader.freeze(market)
+            return current
+
         try:
-            options = {}
-            if any(s.risk_engine == "20261222" for s in specs) and hasattr(self.loader, "extend_frozen"):
-                options["extend"] = self.loader.extend_frozen
-            launch, universe = self.repo.launch(end, market, lambda: self.loader.freeze(market), **options)
+            launch, baseline = self.repo.launch(end, market, current_scope)
         except DataNotReady as exc:
             for spec in specs:
                 self.repo.attempt(spec, market, end, "waiting", str(exc))
@@ -169,12 +194,23 @@ class StockStrategyService:
                     )
                 continue
             try:
-                anchors = {
-                    p["mark_date"]
-                    for spec in active
-                    for p in progress[spec.key]["row"]["payload"]["positions"].values()
-                }
-                anchors.update(progress[spec.key]["row"]["payload"].get("benchmark_mark_date") for spec in active)
+                scope = self.repo.pin_daily_scope(market, day, baseline, current_scope)
+                if scope is None:
+                    raise DataNotReady(f"{day} 缺少当时可用的日线同步池成分")
+                delta = scope_delta(baseline, scope)
+                custom = {s.key: custom_instruments(s, progress[s.key]["row"]["payload"], scope) for s in active}
+                universe = dict(scope, custom={c: item for pool in custom.values() for c, item in pool.items()})
+                anchors = set()
+                custom_anchors = {}
+                for spec in active:
+                    payload = progress[spec.key]["row"]["payload"]
+                    anchors.add(payload.get("benchmark_mark_date"))
+                    for code, position in payload["positions"].items():
+                        mark = position["mark_date"]
+                        anchors.add(mark)
+                        if code in custom[spec.key]:
+                            custom_anchors.setdefault(code, set()).add(mark)
+                universe["custom_anchors"] = custom_anchors
                 contexts = {}
                 modes = {spec.raw_db for spec in active}
                 if len(modes) == 2:
@@ -212,10 +248,14 @@ class StockStrategyService:
                     data = contexts[spec.raw_db]
                     if isinstance(data, Exception):
                         raise data
+                    for code in custom[spec.key]:
+                        if code in data.custom_errors:
+                            raise DataNotReady(data.custom_errors[code])
 
                     def calculate(state):
                         updated, snapshot = advance(spec, state, data, row["start_date"])
                         opening, _ = get_market_session_bounds(market.lower(), data.next_day)
+                        snapshot["payload"]["scope_delta"] = delta
                         snapshot["payload"]["next_is_historical"] = now >= opening
                         snapshot["payload"]["computed_at"] = now.isoformat()
                         snapshot["payload"]["replayed"] = day < end

@@ -575,7 +575,7 @@ onBeforeUnmount(() => { ++generation; ++contextGeneration; objectId = ''; clearT
               <summary class="cursor-pointer">
                 技术元数据
               </summary><p class="mt-2">
-                冻结股票 {{ detail.universe.stocks.length }} / ETF {{ detail.universe.etfs.length }} / 广度分母池 {{ detail.universe.breadth.length }}；版本 v{{ detail.strategy.version }}；范围哈希 {{ detail.universe.hash }}；研究来源 {{ detail.strategy.sourceId }}；风控版本 {{ detail.strategy.riskEngine }}
+                {{ detail.latest ? '最近结算股票池' : '启动股票池' }} {{ detail.universe.stocks.length }} / ETF {{ detail.universe.etfs.length }} / 广度分母池 {{ detail.universe.breadth.length }}；版本 v{{ detail.strategy.version }}；范围哈希 {{ detail.universe.hash }}；研究来源 {{ detail.strategy.sourceId }}；风控版本 {{ detail.strategy.riskEngine }}
               </p>
             </details>
             <p class="mt-4 text-sm text-muted-foreground">
