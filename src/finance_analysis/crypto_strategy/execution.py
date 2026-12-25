@@ -5,6 +5,8 @@ import time
 from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR
 
+from redis.exceptions import RedisError
+
 from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.crypto_strategy.catalog import CATALOG, FLEX_GROSS_CAP, MARGIN_ROOM, leverage_parameters
 from finance_analysis.crypto_strategy.flexible_leverage import flexible_weight_scale, rebalance_quantity, safety_ceiling, symbol_cap
@@ -72,6 +74,19 @@ async def _admit_claimed(leader, env, key):
 
 def millis():
     return time.time_ns() // 1_000_000
+
+
+async def wait_for_change(env, redis, changed, sync_started):
+    """Wake an idle account loop on a private event or a new admin request."""
+    while not changed.is_set():
+        try:
+            await asyncio.wait_for(changed.wait(), timeout=1)
+        except TimeoutError:
+            try:
+                if int(await redis.get(risk.wake_key(env)) or 0) > sync_started:
+                    return
+            except (RedisError, TimeoutError, ValueError):
+                return await changed.wait()
 
 
 def position_amount(positions, symbol):
@@ -367,6 +382,7 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
 
     trigger_iso = risk_state.get("triggered_at") or risk_state.get("risk_updated_at")
     trigger_tag = int(datetime.fromisoformat(trigger_iso).timestamp() * 1000) if trigger_iso else millis()
+    trigger_tag = risk_state.get("manual_revision", trigger_tag)
     for pos in sorted(held, key=lambda p: (p["symbol"], p.get("positionSide", "BOTH"))):
         symbol = pos["symbol"]
         if symbol in locked:
@@ -392,6 +408,8 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
             order["reduceOnly"] = "true"
         leg = f"{pos_side}:{close_qty.normalize()}"
         payload = {"weight": "0", "reduce_only": True, "order": order}
+        if risk_state.get("manual_revision"):
+            payload["manual_close"] = True
         key = await _claim(leader, commands.claim_liquidation_order, env, trigger_tag, symbol, leg, payload)
         if not key:
             continue
@@ -412,7 +430,7 @@ async def liquidate_account(env, client, leader, view, rules, pending, risk_stat
 
 
 async def run_risk_guard(env, client, leader, view, rules):
-    """Reconcile exchange commands and finish any liquidation already recorded before the upgrade."""
+    """Reconcile exchange commands and execute pending account liquidations."""
     if millis() - view.get("sync_started", millis()) > 90_000:
         return {"liquidating": False, "acted": False, "pending": None}
     pending = await asyncio.to_thread(commands.active_commands, env)
@@ -423,12 +441,19 @@ async def run_risk_guard(env, client, leader, view, rules):
             await reconcile(env, client, row, view)
     if isinstance(leader, ExecutionGate):
         leader.check()
+    previous_trades = {row["id"] for row in pending if row["action"] in ("MARKET", "LIQUIDATE", "STOP")}
     # Refresh active commands after reconciliation so finished orders/cancels don't stall liquidation or trading.
     pending = await asyncio.to_thread(commands.active_commands, env)
     if view.get("complete") is False:
         return {"liquidating": False, "acted": False, "pending": None}
     risk_state = await asyncio.to_thread(risk.risk_summary, env)
     if risk_state.get("liquidating"):
+        if revision := risk_state.get("manual_revision"):
+            # A sync started before the request or a newly reconciled fill can predate the actual position.
+            if view.get("sync_started", 0) < revision or previous_trades.difference(row["id"] for row in pending):
+                return {"liquidating": True, "acted": True, "pending": pending}
+            if not view.get("positions") and pending and not (view.get("open_orders") or view.get("open_algos")):
+                return {"liquidating": True, "acted": False, "pending": pending}
         acted = await liquidate_account(env, client, leader, view, rules, pending, risk_state)
         still_liquidating = bool((await asyncio.to_thread(risk.risk_summary, env)).get("liquidating"))
         return {"liquidating": still_liquidating, "acted": acted, "pending": pending}

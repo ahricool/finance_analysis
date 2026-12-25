@@ -8,7 +8,7 @@ import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import { loadExecution, changeLeverage, changeLeverageMode, type LeverageMode, type Environment, type ExecutionView } from '@/api/cryptoStrategy';
 
-const props = defineProps<{ environment: Environment }>();
+const props = defineProps<{ environment: Environment; liquidating?: boolean }>();
 const data = ref<ExecutionView>();
 const error = ref<ParsedApiError | null>(null);
 const sliderId = useId();
@@ -24,7 +24,7 @@ function requestMode(value: boolean) {
   modeDialog.value = true;
 }
 async function submitMode() {
-  if (busy.value) return;
+  if (props.liquidating || busy.value) return;
   modeDialog.value = false;
   busy.value = true;
   submissionError.value = null;
@@ -55,7 +55,7 @@ const pendingStates = new Set(['QUEUED', 'SENDING', 'UNKNOWN', 'ACCEPTED']);
 const waiting = computed(() => batch.value?.items.filter(r => pendingStates.has(r.status)).length ?? 0);
 const failures = computed(() => batch.value?.items.filter(r => r.status !== 'CONFIRMED' && !pendingStates.has(r.status)) ?? []);
 const confirmed = computed(() => batch.value?.items.filter(r => r.status === 'CONFIRMED').length ?? 0);
-const disabled = computed(() => busy.value || !data.value?.fresh || !symbols.value.length ||
+const disabled = computed(() => props.liquidating || busy.value || !data.value?.fresh || !symbols.value.length ||
   waiting.value > 0 || leverage.value === uniform.value);
 type Adjustment = { value: number; symbols: string[]; id: string };
 const attempt = ref<Adjustment>();
@@ -75,10 +75,6 @@ const targetRows = computed(() => Object.entries(data.value?.target?.targets ?? 
   const exposure = valid ? (weight * level * (flexible.value ? Number(data.value?.target?.weight_scale ?? 1) : 1)).toFixed(2) : null;
   return { symbol, weight: weight.toFixed(2), leverage: target.leverage, confirmed: multiple, exposure };
 }));
-const rows = computed(() => data.value?.commands.map(row => ({
-  ...row, value: row.action === 'LEVERAGE_MODE' ? (row.payload.leverage_mode === 'flexible' ? '灵活' : '固定') : row.action === 'LEVERAGE' ? row.payload.leverage + '×' :
-    (Number(row.payload.weight) * 100).toFixed(2) + '%',
-})) ?? []);
 let timer: ReturnType<typeof setInterval>;
 let generation = 0;
 async function refresh() {
@@ -99,7 +95,7 @@ async function refresh() {
 }
 async function submit() {
   const request = attempt.value;
-  if (!request || busy.value) return;
+  if (!request || props.liquidating || busy.value) return;
   confirming.value = false;
   busy.value = true;
   submissionError.value = null;
@@ -135,7 +131,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
       <Switch
         aria-label="灵活杠杆"
         :model-value="flexible"
-        :disabled="busy || !data || waiting > 0"
+        :disabled="liquidating || busy || !data || waiting > 0"
         @update:model-value="requestMode"
       />
       灵活杠杆（策略自主 1–20×）
@@ -179,7 +175,7 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
           max="10"
           step="1"
           :aria-valuetext="leverage + '倍'"
-          :disabled="busy || !data?.fresh || !symbols.length || waiting > 0"
+          :disabled="liquidating || busy || !data?.fresh || !symbols.length || waiting > 0"
           class="block h-6 w-full cursor-pointer accent-primary disabled:cursor-default"
           @input="edited = true"
         >
@@ -238,19 +234,6 @@ onBeforeUnmount(() => { generation++; clearInterval(timer); });
                    ...(flexible ? [{ key: 'leverage', label: '策略杠杆 (1–20×)', numeric: true, suffix: '×' },
                                    { key: 'confirmed', label: '当前确认杠杆', numeric: true, suffix: '×' }] : []),
                    { key: 'exposure', label: '目标名义仓位 / 权益 (%)', numeric: true }]"
-      />
-    </template>
-    <template v-if="rows.length">
-      <h3 class="text-sm font-medium">
-        执行记录
-      </h3>
-      <PaperTable
-        :rows="rows"
-        :columns="[
-          { key: 'created_at', label: '时间', time: true }, { key: 'symbol', label: '合约' },
-          { key: 'action', label: '操作' }, { key: 'value', label: '目标' },
-          { key: 'status', label: '状态' }, { key: 'reason', label: '原因' },
-        ]"
       />
     </template>
   </section>

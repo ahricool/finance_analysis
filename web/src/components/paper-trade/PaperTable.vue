@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { directionSurfaceClass, signedTextClass } from '@/utils/marketTone';
 import { formatFullDateTimeWithTimezone } from '@/utils/format';
 import ContractLink from '@/components/contracts/ContractLink.vue';
 import ContractRowChart from '@/components/contracts/ContractRowChart.vue';
@@ -12,7 +13,7 @@ import AppPagination from '@/components/app/AppPagination.vue';
 
 import type { ContractQuote } from '@/api/contracts';
 
-export interface Column { key: string; label: string; numeric?: boolean; time?: boolean; suffix?: string }
+export interface Column { key: string; label: string; numeric?: boolean; time?: boolean; suffix?: string; pnl?: boolean }
 const props = defineProps<{ rows: Row[]; columns: Column[]; contracts?: Map<string, ContractQuote> }>();
 const contractTable = computed(() => props.columns.some(col => col.key === 'symbol'));
 function contractSymbol(row: Row) { return contractTable.value && typeof row.symbol === 'string' ? row.symbol : ''; }
@@ -35,25 +36,40 @@ const visible = computed(() => sort.sorted.slice((page.value - 1) * 10, page.val
 watch(() => sort.sortKey + sort.direction, () => { page.value = 1; });
 watch(pages, value => { page.value = Math.min(page.value, value); });
 const labels: Record<string, string> = {
-  STRATEGY: 'FA 策略', MIXED: '策略与外部混合', EXTERNAL: 'App / 外部',
-  QUEUED: '待提交', UNKNOWN: '待核对',
-  PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCELED: '已取消',
-  FAILED: '失败', BLOCKED: '条件未通过', FINISHED: 'Algo 已结束',
+  MANUAL_CLOSE: '一键平仓', STRATEGY: 'FA 策略', MIXED: '策略与外部混合', EXTERNAL: 'App / 外部',
+  UNKNOWN: '待核对', PARTIALLY_FILLED: '部分成交', FILLED: '已成交', CANCELED: '已取消',
   NEW: '挂单', TRIGGERED: '已触发', EXPIRED: '已失效', REJECTED: '已拒绝',
-  LONG: '多头', SHORT: '空头', BOTH: '双向 / 净头寸', BUY: '买', SELL: '卖',
-  CHECK: '执行条件', STOP: '组合保护单', WORKING: '保护单生效', CANCELING: '撤销中',
-  LEVERAGE: '调整杠杆', MARKET: '组合市价单', LIQUIDATE: '强制清仓', SENDING: '发送中', ACCEPTED: '交易所已受理',
-  CONFIRMED: '已确认', UNCONFIRMED: '未确认',
+  LONG: '多头', SHORT: '空头', BOTH: '净持仓', BUY: '买入', SELL: '卖出',
+  CROSSED: '全仓', ISOLATED: '逐仓',
+  MARKET: '市价', LIMIT: '限价', STOP: '止损限价', STOP_MARKET: '止损市价',
+  TAKE_PROFIT: '止盈限价', TAKE_PROFIT_MARKET: '止盈市价', TRAILING_STOP_MARKET: '跟踪止损',
+  cross: '全仓', isolated: '逐仓', REALIZED_PNL: '已实现盈亏', COMMISSION: '手续费', FUNDING_FEE: '资金费',
 };
+const directions: Record<string, string> = { LONG: 'bullish', BUY: 'bullish', SHORT: 'bearish', SELL: 'bearish' };
+const profitFormat = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2, maximumFractionDigits: 8, signDisplay: 'exceptZero',
+});
 function display(row: Row, column: Column) {
   const value = sortField(row, column.key);
   if (value == null || value === '') return '—';
+  if (column.pnl) {
+    const profit = sortNumber(value);
+    return profit == null ? '—' : profitFormat.format(profit);
+  }
+  if (column.key === 'fundingRate') {
+    const rate = sortNumber(value);
+    return rate == null ? '—' : (rate * 100).toLocaleString('en-US', { maximumFractionDigits: 6 }) + '%';
+  }
+  if (column.key === 'liquidationPrice' && sortNumber(value) === 0) return '—';
   if (column.suffix) return String(value) + column.suffix;
   if (column.time) {
     return formatFullDateTimeWithTimezone(typeof value === 'number' ? value : String(value));
   }
+  if (column.numeric && !['exposure', 'weight'].includes(column.key) && typeof value === 'string' && /^-?\d+\.\d+$/.test(value)) {
+    return value.replace(/0+$/, '').replace(/\.$/, '');
+  }
   if (typeof value === 'boolean') return value ? '已启用' : '已暂停';
-  if (typeof value === 'string' && labels[value]) return labels[value] + ' · ' + value;
+  if (typeof value === 'string' && labels[value]) return labels[value];
   return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 </script>
@@ -62,8 +78,9 @@ function display(row: Row, column: Column) {
   <div class="min-w-0 space-y-3">
     <div class="overflow-x-auto rounded-md border">
       <InstrumentTable
-        :charts="contractTable"
-        class="w-full text-sm"
+        :charts="contractTable && rows.length > 0"
+        class="w-full text-sm max-sm:text-xs max-sm:[&_th]:px-1.5 max-sm:[&_td]:px-1.5
+          max-sm:[&_.instrument-column_button]:max-w-20 max-sm:[&_.instrument-column_button_strong]:block"
       >
         <thead class="bg-muted/50">
           <tr>
@@ -88,7 +105,7 @@ function display(row: Row, column: Column) {
             <td
               v-for="column in columns"
               :key="column.key"
-              class="whitespace-nowrap px-4 py-2 tabular-nums"
+              class="whitespace-nowrap px-3 py-2 tabular-nums"
               :class="{ 'instrument-column': column.key === 'symbol', 'text-right': column.numeric }"
             >
               <ContractLink
@@ -96,6 +113,16 @@ function display(row: Row, column: Column) {
                 :symbol="contractSymbol(row)"
                 :contract="contract(row)"
               />
+              <span
+                v-else-if="(column.key === 'side' || column.key === 'direction') && directions[String(row[column.key])]"
+                class="inline-flex rounded-md border px-1.5 py-0.5 text-xs font-semibold"
+                :class="directionSurfaceClass(directions[String(row[column.key])]!)"
+              >{{ display(row, column) }}</span>
+              <span
+                v-else-if="column.pnl"
+                class="font-semibold"
+                :class="signedTextClass(sortNumber(row[column.key]))"
+              >{{ display(row, column) }}</span>
               <template v-else>
                 {{ display(row, column) }}
               </template>

@@ -382,6 +382,7 @@ def test_reconcile_order_candidates_retained_after_partial_snapshot():
 def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
+    from finance_analysis.crypto_strategy.catalog import AD402
     from finance_analysis.crypto_strategy.service import overview, switch
     from finance_analysis.database.models.live_trade import LiveAccountSnapshot, LiveTradeControl
     from importlib.util import module_from_spec, spec_from_file_location
@@ -416,8 +417,8 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     repo.save_snapshot(view)
     with repo.session_scope() as s:
         s.add(LiveAccountSnapshot(payload=view))
-    switch("paper", "fa_dual_alpha_beta_1x", 1)
-    switch("paper", "fa_dual_alpha_beta_1x", 2)
+    switch("paper", AD402, 1)
+    switch("paper", AD402, 2)
     switch("live", "tradfi_trend_recovery_4h_1x", 2)
     with repo.session_scope() as s:
         period = s.scalar(
@@ -435,7 +436,7 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
                 symbol="ETHUSDT",
                 action="MARKET",
                 status="FILLED",
-                payload={"filled": "0.1", "order": {"side": "BUY"}, "strategy": "fa_dual_alpha_beta_1x"},
+                payload={"filled": "0.1", "order": {"side": "BUY"}, "strategy": AD402},
                 created_at=now,
                 updated_at=now,
             )
@@ -447,9 +448,9 @@ def test_crypto_strategy_migration_and_switch_accounting(db_repo):
     switch("paper", "tradfi_trend_recovery_4h_1x", 1)
     result = overview()
     assert result["selected"] == {"paper": "tradfi_trend_recovery_4h_1x", "live": "tradfi_trend_recovery_4h_1x"}
-    dual = next(item for item in result["items"] if item["key"] == "fa_dual_alpha_beta_1x")
-    assert dual["paper"] is None  # Incomplete fills cannot turn an account balance change into strategy P&L.
-    assert dual["live"] is None and dual["research"]["flexible_cagr_pct"] is not None and len(dual["periods"]) == 1
+    original = next(item for item in result["items"] if item["key"] == AD402)
+    assert original["paper"] is None  # Incomplete fills cannot turn an account balance change into strategy P&L.
+    assert original["live"] is None and original["research"]["flexible_cagr_pct"] is not None and len(original["periods"]) == 1
     with db_repo.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()

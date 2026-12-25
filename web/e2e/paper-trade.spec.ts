@@ -31,7 +31,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
     ] } });
     if (url.pathname === '/api/v1/crypto/strategy') return route.fulfill({ json: {
       selected: { paper: selected, live: null }, interval_seconds: 5,
-      items: [{ key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', periods: [], paper: null, live: null, backtest: null }],
+      items: [{ key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', selectable: true, periods: [], paper: null, live: null, backtest: null }],
     } });
     if (url.pathname === '/api/v1/crypto/strategy/paper') {
       selected = route.request().postDataJSON().strategy;
@@ -106,6 +106,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await expect(figure.getByText('自定义')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('5000.00', { exact: true })).toBeVisible();
   await expect(page.getByText('策略与控制', { exact: true })).toHaveCount(0);
+  await page.getByRole('tab', { name: /普通挂单/ }).click();
   await expect(page.getByText('12345678901234567', { exact: true })).toBeVisible();
   await figure.getByText('24小时').click();
   const toggle = page.getByTestId('paper-trading-switch');
@@ -114,7 +115,7 @@ test('admin Demo page has independent status, strategy selection and no exchange
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
   const controls = page.locator('section').filter({ has: page.getByTestId('paper-trading-switch') });
   const strategy = controls.getByRole('combobox', { name: '交易策略' });
-  const toggleBox = await controls.getByRole('switch').boundingBox();
+  const toggleBox = await page.getByTestId('paper-trading-switch').boundingBox();
   const strategyBox = await strategy.boundingBox();
   expect(strategyBox!.y).toBeGreaterThanOrEqual(toggleBox!.y + toggleBox!.height);
   await strategy.click();

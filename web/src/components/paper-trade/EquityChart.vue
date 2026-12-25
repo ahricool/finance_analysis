@@ -174,7 +174,7 @@ const options = computed(() => {
 </script>
 
 <template>
-  <figure class="min-w-0 rounded-xl border bg-card p-5">
+  <figure class="min-w-0 rounded-xl border bg-card p-4">
     <figcaption class="flex flex-wrap items-baseline justify-between gap-2">
       <h2 class="text-base font-semibold">
         账户权益曲线
@@ -264,7 +264,7 @@ const options = computed(() => {
         </span>
         <span class="ml-auto text-xs text-muted-foreground">{{ span }}{{ reduced ? ' · 已采样' : '' }}</span>
       </div>
-      <div class="mt-2 h-48 w-full sm:h-56">
+      <div class="mt-2 h-40 w-full sm:h-44">
         <VChart
           :option="options"
           autoresize

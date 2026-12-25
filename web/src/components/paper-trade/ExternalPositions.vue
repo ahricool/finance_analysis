@@ -16,18 +16,18 @@ const rows = computed(() => props.positions.filter(p => p.source === 'EXTERNAL' 
 const pending = computed(() => props.positions.some(p => !['STRATEGY', 'EXTERNAL', 'MIXED'].includes(String(p.source))));
 const columns: Column[] = [
   { key: 'symbol', label: '合约' }, { key: 'direction', label: '方向' },
-  { key: 'externalAmt', label: '非策略数量（正多负空）', numeric: true },
+  { key: 'externalAmt', label: '数量', numeric: true },
+  { key: 'externalProfit', label: '未实现盈亏', numeric: true, pnl: true },
   { key: 'externalEntry', label: '开仓均价', numeric: true },
   { key: 'markPrice', label: '标记价', numeric: true },
-  { key: 'leverage', label: '杠杆', numeric: true },
+  { key: 'leverage', label: '杠杆', numeric: true, suffix: '×' },
   { key: 'externalMargin', label: '占用保证金', numeric: true },
-  { key: 'externalProfit', label: '未实现盈亏', numeric: true },
   { key: 'source', label: '归属' },
 ];
 </script>
 
 <template>
-  <section class="space-y-3 rounded-xl border bg-card p-4 sm:p-5">
+  <section class="min-w-0 space-y-3 rounded-xl border bg-card p-4">
     <h2 class="text-lg font-semibold">
       非策略管理仓位
     </h2>

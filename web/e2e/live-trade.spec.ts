@@ -35,7 +35,7 @@ test('live account switch requires confirmation and is persisted through the FA 
       loggedIn: true, user: { uid: 5, username: 'Admin', email: 'test@example.com', role: 'admin' },
     } });
     if (path === '/api/v1/crypto/strategy') return route.fulfill({ json: {
-      items: [{ key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×' }], selected: { live: selected, paper: null },
+      items: [{ key: 'fa_dual_alpha_beta_1x', name: 'FA 正交双引擎 1×', selectable: true }], selected: { live: selected, paper: null },
     } });
     if (path === '/api/v1/crypto/strategy/live') {
       selected = route.request().postDataJSON().strategy;
@@ -67,7 +67,7 @@ test('live account switch requires confirmation and is persisted through the FA 
   await expect(page.getByTestId('live-switch-status')).toContainText('自动交易已关闭');
   const controls = page.locator('section').filter({ has: page.getByTestId('live-trading-switch') });
   const strategy = controls.getByRole('combobox', { name: '交易策略' });
-  const toggleBox = await controls.getByRole('switch').boundingBox();
+  const toggleBox = await page.getByTestId('live-trading-switch').boundingBox();
   const strategyBox = await strategy.boundingBox();
   expect(strategyBox!.y).toBeGreaterThanOrEqual(toggleBox!.y + toggleBox!.height);
   await strategy.click();
@@ -234,5 +234,77 @@ for (const env of ['paper', 'live'] as const) {
     await expect(panel.getByRole('row').filter({ hasText: 'ETHUSDT' }).getByRole('cell').last()).toHaveText('-40.00');
     await expect(panel.getByRole('row').filter({ hasText: 'BTCUSDT' }).getByRole('cell').last()).toHaveText('100.00');
     expect(writes).toEqual([{ symbols: ['BTCUSDT', 'ETHUSDT'], leverage: 2, request_id: expect.any(String) }]);
+  });
+}
+
+for (const env of ['live', 'paper'] as const) {
+  test(`${env} shows fills and requires confirmation for all positions before switching`, async ({ page }) => {
+    const endpoint = `/api/v1/crypto/${env}-trade`;
+    const state = structuredClone(initial);
+    const view = state.view!;
+    view.positions[0]!.unRealizedProfit = '-12.345600';
+    view.positions.push({ symbol: 'ETHUSDT', direction: 'SHORT', positionAmt: '-2', unRealizedProfit: '2.58', source: 'STRATEGY' });
+    state.trades[0]!.realizedPnl = '2.58';
+    state.trades.push({ symbol: 'ETHUSDT', id: '999', side: 'SELL', realizedPnl: '-1' });
+    const writes: unknown[] = [];
+    state.control.enabled = true;
+    await page.route('**/api/v1/**', route => {
+      const url = new URL(route.request().url());
+      const path = url.pathname;
+      if (path === '/api/v1/auth/status') return route.fulfill({ json: {
+        loggedIn: true, user: { uid: 1, username: 'Tester', role: 'admin' },
+      } });
+      if (path === endpoint) return route.fulfill({ json: { ...state, trade_control: state.control } });
+      if (path === endpoint + '/close-all') {
+        writes.push(route.request().postDataJSON());
+        state.control = { enabled: false, updated_at: new Date().toISOString(), liquidating: true };
+        return route.fulfill({ status: 202, json: state.control });
+      }
+      if (path === endpoint + '/strategy-periods') return route.fulfill({ json: [] });
+      if (path === endpoint + '/execution') return route.fulfill({ json: {
+        fresh: true, leverages: {}, target: null, commands: [{ action: 'CHECK', payload: {}, symbol: 'ETHUSDT' }],
+      } });
+      if (path === '/api/v1/crypto/strategy') return route.fulfill({ json: {
+        selected: { paper: null, live: null }, items: [{ key: 'test', name: '测试策略', selectable: true }],
+      } });
+      if (path === '/api/v1/crypto/contracts') return route.fulfill({ json: { items: [] } });
+      return route.fulfill({ json: dashboardResponse(url) });
+    });
+    await page.goto(`/crypto/${env}-trade`);
+    const panel = page.locator('section').filter({ has: page.getByRole('heading', { name: /当前持仓/ }) });
+    const button = panel.getByRole('button', { name: '一键平仓' });
+    await expect(button).toBeEnabled();
+    await expect(panel.getByRole('columnheader').nth(2)).toHaveText(/数量/);
+    await expect(panel.getByRole('columnheader').nth(3)).toHaveText(/未实现盈亏/);
+    await expect(panel.getByText('-12.3456')).toHaveClass(/text-market-down/);
+    await expect(panel.getByText('+2.58')).toHaveClass(/text-market-up/);
+    await expect(page.getByRole('tabpanel').getByText('买入')).toHaveClass(/text-market-up/);
+    await expect(page.getByRole('tabpanel').getByText('卖出')).toHaveClass(/text-market-down/);
+    for (const label of ['资产余额', '执行记录', '交易开关变更记录', '普通订单', '条件订单']) {
+      await expect(page.getByText(label, { exact: true })).toHaveCount(0);
+    }
+    await button.click();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toContainText(env === 'live' ? '真实账户' : 'Demo 账户');
+    await expect(dialog).toContainText('全部 2 笔持仓');
+    await expect(dialog).toContainText('手动仓位');
+    await dialog.getByRole('button', { name: '取消' }).click();
+    expect(writes).toEqual([]);
+    await button.click();
+    await dialog.getByRole('button', { name: '确认市价全平' }).click();
+    await expect(panel.getByRole('button', { name: '清仓核对中' })).toBeDisabled();
+    await expect(page.getByRole('combobox', { name: '交易策略' })).toBeDisabled();
+    expect(writes).toEqual([{ confirmed: true, synced_at: view.synced_at, positions: [
+      { symbol: 'BTCUSDT', position_side: 'BOTH', amount: '0.001' },
+      { symbol: 'ETHUSDT', position_side: 'BOTH', amount: '-2' },
+    ] }]);
+    view.positions = [];
+    view.open_orders = [];
+    view.open_algos = [];
+    state.control.liquidating = false;
+    await expect(panel).toContainText('已核对空仓');
+    await expect(button).toBeDisabled();
+    await expect(page.getByRole('combobox', { name: '交易策略' })).toBeEnabled();
+    await expect(page.getByTestId(env + '-trading-switch')).not.toBeChecked();
   });
 }

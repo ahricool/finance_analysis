@@ -330,6 +330,7 @@ class LiveMonitor:
         stream = None
         try:
             while not self.stop.is_set():
+                sync_started = now_ms()
                 try:
                     view = await self.sync()
                     self.gate.check()
@@ -366,7 +367,9 @@ class LiveMonitor:
                         ),
                     )
                     logger.warning("Binance Live account synchronization failed")
-                await interruptible_read(self.stop, self.changed.wait, 20)
+                await interruptible_read(
+                    self.stop, lambda: execution.wait_for_change("live", self.redis, self.changed, sync_started), 20,
+                )
                 self.changed.clear()
                 await pause(self.stop, 2)
         finally:

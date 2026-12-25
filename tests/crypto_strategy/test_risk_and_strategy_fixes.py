@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 import importlib.util
 from pathlib import Path
@@ -846,8 +846,114 @@ async def test_migration_0113_retires_legacy_paper_tables_and_liquidates_existin
     engine.dispose()
 
 
-def test_no_manual_close_or_cancel_endpoints_on_paper_or_live(risk_db):
-    """Admins only toggle auto-trading and adjust leverage; manual close/cancel endpoints must not exist."""
+@pytest.mark.parametrize("env,ep,repo", [("paper", paper_ep, paper_repo), ("live", live_ep, live_repo)])
+@pytest.mark.asyncio
+async def test_confirmed_close_all_then_switch_strategy(risk_db, env, ep, repo, monkeypatch):
+    from finance_analysis.crypto_strategy import service
+    from finance_analysis.interfaces.api.v1.endpoints import contract_execution
+
+    app = FastAPI()
+    path = f"/api/v1/crypto/{env}-trade"
+    app.include_router(ep.router, prefix=path)
+    wake = AsyncMock()
+    monkeypatch.setattr(contract_execution, "wake_trader", wake)
+    connection = AsyncMock(return_value={"status": "WAITING"})
+    monkeypatch.setattr(ep, "connection", connection)
+    repo.save_snapshot(_flat_snapshot())
+    first, second = list(sim.ACTIVE_CATALOG)[:2]
+    service.switch(env, first, 1)
+    risk.set_trading_control(env, True, 1)
+    positions = [
+        {"symbol": "BTCUSDT", "positionSide": "BOTH", "positionAmt": "0.012"},
+        {"symbol": "ETHUSDT", "positionSide": "BOTH", "positionAmt": "-2"},
+    ]
+    view = _flat_snapshot(positions=positions)
+    view.update(open_algos=[{"symbol": "BTCUSDT", "algoId": "70"}],
+                open_orders=[{"symbol": "ETHUSDT", "orderId": "80"}])
+    body = {"confirmed": True, "synced_at": view["synced_at"], "positions": [
+        {"symbol": p["symbol"], "position_side": p["positionSide"], "amount": p["positionAmt"]} for p in positions
+    ]}
+    url = f"{path}/close-all"
+    with TestClient(app) as api:
+        assert api.post(url, json=body).status_code == 401
+        app.dependency_overrides[require_admin] = lambda: SimpleNamespace(id=1)
+        assert api.post(url, json={**body, "confirmed": False}).status_code == 422
+        assert api.post(url, json=body).status_code == 503
+        connection.return_value = {"status": "CONNECTED"}
+        assert api.post(url, json=body).status_code == 409
+        repo.save_snapshot(_flat_snapshot(positions=positions, age_seconds=100))
+        assert api.post(url, json=body).status_code == 409
+        repo.save_snapshot({**view, "complete": False})
+        assert api.post(url, json=body).status_code == 409
+        repo.save_snapshot(view)
+        assert api.post(url, json={**body, "positions": body["positions"][:1]}).status_code == 409
+        assert risk.control_with_risk(env)["enabled"]
+        wake.assert_not_called()
+
+        commands.queue_leverage(env, "ETHUSDT", 3, "before-close", 1)
+        result = api.post(url, json=body)
+        assert result.status_code == 202 and result.json()["liquidating"] and not result.json()["enabled"]
+        assert api.post(url, json=body).status_code == 409
+        assert not risk.risk_summary("live" if env == "paper" else "paper")["liquidating"]
+        wake.assert_awaited_once_with(env)
+    with risk_db() as session:
+        receipt = session.scalar(select(ContractExecution).where(ContractExecution.action == "CLOSE_ALL"))
+        assert receipt.payload["actor_id"] == 1
+        if env == "live":
+            event = session.scalar(select(LiveTradeControlEvent).where(LiveTradeControlEvent.enabled.is_(False)))
+            assert event.actor_id == 1 and event.previous
+    assert not commands.active_commands(env)
+    with pytest.raises(ValueError, match="清仓"):
+        service.switch(env, second, 1)
+    with pytest.raises(ValueError, match="清仓"):
+        risk.set_trading_control(env, True, 1)
+
+    async def fill(order):
+        return {**order, "clientOrderId": order["newClientOrderId"], "orderId": "9",
+                "status": "FILLED", "executedQty": order["quantity"]}
+
+    client = SimpleNamespace(cancel_stop=AsyncMock(), cancel=AsyncMock(), submit=AsyncMock(side_effect=fill))
+    leader = SimpleNamespace(renew=AsyncMock(return_value=True))
+
+    stale = {**_flat_snapshot(), "sync_started": risk.risk_summary(env)["manual_revision"] - 1}
+    assert await execution.run_cycle(env, client, leader, stale, [])
+    assert risk.risk_summary(env)["liquidating"]
+    client.submit.assert_not_called()
+
+    async def cycle():
+        view["sync_started"] = execution.millis()
+        view["synced_at"] = utc_now().isoformat()
+        repo.save_snapshot(view)
+        return await execution.run_cycle(env, client, leader, view, [_rule(p["symbol"]) for p in positions])
+
+    assert await cycle()
+    client.cancel_stop.assert_awaited_once_with("70")
+    view["open_algos"] = []
+    assert await cycle()
+    client.cancel.assert_awaited_once_with("ETHUSDT", "80", False)
+    view["open_orders"] = []
+    for index, side in enumerate(("SELL", "BUY")):
+        assert await cycle()
+        order = client.submit.await_args.args[0]
+        assert order["symbol"] == positions[index]["symbol"] and order["side"] == side
+        assert order["type"] == "MARKET" and order["reduceOnly"] == "true"
+        assert D(order["quantity"]) == abs(D(positions[index]["positionAmt"]))
+        view["positions"] = positions[index + 1:]
+    assert not await cycle()
+    assert client.submit.await_count == 2
+    assert not risk.control_with_risk(env)["liquidating"]
+    assert not risk.control_with_risk(env)["enabled"]
+    service.switch(env, second, 1)
+    with risk_db() as session:
+        assert commands.selection(session, env).strategy == second
+    repo.save_snapshot(_flat_snapshot(positions=positions))
+    with pytest.raises(ValueError, match="清仓状态已变化"):
+        risk.request_close_all(env, 1, datetime.fromisoformat(body["synced_at"]),
+                               [(p["symbol"], "BOTH", D(p["positionAmt"])) for p in positions])
+
+
+def test_no_individual_close_or_cancel_endpoints_on_paper_or_live(risk_db):
+    """Account close-all does not expose manual per-order actions."""
     for env, ep in (("paper", paper_ep), ("live", live_ep)):
         app = FastAPI()
         prefix = f"/api/v1/crypto/{env}-trade"

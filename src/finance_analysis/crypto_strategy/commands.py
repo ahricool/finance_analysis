@@ -45,7 +45,7 @@ def as_dict(row):
 def recent(env):
     with scope(env) as session:
         return [as_dict(r) for r in session.scalars(select(Command).where(
-            Command.environment == env, Command.action != "LEVERAGE_BATCH",
+            Command.environment == env, Command.action.not_in(("LEVERAGE_BATCH", "CLOSE_ALL")),
         ).order_by(Command.created_at.desc()).limit(100))]
 
 
@@ -292,12 +292,13 @@ def label_exchange_records(env, view, orders, trades):
         for order in orders + open_orders:
             row = ids.get((order["symbol"], order.get("clientOrderId") or order.get("clientAlgoId")))
             if row:
-                order["source"] = "STRATEGY"
+                order["source"] = "MANUAL_CLOSE" if row.payload.get("manual_close") else "STRATEGY"
                 order["strategy_type"] = row.payload["strategy"]
         for trade in trades:
             row = filled.get((trade["symbol"], str(trade.get("orderId"))))
             if row:
-                trade.update(source="STRATEGY", strategy_type=row.payload["strategy"], intent_id=row.id)
+                source = "MANUAL_CLOSE" if row.payload.get("manual_close") else "STRATEGY"
+                trade.update(source=source, strategy_type=row.payload["strategy"], intent_id=row.id)
         if view:
             for position in view.get("positions", []):
                 symbol, amount = position["symbol"], Decimal(position["positionAmt"])
@@ -524,7 +525,9 @@ def claim_liquidation_order(env, trigger_tag, symbol, leg, payload):
             status="SENDING",
             created_at=now,
             updated_at=now,
-            reason="回撤超 15% 熔断清仓" if risk_row.triggered_at else "系统强制清仓（旧框架退役）",
+            reason="管理员一键平仓" if payload.get("manual_close") else (
+                "回撤超 15% 熔断清仓" if risk_row.triggered_at else "系统强制清仓（旧框架退役）"
+            ),
             payload={**payload, "liquidate": True, "strategy": "RISK_LIQUIDATION"},
         ))
         return key

@@ -5,14 +5,14 @@ import { Switch } from '@/components/ui/switch';
 import type { Environment } from '@/api/cryptoStrategy';
 import StrategySelect from './StrategySelect.vue';
 
-defineProps<{ environment: Environment; heading: string; enabled: boolean; disabled: boolean; status: string }>();
+defineProps<{ environment: Environment; heading: string; enabled: boolean; disabled: boolean; status: string; liquidating?: boolean }>();
 defineEmits<{ change: [enabled: boolean]; strategyChanged: [] }>();
 const selector = ref<InstanceType<typeof StrategySelect>>();
 defineExpose({ refresh: () => selector.value?.refresh() });
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-5">
+  <section class="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4">
     <div class="flex items-center justify-between gap-4">
       <h2 class="flex items-center gap-2 text-base font-semibold">
         <SlidersHorizontal
@@ -40,8 +40,10 @@ defineExpose({ refresh: () => selector.value?.refresh() });
     <StrategySelect
       ref="selector"
       :environment="environment"
+      :disabled="liquidating"
       @changed="$emit('strategyChanged')"
     />
+    <slot />
     <details class="mt-auto border-t pt-3 text-xs text-muted-foreground">
       <summary class="cursor-pointer font-medium">
         控制说明
