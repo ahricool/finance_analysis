@@ -239,6 +239,10 @@ class CnQuoteFeed:
                     }:
                         self._settled[symbol] = expected
                     continue
+                if state.trading_date is not None and day > state.trading_date and cached:
+                    self.owner.alert_history[symbol] = stock_minutes(
+                        symbol, cached, utc_now(), self.owner.alert_history.get(symbol, ()),
+                    )
                 self.owner._cancel_pattern_preview_task(symbol)
                 self.owner.pattern_preview_calculated_at.pop(symbol, None)
                 # Replace the entire day's source window; never splice competing feeds or sampled bars.

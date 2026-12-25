@@ -12,7 +12,15 @@ from sqlalchemy import select
 
 from finance_analysis.core.time import coerce_aware_utc
 from finance_analysis.contracts.cache import key, read_strategy_minutes
-from finance_analysis.crypto_strategy import dual_alpha_beta, evolution, protection, tradfi_trend_recovery, turtle, venue_model
+from finance_analysis.crypto_strategy import (
+    dual_alpha_beta,
+    evolution,
+    protection,
+    soxl_sqbox,
+    tradfi_trend_recovery,
+    turtle,
+    venue_model,
+)
 from finance_analysis.crypto_strategy.catalog import (
     ACTIVE_CATALOG,
     CATALOG,
@@ -21,6 +29,7 @@ from finance_analysis.crypto_strategy.catalog import (
     FLEX_GROSS_CAP,
     INTERVAL_SECONDS,
     RESEARCH_ROUND,
+    SOXL_SQBOX,
     SYMBOL,
     TRADFI,
     TURTLE,
@@ -200,6 +209,8 @@ def _liquidate_for_max_loss(
             t.profile = prof
             t.closed, t.exit, t.reason, t.profit = now, m_px, "MAX_LOSS", fl
             account.realized += fl
+            if isinstance(account.signal_state, dict) and "flex_wallet" in account.signal_state and t.symbol == soxl_sqbox.SYMBOL:
+                account.signal_state = soxl_sqbox.settle_external_close(account.signal_state, t, m_px)
         else:
             prof["pending_exit_reason"] = "MAX_LOSS"
             t.profile = prof
@@ -256,7 +267,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         or _has_pending_max_loss(open_trades)
     )
 
-    if not valid_quotes and (strategy != TURTLE or not open_trades or in_max_loss):
+    if not valid_quotes and (strategy not in (TURTLE, SOXL_SQBOX) or not open_trades or in_max_loss):
         # Confirmed bars still carry stop and TP events during a quote outage.
         if not in_max_loss and strategy in (CORR_SWING, TRADFI, *evolution.SIGNALS):
             for t in open_trades:
@@ -282,7 +293,7 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
         q = valid_quotes.get(t.symbol)
         if q is not None:
             m_px = D(q["price"])
-            if t.performance and t.entry > 0:
+            if strategy != SOXL_SQBOX and t.performance and t.entry > 0:
                 move = float((m_px / t.entry - 1) * (1 if t.quantity > 0 else -1))
                 t.performance = {**t.performance, "mfe": max(move, t.performance.get("mfe", 0)),
                                  "mae": min(move, t.performance.get("mae", 0))}
@@ -308,11 +319,37 @@ def advance_portfolio(session, strategy: str, snapshots: dict[str, dict], now: i
                 trade.closed, trade.exit, trade.reason = now, px, "UNIVERSE_EXIT"
                 trade.profit = trade.quantity * (px - trade.entry)
                 account.realized += trade.profit
+                if strategy == SOXL_SQBOX:
+                    account.signal_state = soxl_sqbox.settle_external_close(account.signal_state or {}, trade, px)
         open_trades = [trade for trade in open_trades if trade.closed is None]
     if strategy == TURTLE:
         turtle.advance(session, account, snapshots, valid_quotes, {t.symbol: t for t in open_trades},
                        equity, now, _contract_tradable_in_db)
         session.flush()
+        return
+    if strategy == SOXL_SQBOX:
+        soxl_sqbox.advance(
+            session,
+            account,
+            snapshots,
+            valid_quotes,
+            {t.symbol: t for t in open_trades},
+            equity,
+            now,
+            _contract_tradable_in_db,
+        )
+        session.flush()
+        surviving_soxl = list(session.scalars(
+            select(SimulationTrade)
+            .where(SimulationTrade.strategy == ledger, SimulationTrade.closed.is_(None))
+            .order_by(SimulationTrade.id)
+        ))
+        rem_fl = sum((t.quantity * (_trade_mark_price(t) - t.entry) for t in surviving_soxl), D(0))
+        if account.realized <= -max_loss or (
+            surviving_soxl and min(rem_fl, account.realized + rem_fl) <= -max_loss
+        ):
+            _liquidate_for_max_loss(account, surviving_soxl, valid_quotes, now, end)
+            session.flush()
         return
     if strategy == DUAL_ALPHA_BETA:
         dual_alpha_beta.advance(

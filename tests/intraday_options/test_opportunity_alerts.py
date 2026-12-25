@@ -181,3 +181,119 @@ def test_late_stock_quote_can_only_restore_signals_before_the_next_close(monkeyp
                 assert signals[0]["price"] == 100.5
 
     asyncio.run(check())
+
+
+def test_contract_collector_prunes_unsubscribed_alerts_and_ignores_zero_vol_flat_bars(monkeypatch):
+    from datetime import datetime
+
+    from finance_analysis.contracts import service as contracts
+    from finance_analysis.contracts.analysis import summarize
+    from finance_analysis.intraday_options.alert_window import contract_minutes
+    from tests.intraday_options.test_structure import oscillation, prices
+
+    bars = prices(oscillation() + [101.3, 101.4])
+    now = bars[-1].bar_time + timedelta(minutes=1, seconds=2)
+    stamp = int(now.timestamp() * 1000)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(contracts, "now_ms", lambda: stamp)
+    monkeypatch.setattr(contracts, "datetime", Clock)
+
+    async def run():
+        redis = FakeRedis()
+        collector = contracts.ContractCollector(redis, None, alert_symbols_loader=lambda: {"SUBUSDT"})
+        await collector.refresh_alert_symbols()
+        for symbol in ("SUBUSDT", "UNSUBUSDT"):
+            collector.minutes[symbol] = {}
+            for b in bars:
+                row = dict(
+                    timestamp=int(b.bar_time.timestamp() * 1000),
+                    closed=True,
+                    open=float(b.open),
+                    high=float(b.high),
+                    low=float(b.low),
+                    close=float(b.close),
+                    volume=b.volume,
+                    turnover=0,
+                )
+                collector.update_minute(symbol, row, stamp)
+            collector.quotes[symbol] = dict(price=101.4, change_pct=1.0, timestamp=stamp)
+        await collector.flush()
+        items = await redis.hgetall(opportunity_alert.minute_key(stamp // 60_000))
+        assert {k.rsplit("|", 1)[-1] for k in items} == {"SUBUSDT"}
+        payload = json.loads(next(iter(items.values())))
+        assert payload["signals"]
+        assert all("breakout_alert_score" not in s for s in payload["signals"])
+
+    asyncio.run(run())
+
+    # Zero-volume flat candles must be excluded from contract_minutes and marked non-observed.
+    flat_rows = [
+        dict(
+            timestamp=int(b.bar_time.timestamp() * 1000),
+            closed=True,
+            open=100.0,
+            high=100.0,
+            low=100.0,
+            close=100.0,
+            volume=0.0,
+            turnover=0.0,
+        )
+        for b in bars
+    ]
+    assert contract_minutes(flat_rows, stamp) == []
+    summary = summarize("FLATUSDT", flat_rows, stamp, include_alerts=True)
+    assert summary["alert_observation"] is None
+
+
+def test_record_batch_isolates_corrupt_symbol_and_collector_isolates_bad_analysis(monkeypatch):
+    from datetime import datetime
+    from finance_analysis.contracts import service as contracts
+
+    # 1. Corrupt JSON for one symbol must not block or roll back another symbol in record_batch.
+    db = database()
+    now = START + timedelta(minutes=1, seconds=2)
+    with Session(db) as session, session.begin():
+        rows = {
+            "AAPL.US": "{not-valid-json",
+            "AAPLUSDT": json.dumps(dict(sample(), contract=True)),
+        }
+        msgs = preferences.record_batch(session, rows, now)
+        assert len(msgs) == 1
+        assert "AAPLUSDT" in msgs[0][1]
+
+    # 2. A failing summarize() for one contract must not crash flush() or drop sibling symbols.
+    stamp = int(now.timestamp() * 1000)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(contracts, "now_ms", lambda: stamp)
+    monkeypatch.setattr(contracts, "datetime", Clock)
+    monkeypatch.setattr(
+        contracts,
+        "summarize",
+        lambda sym, *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
+        if sym == "BADUSDT"
+        else {"as_of": stamp, "alert_observation": None},
+    )
+
+    async def run_flush():
+        redis = FakeRedis()
+        collector = contracts.ContractCollector(redis, None)
+        collector.minutes["BADUSDT"] = {}
+        collector.minutes["OKUSDT"] = {}
+        collector.dirty.update({("BADUSDT", "analysis"), ("OKUSDT", "analysis")})
+        await collector.flush()
+        assert await redis.get(contracts.key("OKUSDT", "analysis")) is not None
+        assert await redis.get(contracts.key("BADUSDT", "analysis")) is None
+
+    asyncio.run(run_flush())
+
+

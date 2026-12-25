@@ -22,6 +22,7 @@ from finance_analysis.crypto_strategy.catalog import (
     DUAL_ALPHA_BETA,
     FLEX_GROSS_CAP,
     MARGIN_ROOM,
+    SOXL_SQBOX,
     leverage_parameters,
 )
 from finance_analysis.crypto_strategy.dual_specs import ALPHA_SPEC, BETA_SPEC, SLEEVE_SPECS, SleeveSpec
@@ -98,7 +99,9 @@ class HourlyFundingCache:
         self._wakeup: asyncio.Event | None = None
 
     def set_symbols(self, symbols: list[str] | set[str]) -> None:
-        native = set(symbols).intersection(s for preset in CATALOG.values() for s in preset["declared_symbols"])
+        native = set(symbols).intersection(
+            s for key, preset in CATALOG.items() if key != SOXL_SQBOX for s in preset["declared_symbols"]
+        )
         removed = self._symbols - native
         if removed:
             for sym in removed:

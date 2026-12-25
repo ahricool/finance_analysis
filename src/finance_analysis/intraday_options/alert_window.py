@@ -51,9 +51,10 @@ def contract_minutes(rows, now_ms) -> list[Minute]:
     result = []
     for close in sorted(by_close):
         row = by_close[close][1]
-        lo, hi, price = float(row["low"]), float(row["high"]), float(row["close"])
-        if (0 < lo <= price <= hi and lo <= float(row["open"]) <= hi and isfinite(hi)
-                and row["volume"] >= 0 and not row.get("sampled") and not row.get("partial")):
+        op, lo, hi, price = float(row["open"]), float(row["low"]), float(row["high"]), float(row["close"])
+        is_flat_zero = row["volume"] == 0 and op == lo == hi == price
+        if (0 < lo <= price <= hi and lo <= op <= hi and isfinite(hi)
+                and row["volume"] >= 0 and not is_flat_zero and not row.get("sampled") and not row.get("partial")):
             result.append((close, lo, hi, price))
     return result
 
@@ -97,7 +98,7 @@ def replay_candles(sample, since):
             if close <= first:
                 continue
             at = datetime.fromtimestamp(close * 60, UTC).isoformat()
-            if at > since:
+            if not since or at > since:
                 yield at, low, high, price
     yield from sample["candles"]
 

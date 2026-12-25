@@ -54,7 +54,7 @@ def rule(symbol):
 class Exchange:
     def __init__(self, equity, leverage):
         self.equity = equity
-        self.leverages = dict.fromkeys(("BTCUSDT", "XRPUSDT", "QQQUSDT", "XAUUSDT"), leverage)
+        self.leverages = dict.fromkeys(("BTCUSDT", "XRPUSDT", "QQQUSDT", "XAUUSDT", "SOXLUSDT"), leverage)
         self.available = equity
         self.held = {}
         self.orders = []
@@ -132,13 +132,19 @@ def set_model_stop(db, env, symbol, price):
 async def cycle(env, exchange):
     leader = AsyncMock()
     leader.renew.return_value = True
-    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("XRPUSDT"), rule("QQQUSDT"), rule("XAUUSDT")])
+    return await execution.run_cycle(env, exchange, leader, await exchange.view(), [rule("BTCUSDT"), rule("XRPUSDT"), rule("QQQUSDT"), rule("XAUUSDT"), rule("SOXLUSDT")])
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preset", CATALOG)
 async def test_actual_exchange_fills_follow_same_signed_weights_and_exits_for_each_preset(db, preset):
-    holdings = (("QQQUSDT", 2), ("XAUUSDT", -1)) if preset == TRADFI else (("BTCUSDT", 2), ("XRPUSDT", -1))
+    holdings = (
+        (("SOXLUSDT", 2),)
+        if preset == simulation.SOXL_SQBOX
+        else (("QQQUSDT", 2), ("XAUUSDT", -1))
+        if preset == TRADFI
+        else (("BTCUSDT", 2), ("XRPUSDT", -1))
+    )
     if preset == simulation.DUAL_ALPHA_BETA:
         holdings = (("BTCUSDT", 2), ("XAUUSDT", -1))
     stamp = seed(db, preset, holdings)

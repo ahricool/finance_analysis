@@ -76,7 +76,7 @@ onBeforeUnmount(() => { ++generation; controller?.abort(); });
         </span>
       </div>
       <p class="text-sm leading-6 text-muted-foreground">
-        每根 1 分钟 K 线收盘后检查。所选形态首次确认或首次延伸时立即推送，同一标的同一分钟的形态合并为一条消息。
+        每根 1 分钟 K 线收盘后检查。所选形态首次确认时立即推送，同一标的同一分钟的形态合并为一条消息。
       </p>
     </div>
     <AppApiErrorAlert

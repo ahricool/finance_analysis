@@ -381,6 +381,29 @@ _add(
     markets=("CN", "US"),
 )
 
+def _sqbox_breakout(x, n):
+    hi = x["high"].shift().rolling(n).max()
+    lo = x["low"].shift().rolling(n).min()
+    span = (hi - lo).where((hi - lo) > 0)
+    mid = (hi + lo) / 2
+    comp = (span / x["close"].shift()) / (_ret(x["close"], 1).shift().rolling(4 * n).std() * np.sqrt(n)).clip(lower=1e-6)
+    return ((x["close"] - mid) / span) * _ratio(x, n).clip(upper=5) / comp.clip(lower=0.25)
+
+
+_add(
+    "sqbox_3h_breakout",
+    "压缩箱体早期突破",
+    "量价",
+    "((C − 箱体中轨) / 箱体高度) × min(量比, 5) / max(压缩比, 0.25)",
+    "衡量波动压缩后放量突破冻结箱体的方向强度",
+    "high low close volume",
+    _sqbox_breakout,
+    20,
+    history=lambda n: 4 * n + 2,
+    markets=("PERP",),
+    strategies=("contract/soxl_sqbox_3h_s2_1x",),
+)
+
 register_round(_add, _breadth)
 
 register_evolution(_add)

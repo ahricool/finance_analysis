@@ -89,8 +89,16 @@ async def dispatch_loop(redis):
                     raise
                 logger.exception("短线机会外部推送失败: %s", message[0])
 
-    async with asyncio.TaskGroup() as group:
-        group.create_task(deliver())
+    async def drain_pending():
+        while not pending.empty():
+            message = pending.get_nowait()
+            try:
+                await join_thread(push, message)
+            except Exception:
+                logger.exception("停机补发短线机会外部推送失败: %s", message[0])
+
+    deliver_task = asyncio.create_task(deliver())
+    try:
         while True:
             try:
                 await dispatch_minute(redis, utc_now(), pending)
@@ -99,3 +107,11 @@ async def dispatch_loop(redis):
                     raise
                 logger.exception("短线机会状态处理失败")
             await asyncio.sleep(1)
+    finally:
+        deliver_task.cancel()
+        await asyncio.gather(deliver_task, return_exceptions=True)
+        if not pending.empty():
+            try:
+                await asyncio.wait_for(drain_pending(), timeout=5.0)
+            except TimeoutError:
+                logger.warning("停机前未能在 5 秒内补发完剩余 %d 条短线机会推送", pending.qsize())

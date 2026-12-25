@@ -7,7 +7,7 @@ from .rules import policy
 
 
 def alert_candidates(opportunities):
-    """Only new events from this closed minute, including non-primary shapes."""
+    """Only newly confirmed events from this closed minute, including non-primary shapes."""
     if not opportunities or opportunities["reference"]:
         return []
     at = opportunities["as_of"]
@@ -15,8 +15,7 @@ def alert_candidates(opportunities):
     for branch in opportunities["branches"]:
         if branch.get("superseded_by") or branch.get("breakout_rejection"):
             continue
-        event_at = {"confirmed": branch.get("confirmed_at"), "extended": branch.get("extended_at")}
-        if branch["status"] in event_at and event_at[branch["status"]] == at:
+        if branch["status"] == "confirmed" and branch.get("confirmed_at") == at:
             candidates.append(branch)
     return candidates
 
@@ -50,8 +49,7 @@ def observation(opportunities, bars, trend, windows, *, minutes: list[Minute], s
         "history_24h": pack_history(minutes),
         "signals": [{k: branch.get(k) for k in (
             "structure_id", "kind", "direction", "status", "trigger", "invalidation",
-            "quality_score", "breakout_alert_score", "breakout_alert_context", "breakout_alert_reason",
-            "confirmed_at", "expires_at",
+            "quality_score", "confirmed_at", "expires_at",
         )} for branch in candidates],
     }
 
@@ -92,23 +90,25 @@ def protect(position, sample, since):
 def open_position(direction, signals, close, at):
     stops = [s["invalidation"] for s in signals]
     if direction == "bullish":
-        stop = max((level for level in stops if level < close), default=None)
+        stop = min((level for level in stops if level < close), default=None)
     else:
-        stop = min((level for level in stops if level > close), default=None)
+        stop = max((level for level in stops if level > close), default=None)
     if stop is None:
         return None
     return {"direction": direction, "entry": close, "opened_at": at, "stop": stop,
-            "risk": abs(close - stop), "structures": {}}
+            "risk": abs(close - stop), "structures": {}, "non_aligned_bars": 0}
 
 
 TREND_EXITS = {"neutral": "趋势转震荡", "conflict": "趋势转分歧", "bullish": "趋势转多", "bearish": "趋势转空"}
+OPPOSITE_TREND = {"bullish": "bearish", "bearish": "bullish"}
+NON_ALIGNED_EXIT_BARS = 3
 
 
 def transition(previous, sample):
     """Return updated state and at most one combined tracking event per symbol/minute."""
     previous = previous or {}
     at = sample["at"]
-    since = previous.get("as_of", "")
+    since = previous.get("as_of") or ""
     last_event = previous.get("last_event") or {}
     # A quote can recover after the risk-only reading for this same closed candle.
     same_event = last_event if last_event.get("at") == at else {}
@@ -150,9 +150,18 @@ def transition(previous, sample):
             reasons.append("同分钟多空形态冲突")
         elif directions - {prior_direction}:
             reasons.append("出现反向形态")
-        # The alert establishes the assumed direction, including entries made before trend warmup.
-        if trend and trend != prior_direction:
+        # Opposite trend ends tracking immediately; neutral/conflict must persist for
+        # NON_ALIGNED_EXIT_BARS consecutive closed minutes so entries during a neutral
+        # background are not immediately terminated on the very next bar.
+        if trend == OPPOSITE_TREND[prior_direction]:
             reasons.append(TREND_EXITS[trend])
+        elif trend in {"neutral", "conflict"}:
+            if at > since:
+                position["non_aligned_bars"] = int(position.get("non_aligned_bars", 0)) + 1
+            if int(position.get("non_aligned_bars", 0)) >= NON_ALIGNED_EXIT_BARS:
+                reasons.append(TREND_EXITS[trend])
+        elif trend == prior_direction:
+            position["non_aligned_bars"] = 0
         if reasons:
             exit_event = {**(exit_event or {"at": at}), "reason": "、".join(reasons), "direction": prior_direction}
             exit_event.update(entry=position["entry"], opened_at=position["opened_at"])
@@ -160,6 +169,7 @@ def transition(previous, sample):
             position = None
 
     action = None
+    newly_opened = False
     if conflict:
         action = "多空冲突，观察"
     elif active:
@@ -168,8 +178,11 @@ def transition(previous, sample):
             action = "风险优先，观察"
         elif position:
             action = "继续跟踪"
+        elif trend == OPPOSITE_TREND[direction]:
+            action = "逆势形态，观察"
         else:
             position = open_position(direction, active, close, at)
+            newly_opened = position is not None
             action = "开始跟踪" if position else "已越过失效位，观察"
     elif signals:
         action = "旧形态延伸，维持现状"
@@ -177,11 +190,12 @@ def transition(previous, sample):
     if position:
         for s in active:
             position["structures"][s["structure_id"]] = s["expires_at"]
-            stop = s["invalidation"]
-            if position["direction"] == "bullish" and position["stop"] < stop < close:
-                position["stop"] = stop
-            if position["direction"] == "bearish" and close < stop < position["stop"]:
-                position["stop"] = stop
+            if not newly_opened:
+                stop = s["invalidation"]
+                if position["direction"] == "bullish" and position["stop"] < stop < close:
+                    position["stop"] = stop
+                if position["direction"] == "bearish" and close < stop < position["stop"]:
+                    position["stop"] = stop
         history = position.setdefault("stop_history", [])
         if not history or history[-1][1] != position["stop"]:
             history.append((at, position["stop"]))

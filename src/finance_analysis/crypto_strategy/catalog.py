@@ -4,6 +4,15 @@ import json
 from pathlib import Path
 
 from .evolution import AD402, M01, Y107, SIGNALS
+from .soxl_sqbox import (
+    BRAKE_FLOOR as SOXL_BRAKE_FLOOR,
+    BRAKE_FULL as SOXL_BRAKE_FULL,
+    BRAKE_START as SOXL_BRAKE_START,
+    MARGIN_WEIGHT as SOXL_MARGIN_WEIGHT,
+    RISK_BUDGET_SL as SOXL_RISK_BUDGET_SL,
+    SOXL_SQBOX,
+    SYMBOL as SOXL_SYMBOL,
+)
 from finance_analysis.crypto_strategy.dual_specs import ALPHA_SPEC, BETA_SPEC
 
 INTERVAL_SECONDS = 5
@@ -19,7 +28,7 @@ RESEARCH_URL = f"https://data.ahri.cool/research/{RESEARCH_ROUND}/"
 _METRICS = json.loads(Path(__file__).with_name("research_v2.json").read_text())
 
 
-def _preset(key, name, description, symbols, minutes):
+def _preset(key, name, description, symbols, minutes, *, asof_utc="2026-12-09T07:00:00Z"):
     metrics = _METRICS[key]
     return {
         "name": name,
@@ -31,7 +40,7 @@ def _preset(key, name, description, symbols, minutes):
             **{k: metrics[f"flexible_{k}"] for k in ("cagr_pct", "max_dd_pct", "sharpe", "calmar")},
             "scope": f"{name} · {len(symbols)} 个合约 · 1 分钟主回测",
             "eval_minutes": minutes,
-            "asof_utc": "2026-12-09T07:00:00Z",
+            "asof_utc": asof_utc,
         },
     }
 
@@ -62,7 +71,13 @@ TURTLE_RISK = 0.02
 TURTLE_SLOT = 0.35
 FIXED_FLOOR = 0.30
 TRADFI_CAP = 0.06
-POOL_NAMES = {DUAL_ALPHA_BETA: "MACRO10", TRADFI: "TRADFI10", CORR_SWING: "NON_DUAL_10", TURTLE: "CRYPTO5"}
+POOL_NAMES = {
+    DUAL_ALPHA_BETA: "MACRO10",
+    TRADFI: "TRADFI10",
+    CORR_SWING: "NON_DUAL_10",
+    TURTLE: "CRYPTO5",
+    SOXL_SQBOX: "SOXL1",
+}
 
 
 CATALOG = {
@@ -100,6 +115,14 @@ CATALOG = {
             "SKHYNIXUSDT",
         ),
         240,
+    ),
+    SOXL_SQBOX: _preset(
+        SOXL_SQBOX,
+        "SOXL 压缩箱体突破 S2",
+        "工作日 3h 压缩箱体放量早期突破（S=2），4% 硬止损与 12h 定时平仓。",
+        (SOXL_SYMBOL,),
+        1,
+        asof_utc="2026-11-25T23:59:00Z",
     ),
 }
 # Full definitions also serve historical ledgers and already running Paper/Live periods.
@@ -153,7 +176,7 @@ for key, params in EVOLUTION.items():
     CATALOG[key] = _preset(key, params["name"], params["entry"], LEAD15, 480)
     TP[key] = (params["tp"], 0.30)
     POOL_NAMES[key] = "LEAD15"
-ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, M01, Y107)}
+ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, M01, Y107, SOXL_SQBOX)}
 
 
 def require_selectable(strategy: str) -> None:
@@ -244,11 +267,31 @@ _PRESET_OVERRIDES = {
         "eval_minutes": 1,
         "max_loss": "1000",
     },
+    SOXL_SQBOX: {
+        "portfolio": True,
+        "scope_symbol": "SOXLUSDT · 3h SqBox S2",
+        "eval_minutes": 1,
+        "max_loss": "1000",
+        "top_k": 1,
+        "max_gross_weight": 1.0,
+        "max_slot_weight": 0.80,
+        "max_stop": 0.04,
+        "sl_r": "1.0",
+        "cooldown_minutes": 15,
+        "open_close_only": True,
+        "universe_policy": "declared",
+    },
 }
 
 
-FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.8}
-RISK_BUDGET_SL = {DUAL_ALPHA_BETA: 0.52, CORR_SWING: 0.50, TURTLE: 0.34, TRADFI: 0.33}
+FLEX_GROSS_CAP = {DUAL_ALPHA_BETA: 4.5, CORR_SWING: 5.5, TURTLE: 3.5, TRADFI: 2.8, SOXL_SQBOX: 5.0}
+RISK_BUDGET_SL = {
+    DUAL_ALPHA_BETA: 0.52,
+    CORR_SWING: 0.50,
+    TURTLE: 0.34,
+    TRADFI: 0.33,
+    SOXL_SQBOX: SOXL_RISK_BUDGET_SL,
+}
 
 
 for key, params in EVOLUTION.items():
@@ -283,6 +326,14 @@ for key, params in EVOLUTION.items():
 
 
 def leverage_parameters(key):
+    if key == SOXL_SQBOX:
+        return dict(
+            risk_budget_sl=SOXL_RISK_BUDGET_SL,
+            brake_start=SOXL_BRAKE_START,
+            brake_full=SOXL_BRAKE_FULL,
+            brake_floor=SOXL_BRAKE_FLOOR,
+            margin_room=float(SOXL_MARGIN_WEIGHT),
+        )
     if key in EVOLUTION:
         p = EVOLUTION[key]
         return dict(
@@ -317,6 +368,7 @@ _IDENTITY = {
     CORR_SWING: ("PERP3_M02_v3_M27_h10_b50", "相关性风险预算波段"),
     TURTLE: ("PERP4_Turtle_v4_U16_g35_b34", "通道突破"),
     TRADFI: ("PERP2_TradFi_v3_T11_g28_b33", "跨周期趋势恢复"),
+    SOXL_SQBOX: ("PERP5_SOXL_SqBox3h_S2", "压缩箱体突破"),
 }
 
 
@@ -336,9 +388,9 @@ def strategy_metadata(key):
         "version": cfg["version"],
         "name": preset["name"],
         "research_id": _IDENTITY[key][0],
-        "research_round": RESEARCH_ROUND if key in SIGNALS else "2026-12-22-high-cagr-factors",
+        "research_round": RESEARCH_ROUND if key in (*SIGNALS, SOXL_SQBOX) else "2026-12-22-high-cagr-factors",
         "research_url": RESEARCH_URL
-        if key in SIGNALS
+        if key in (*SIGNALS, SOXL_SQBOX)
         else "https://data.ahri.cool/research/2026-12-22-high-cagr-factors/",
         "category": _IDENTITY[key][1],
         "direction": "多空双向",
@@ -349,14 +401,31 @@ def strategy_metadata(key):
         ),
         "declared_symbols": symbols,
         "universe": f"{POOL_NAMES[key]} · {len(symbols)} 个声明合约，{seats}",
-        "exposure": f"固定 1–10×；灵活 1–20×，保证金上限 {cfg['leverage_parameters']['margin_room']:.0%}，组合灵活毛敞口上限 {FLEX_GROSS_CAP[key]}×。",
+        "exposure": (
+            f"固定 1–10×；灵活 {'1–10×' if key == SOXL_SQBOX else '1–20×'}，"
+            f"保证金上限 {cfg['leverage_parameters']['margin_room']:.0%}，"
+            f"组合灵活毛敞口上限 {FLEX_GROSS_CAP[key]}×。"
+        ),
         "summary": preset["description"],
     }
 
 
 def strategy_rules(key):
     cfg = config(key)
-    if key == TURTLE:
+    if key == SOXL_SQBOX:
+        entry = (
+            "工作日（UTC 周一至周五）监测前 180 分钟冻结箱体，需满足压缩比 ≤ 0.95 且箱体高度 ≥ 2×ATR20。"
+            "收盘有效突破箱体且突破深度位于 [0.08H, 0.15H) 的早期窗口（S=2），"
+            "同时要求实体占比 ≥ 55%、收盘位置 ≥ 75%、60 分钟量比 ≥ 2.5 且顺 24h VWAP 方向。"
+        )
+        exit_rule = "持有满 12 小时（720 分钟）按收盘/实时价定时平仓，或先触及 4% 硬止损立即平仓；平仓后冷却 15 分钟。"
+        stop = "入场价固定 4% 硬止损（跳空按开盘价成交），单笔止损不移动、不放宽。"
+        profit = "不设固定目标位或紧密移动追踪，依赖 12 小时时间退出充分释放高波 ETF 趋势延续收益。"
+        sizing = (
+            "单标的最多 1 席，基础保证金权重 80%，平仓前不加仓。"
+            "灵活模式在入场前按 20% 止损风险预算 ÷ 4% 硬止损（基础 5×）并结合账户回撤刹车（10% 起降、35% 至 0.40 下限）确定 1–10× 杠杆。"
+        )
+    elif key == TURTLE:
         start, width, slope, floor = TURTLE_TRAIL
         entry = (
             f"5日与15日动量同向，突破前20日通道。方向乘此前7个完整UTC日的年化资金费均值 ≤ {TURTLE_FUNDING:.0%}。"
@@ -422,7 +491,7 @@ def strategy_rules(key):
         "模式 B 在决策时重新定档，目标名义仓位偏离现仓达到 15% 时调仓，带内仅核对杠杆。锁盈或分批止盈后禁止同向加仓和升档。"
         if cfg["adjust_mode"] == "B"
         else "模式 A 在入场时定档。"
-        if key == TRADFI or key in EVOLUTION
+        if key in (TRADFI, SOXL_SQBOX) or key in EVOLUTION
         else "模式 A 在首次入场按未封顶距离和通道强度定档，加仓不升档。"
     )
     meta = strategy_metadata(key)
@@ -447,8 +516,14 @@ def strategy_rules(key):
         (
             "research",
             "研究来源",
-            f"{meta['research_round']} · {_IDENTITY[key][0]}。1 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
-            "7 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。",
+            (
+                f"{meta['research_round']} · {_IDENTITY[key][0]}。SOXL 永续合约 1 分钟主回测覆盖 "
+                "2026-05-15 至 2026-11-25 UTC（约 194 天，7 月起为 H2 样本外）；绩效页面统一按合约年度窗口展示，"
+                "线上按实时成交、费用及账户档位执行。"
+                if key == SOXL_SQBOX
+                else f"{meta['research_round']} · {_IDENTITY[key][0]}。1 分钟主盘从 2026-01-01 至 2026-12-09 07:00 UTC，"
+                "7 月起的 H2 承接原仓位；线上按实时成交、费用及账户档位执行。"
+            ),
         ),
     ]
     return [dict(key=k, label=label, text=text) for k, label, text in rows]

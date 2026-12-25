@@ -19,6 +19,7 @@ CLUSTERS = {
     "MUUSDT": 4,
     "SNDKUSDT": 4,
     "SKHYNIXUSDT": 4,
+    "SOXLUSDT": 4,
 }
 
 

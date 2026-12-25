@@ -20,7 +20,7 @@ from finance_analysis.paper_trade.strategies import fa_core_multiscale as core
     ],
 )
 def test_parameters_and_protection(key, n, slot, sl, cap, tp, budget, full, gross, room):
-    assert list(catalog.ACTIVE_CATALOG) == [AD402, catalog.TRADFI, M01, Y107]
+    assert list(catalog.ACTIVE_CATALOG) == [AD402, catalog.TRADFI, M01, Y107, catalog.SOXL_SQBOX]
     cfg = catalog.config(key)
     assert len(cfg["declared_symbols"]) == 15
     assert cfg["eval_minutes"] == 480 and cfg["cooldown_minutes"] == 720

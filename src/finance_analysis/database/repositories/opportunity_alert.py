@@ -1,5 +1,6 @@
 """Shared per-symbol opt-ins for rolling opportunity alerts."""
 import json
+import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -8,6 +9,8 @@ from sqlalchemy.dialects.postgresql import insert
 from finance_analysis.core.time import coerce_aware_utc, utc_now
 from finance_analysis.database.models.opportunity_alert import OpportunityAlertPreference
 from finance_analysis.database.session import DatabaseManager
+
+logger = logging.getLogger(__name__)
 
 
 def clear_preferences(session, symbol):
@@ -28,6 +31,17 @@ def subscribed_stocks():
             ))
             if kinds and symbol.endswith((".SH", ".SZ", ".BJ", ".US", ".HK"))
         ]
+
+
+def subscribed_contracts():
+    """Return contract symbols with at least one enabled opportunity alert kind."""
+    with DatabaseManager.get_instance().session_scope() as session:
+        return {
+            symbol for symbol, kinds in session.execute(select(
+                OpportunityAlertPreference.symbol, OpportunityAlertPreference.kind_enabled_at,
+            ))
+            if kinds and not symbol.endswith((".SH", ".SZ", ".BJ", ".US", ".HK"))
+        }
 
 
 def set_kind(session, symbol, kind, enabled):
@@ -92,19 +106,22 @@ def record_batch(session, rows, now):
     for pref in preferences:
         if not pref.kind_enabled_at:
             continue
-        sample = json.loads(rows[pref.symbol])
-        at = datetime.fromisoformat(sample["at"])
-        if at > now or (pref.enabled_at and at < coerce_aware_utc(pref.enabled_at)):
-            continue
-        if now - at >= timedelta(minutes=1):
-            sample["signals"] = []
-        elif sample["signals"]:
-            active = {kind for kind, since in pref.kind_enabled_at.items()
-                      if since is None or at >= datetime.fromisoformat(since)}
-            sample["signals"] = [s for s in sample["signals"] if s["kind"] in active]
-        pref.tracking, event = transition(pref.tracking, sample)
-        if event and event["signals"]:
-            alerts[pref.symbol] = (sample, pref.tracking)
+        try:
+            sample = json.loads(rows[pref.symbol])
+            at = datetime.fromisoformat(sample["at"])
+            if at > now or (pref.enabled_at and at < coerce_aware_utc(pref.enabled_at)):
+                continue
+            if now - at >= timedelta(minutes=1):
+                sample["signals"] = []
+            elif sample["signals"]:
+                active = {kind for kind, since in pref.kind_enabled_at.items()
+                          if since is None or at >= datetime.fromisoformat(since)}
+                sample["signals"] = [s for s in sample["signals"] if s["kind"] in active]
+            pref.tracking, event = transition(pref.tracking, sample)
+            if event and event["signals"]:
+                alerts[pref.symbol] = (sample, pref.tracking)
+        except Exception:
+            logger.exception("短线机会状态更新失败，跳过异常样本: %s", pref.symbol)
     return _save_alerts(session, alerts) if alerts else []
 
 

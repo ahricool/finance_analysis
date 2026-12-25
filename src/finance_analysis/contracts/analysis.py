@@ -5,6 +5,7 @@ from itertools import chain
 
 from finance_analysis.integrations.market_data.realtime_state.models import CandleState
 from finance_analysis.intraday_options.alert_window import contract_minutes
+from finance_analysis.intraday_options.analysis_window import FLAT_SOURCE
 from finance_analysis.intraday_options.opportunity_tracking import observation
 from finance_analysis.intraday_options.opportunities import calculate_opportunities, table_summary
 from finance_analysis.intraday_options.structure import calculate_structure
@@ -29,10 +30,13 @@ def summarize(symbol, rows, now_ms, *, include_alerts=False, alert_prefix=()):
         at = datetime.fromtimestamp(row["timestamp"] / 1000, UTC)
         close_time = at + timedelta(minutes=1)
         received = datetime.fromtimestamp(row.get("received_at_ms", row.get("event_time", 0)) / 1000, UTC)
+        o, h, l, c, t = (Decimal(str(row[k])) for k in ("open", "high", "low", "close", "turnover"))
+        vol = row["volume"]
+        is_flat_zero = vol == 0 and o == h == l == c
         bars.append(CandleState(
             symbol=symbol, bar_time=at, confirmed=True, trade_session=None, received_at=max(received, close_time),
-            source="binance", **{k: Decimal(str(row[k])) for k in ("open", "high", "low", "close", "turnover")},
-            volume=row["volume"],
+            source=FLAT_SOURCE if is_flat_zero else "binance",
+            open=o, high=h, low=l, close=c, turnover=t, volume=vol,
         ))
     bars = rolling_bars(symbol, bars, now)
     if not bars:

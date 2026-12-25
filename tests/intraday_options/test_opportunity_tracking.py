@@ -32,7 +32,7 @@ def bar(n, signals=(), direction="bullish", low=99.5, high=100.5, close=100):
     return dict(at=at(n), trend=direction, candles=[[at(n), low, high, close]], signals=list(signals))
 
 
-def test_all_confirmations_and_first_extensions_including_secondary_and_low_scoring_breakouts():
+def test_all_confirmations_trigger_while_extensions_are_suppressed():
     kinds = ["pivot_breakout", "midday_wave_breakout", "box_breakout", "box_retest", "trend_continuation",
              "trend_recovery"]
     branches = [dict(signal(kind), confirmed_at=at(0)) for kind in kinds]
@@ -40,7 +40,7 @@ def test_all_confirmations_and_first_extensions_including_secondary_and_low_scor
     assert alert_candidates(data) == branches
     assert not alert_candidates({**data, "as_of": at(1)})
     extended = [dict(s, status="extended", extended_at=at(1)) for s in branches]
-    assert alert_candidates({**data, "as_of": at(1), "branches": extended}) == extended
+    assert alert_candidates({**data, "as_of": at(1), "branches": extended}) == []
     assert not alert_candidates({**data, "reference": True})
 
 
@@ -50,9 +50,18 @@ def test_direction_changes_end_tracking_even_after_shape_expiry(opening, new):
     state, _ = transition(None, bar(0, [signal(direction=opening)], opening))
     waiting, alert = transition(state, bar(11, direction=None))
     assert waiting["position"] and alert is None
-    exited, alert = transition(waiting, bar(12, direction=new))
+    if new == "neutral":
+        # Neutral/conflict requires 3 consecutive closed minutes before ending tracking.
+        s1, a1 = transition(waiting, bar(12, direction=new))
+        s2, a2 = transition(s1, bar(13, direction=new))
+        assert s1["position"] and a1 is None and s2["position"] and a2 is None
+        exited, alert = transition(s2, bar(14, direction=new))
+        next_min = 15
+    else:
+        exited, alert = transition(waiting, bar(12, direction=new))
+        next_min = 13
     assert exited["position"] is None and alert["exit"]["direction"] == opening
-    assert transition(exited, bar(13, direction=new))[1] is None
+    assert transition(exited, bar(next_min, direction=new))[1] is None
 
 
 @pytest.mark.parametrize("direction", ["bullish", "bearish"])
@@ -124,8 +133,9 @@ def test_range_transition_with_new_shapes_ends_tracking_and_requires_an_independ
     state, _ = transition(None, bar(0, [signal()]))
     opposite = signal(direction="bearish", minute=1)
     flat, event = transition(state, bar(1, [opposite], "neutral"))
-    assert flat["position"] is None and "趋势转震荡" in event["exit"]["reason"]
+    assert flat["position"] is None and "出现反向形态" in event["exit"]["reason"]
     assert event["signals"] == [opposite]
+    assert event["action"] == "风险优先，观察"
     old, event = transition(flat, bar(2, [dict(opposite, status="extended")], "neutral"))
     assert old["position"] is None and old["last_exit"] == flat["last_exit"]
     new, event = transition(old, bar(3, [signal(direction="bearish", minute=3)], "bearish"))
@@ -225,11 +235,43 @@ def test_revised_candle_cannot_repeat_previously_reported_stage():
 
 
 
-def test_assumed_direction_is_the_baseline_even_if_the_entry_background_was_neutral():
+def test_neutral_entry_survives_brief_neutral_and_exits_after_three_consecutive_bars():
     state, event = transition(None, bar(0, [signal()], direction="neutral"))
     assert event["action"] == "开始跟踪"
-    state, event = transition(state, bar(1, direction="neutral"))
-    assert state["position"] is None and event["exit"]["reason"] == "趋势转震荡"
+    s1, e1 = transition(state, bar(1, direction="neutral"))
+    assert s1["position"] is not None and e1 is None
+    # Replaying the same minute must not double-count non_aligned_bars.
+    s1_dup, e1_dup = transition(s1, bar(1, direction="neutral"))
+    assert s1_dup["position"]["non_aligned_bars"] == 1 and e1_dup is None
+    # Returning to aligned trend resets the counter.
+    aligned, _ = transition(s1_dup, bar(2, direction="bullish"))
+    assert aligned["position"]["non_aligned_bars"] == 0
+    # Three consecutive neutral bars end tracking.
+    n1, _ = transition(aligned, bar(3, direction="neutral"))
+    n2, _ = transition(n1, bar(4, direction="neutral"))
+    assert n2["position"] is not None
+    n3, exit_event = transition(n2, bar(5, direction="neutral"))
+    assert n3["position"] is None and exit_event["exit"]["reason"] == "趋势转震荡"
+
+
+def test_counter_trend_signal_does_not_open_tracking_and_cofiring_uses_widest_stop():
+    # Bullish confirmation while trend is explicitly bearish observes without opening a position.
+    state, event = transition(None, bar(0, [signal(direction="bullish")], direction="bearish"))
+    assert state["position"] is None and event["action"] == "逆势形态，观察"
+
+    # Co-firing bullish shapes pick the widest stop (min invalidation), not the tightest.
+    wide = dict(signal("box_breakout", "bullish", minute=1), invalidation=98.0)
+    tight = dict(signal("pivot_breakout", "bullish", minute=1), invalidation=99.8)
+    opened, ev = transition(None, bar(1, [wide, tight], direction="bullish", close=100.0))
+    assert ev["action"] == "开始跟踪"
+    assert opened["position"]["stop"] == 98.0 and opened["position"]["risk"] == 2.0
+
+    # Co-firing bearish shapes pick the widest stop (max invalidation).
+    b_wide = dict(signal("box_breakout", "bearish", minute=2), invalidation=102.0)
+    b_tight = dict(signal("pivot_breakout", "bearish", minute=2), invalidation=100.2)
+    b_opened, b_ev = transition(None, bar(2, [b_wide, b_tight], direction="bearish", close=100.0))
+    assert b_ev["action"] == "开始跟踪"
+    assert b_opened["position"]["stop"] == 102.0 and b_opened["position"]["risk"] == 2.0
 
 
 def test_late_quote_after_same_close_exit_keeps_risk_priority_and_emits_once():

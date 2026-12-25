@@ -115,6 +115,7 @@ def test_compact_history_is_lossless_bounded_and_lazy():
     prior = (NOW - timedelta(minutes=1)).isoformat()
     sample = dict(at=at, candles=[[at, 9, 12, 10]], history_24h=pack_history([minute, (END, 9, 12, 10)]))
     assert list(replay_candles(sample, ""))[0] == (prior, *minute[1:])
+    assert list(replay_candles(sample, None))[0] == (prior, *minute[1:])
     sample["history_24h"] = b64encode(zlib.compress(b"x" * 100_000)).decode("ascii")
     assert list(replay_candles(sample, prior)) == sample["candles"]
     with pytest.raises(ValueError):

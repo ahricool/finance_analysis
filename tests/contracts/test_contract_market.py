@@ -379,7 +379,7 @@ def pool_migration_engine(request):
 
 
 def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history(pool_migration_engine):
-    from finance_analysis.crypto_strategy.catalog import CATALOG
+    from finance_analysis.crypto_strategy.catalog import LEAD15
     engine = pool_migration_engine
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
@@ -396,7 +396,7 @@ def test_strategy_pool_upgrade_preserves_custom_contract_and_control_history(poo
         command.upgrade(config, "0117_strategy_pools_leverage")
         with engine.connect() as connection:
             rows = dict(connection.exec_driver_sql("SELECT symbol, category FROM futures_contract").all())
-            assert set(rows) == {s for preset in CATALOG.values() for s in preset["declared_symbols"]}
+            assert set(rows) == set(LEAD15)
             assert rows["BNBUSDT"] == "custom" and rows["XRPUSDT"] == "加密货币"
             for env in ("paper", "live"):
                 assert connection.exec_driver_sql(f"SELECT enabled, leverage_mode FROM {env}_trade_control").one() == (1, "fixed")
