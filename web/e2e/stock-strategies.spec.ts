@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { detail, overview } from './fixtures/stockStrategies';
 
+const catalog = [{ key: 'ma_dd30', market: 'US', research: { cagr_pct: 116.43, maxdd_pct: -24.07, sharpe: 2.17, calmar: 4.84 },
+  backtest_range: { start: '2022-10-10', end: '2026-12-11' } }];
+
 for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
   for (const theme of ['light', 'dark']) {
     test(`stock strategies ${width}px ${theme}`, async ({ page }, testInfo) => {
@@ -9,6 +12,7 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       const errors: string[] = []; page.on('pageerror', e => errors.push(e.message));
       await page.route('**/api/v1/**', route => {
         const url = new URL(route.request().url());
+        if (url.pathname.endsWith('/performance/strategies')) return route.fulfill({ json: catalog });
         if (url.pathname.endsWith('/trade-alerts')) return route.fulfill({ json: { enabled: false, editable: false } });
         if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true,
           user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
@@ -21,6 +25,9 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await expect(page.getByTestId('strategy-row')).toContainText('2026-10-19');
       await expect(page.getByTestId('strategy-row')).toContainText('测试失败原因');
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(page.getByTestId('strategy-row')).toContainText('116.43%');
+      await expect(page.getByTestId('strategy-row')).toContainText('+20.00%');
+      await page.getByText(/展开交易与计划/).click();
       await expect(page.getByTestId('strategy-row').getByTestId('strategy-activity')).toContainText('上一交易日候选');
       await expect(page.getByTestId('strategy-plan-preview')).toContainText('下个交易日计划交易');
       await expect(page.getByTestId('strategy-row')).toContainText('年化换手');
@@ -29,14 +36,23 @@ for (const width of [390, 768, 1024, 1280, 1440, 1920]) {
       await expect(page.getByRole('dialog')).toBeVisible();
       await expect(page).toHaveURL(/detail=ma_dd30/);
       await expect(page.getByRole('alert')).toContainText('最后成功结算：2026-10-19');
+      await expect(page.getByRole('tab', { name: '概览' })).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByTestId('strategy-performance-chart').locator('canvas')).toBeVisible();
+      await page.getByRole('tab', { name: '历史回测' }).click();
+      await expect(page.getByRole('dialog')).toContainText('116.43%');
+      await expect(page.getByRole('dialog')).toContainText('2022-10-10 至 2026-12-11');
+      const alerts = page.waitForRequest('**/api/v1/stock-strategies/US/ma_dd30/trade-alerts');
+      await page.getByRole('tab', { name: '提醒设置' }).click();
+      expect((await alerts).method()).toBe('GET');
+      await expect(page.getByRole('switch', { name: '开平仓通知' })).toBeDisabled();
+      await page.getByRole('tab', { name: '最近交易' }).click();
       await expect(page.getByRole('dialog').getByTestId('strategy-activity')).toContainText('成交额');
+      await page.getByRole('tab', { name: '持仓与计划' }).click();
       await expect(page.getByTestId('strategy-plan')).toContainText('下个交易日计划交易');
       await expect(page.getByRole('dialog').getByRole('tab', { name: '持仓与计划' })).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByText('当前模拟持仓', { exact: true })).toBeVisible();
       await expect(page.getByTestId('strategy-position').getByRole('button', { name: /AAPL.US.*苹果/ })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath('strategy-positions.png'), fullPage: true });
-      await page.getByRole('tab', { name: '收益与回撤', exact: true }).click();
-      await expect(page.getByTestId('strategy-performance-chart').locator('canvas')).toBeVisible();
       await page.getByRole('tab', { name: '每日账本', exact: true }).click();
       await page.getByText('买入 1 · 卖出 0 · 未成交 0 · 查看成交、计划与数据').click();
       await expect(page.getByText(/买入 AAPL\.US - 苹果/)).toBeVisible();
@@ -56,8 +72,9 @@ test('overview restores filters and scroll across actual Shell remounts', async 
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.route('**/api/v1/**', route => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/performance/strategies')) return route.fulfill({ json: [] });
     if (url.pathname.endsWith('/trade-alerts')) return route.fulfill({ json: { enabled: false, editable: false } });
-        if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
+    if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true, user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
     if (url.pathname.endsWith('/stock-strategies')) return route.fulfill({ json: { ...overview, items } });
     if (url.pathname.includes('/stock-strategies/')) return route.fulfill({ json: detail });
     return route.fulfill({ json: {} });
@@ -99,12 +116,15 @@ test('CN quiet day shows the last park buy and its conditional replacement', asy
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/auth/status')) return route.fulfill({ json: { loggedIn: true,
       user: { uid: 1, username: 'Tester', role: 'user', extra: {} } } });
+    if (url.pathname.endsWith('/performance/strategies')) return route.fulfill({ json: [{ ...catalog[0], market: 'CN', key: strategy.key, research: { cagr_pct: 72.56 } }] });
     if (url.pathname.endsWith('/stock-strategies')) return route.fulfill({ json: {
       market: 'CN', items: [{ strategy, latest, status: 'success', recent_fills: [recent] }],
     } });
     return route.fulfill({ json: {} });
   });
   await page.goto('/strategies?market=CN');
+  await expect(page.getByTestId('strategy-row')).toContainText('72.56%');
+  await page.getByText(/展开交易与计划/).click();
   const preview = page.getByTestId('strategy-plan-preview');
   await expect(page.getByTestId('strategy-activity')).toContainText('最近成交 · 2026-09-30');
   await expect(preview.getByTestId('park-preemption')).toBeVisible();

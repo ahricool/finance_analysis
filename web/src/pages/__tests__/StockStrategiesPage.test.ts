@@ -4,11 +4,13 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import camelcaseKeys from 'camelcase-keys';
 import { detail as rawDetail } from '../../../e2e/fixtures/stockStrategies';
+import { performanceApi } from '@/api/performance';
 import { tasksApi } from '@/api/tasks';
 import { ref } from 'vue';
 import StockStrategiesPage from '../StockStrategiesPage.vue';
 import { stockStrategiesApi as api, type Detail, type Overview } from '@/api/stockStrategies';
 
+vi.mock('@/api/performance', () => ({ performanceApi: { catalog: vi.fn() } }));
 vi.mock('@/api/stockStrategies', () => ({ stockStrategiesApi: { overview: vi.fn(), detail: vi.fn(), run: vi.fn() } }));
 const auth = vi.hoisted(() => ({ role: 'user' }));
 vi.mock('@/composables/useAuth', () => ({ useAuth: () => ({ currentUser: ref(auth) }) }));
@@ -29,9 +31,23 @@ async function setup() {
   return { router, wrapper };
 }
 
+async function selectTab(wrapper: Awaited<ReturnType<typeof setup>>['wrapper'], label: string) {
+  const trigger = wrapper.findAll('[role="tab"]').find(tab => tab.text() === label)!;
+  await trigger.trigger('mousedown', { button: 0 });
+  await trigger.trigger('click');
+  await flushPromises();
+}
+
+const research = {
+  market: 'US', key: 'ma_dd30', name: '测试策略', symbols: [],
+  research: { cagr_pct: 116.428, maxdd_pct: -24.07, sharpe: 2.17, calmar: 4.84, long_cagr_pct: 6.37 },
+  backtest_range: { start: '2022-10-10', end: '2026-12-11' },
+};
+
 describe('stock strategy page', () => {
   beforeEach(() => {
-  localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); auth.role = 'user'; vi.spyOn(window, 'scrollTo').mockImplementation(() => {}); });
+    vi.mocked(performanceApi.catalog).mockResolvedValue([]);
+    localStorage.clear(); setActivePinia(createPinia()); vi.clearAllMocks(); auth.role = 'user'; vi.spyOn(window, 'scrollTo').mockImplementation(() => {}); });
   it('shows failed date separately from the last successful return and preserves market in links', async () => {
     vi.mocked(api.overview).mockResolvedValue(fixture('US'));
     const { wrapper } = await setup(); await flushPromises();
@@ -43,6 +59,59 @@ describe('stock strategy page', () => {
     expect(wrapper.text()).not.toContain('检查本市场');
     wrapper.unmount();
   });
+  it('shows audited percentage points before settlement, scopes by market and sorts missing data last', async () => {
+    vi.mocked(performanceApi.catalog).mockResolvedValue([
+      { ...research, market: 'CN', research: { cagr_pct: 72.56 } },
+      research, { ...research, key: 'zero', research: { cagr_pct: 0 } },
+    ]);
+    vi.mocked(api.overview).mockImplementation(async market => {
+      const item = fixture(market).items[0]!;
+      return { market, items: ['missing', 'zero', 'ma_dd30'].map(key => ({
+        ...item, strategy: { ...item.strategy, key }, latest: null, status: 'not_started', lastRun: null,
+      })) };
+    });
+    const { router, wrapper } = await setup();
+    const rows = () => wrapper.findAll('[data-testid="strategy-row"]').map(row => row.text());
+    await router.replace('/strategies?market=US&sort=research_desc'); await flushPromises();
+    expect(rows()[0]).toContain('回测年化116.43%');
+    expect(rows()[0]).toContain('模拟年化—');
+    expect(rows()[1]).toContain('回测年化0.00%');
+    expect(rows()[2]).toContain('暂无回测数据');
+    await router.replace('/strategies?market=US&sort=research_asc'); await flushPromises();
+    expect(rows()[0]).toContain('回测年化0.00%');
+    expect(rows()[2]).toContain('暂无回测数据');
+    await router.replace('/strategies?market=CN'); await flushPromises();
+    expect(wrapper.text()).toContain('回测年化72.56%');
+    expect(wrapper.text()).not.toContain('116.43%');
+    expect(performanceApi.catalog).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it('keeps the simulation available on catalog failure and retries from a direct detail link', async () => {
+    vi.mocked(performanceApi.catalog).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([research]);
+    vi.mocked(api.overview).mockResolvedValue(fixture('US'));
+    const detail = detailFixture();
+    detail.latest!.cagr = null;
+    detail.latest!.payload.sessions = 3;
+    vi.mocked(api.detail).mockResolvedValue(detail);
+    const { router, wrapper } = await setup();
+    await router.push('/strategies/ma_dd30?market=US'); await flushPromises();
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain('已结算 3 天');
+    await selectTab(wrapper, '历史回测');
+    await dialog.get('[role="alert"] button[aria-label="关闭"]').trigger('click');
+    expect(dialog.text()).not.toContain('正在读取历史回测');
+    await dialog.findAll('button').find(b => b.text() === '重新读取历史回测')!.trigger('click');
+    await flushPromises();
+    expect(dialog.text()).toContain('116.43%');
+    expect(dialog.text()).toContain('-24.07%');
+    expect(dialog.text()).toContain('15 年年化');
+    expect(dialog.text()).not.toContain('杠杆');
+    expect(dialog.get('a[href*="performance"]').attributes('href')).toBe('/strategies/performance?market=US&key=ma_dd30&env=backtest');
+    expect(api.detail).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it('rejects old market responses after a fast market switch', async () => {
     let oldResolve: (r: Overview) => void = () => {};
     vi.mocked(api.overview).mockImplementation(market => market === 'US'
@@ -67,10 +136,7 @@ describe('stock strategy page', () => {
     expect(router.currentRoute.value.query).toMatchObject({ search: '测试', status: 'failed', sort: 'return_desc' });
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
     expect(wrapper.get('[data-testid="strategy-detail-metadata"]').text()).toContain('US_local_f20_s50_long_n1_a0_dd0.3_c7');
-    const rulesTab = wrapper.findAll('[role="tab"]').find(t => t.text() === '策略规则')!;
-    await rulesTab.trigger('mousedown', { button: 0 });
-    await rulesTab.trigger('click');
-    await flushPromises();
+    await selectTab(wrapper, '策略规则');
     const rulesText = wrapper.get('[data-testid="strategy-rules-panel"]').text();
     expect(rulesText).toContain('进场条件');
     expect(rulesText).toContain('止损条件');
@@ -78,19 +144,19 @@ describe('stock strategy page', () => {
     await wrapper.get('[data-slot="dialog-close"]').trigger('click'); await flushPromises();
     expect(wrapper.findAll('[data-testid="strategy-row"]')).toHaveLength(1); wrapper.unmount();
   });
-  it('opens on activity and plan, and mounts older ledger details on demand', async () => {
+  it('separates the overview, trades, plan and lazy ledger', async () => {
     vi.mocked(api.overview).mockResolvedValue(fixture('US'));
     vi.mocked(api.detail).mockResolvedValue(detailFixture());
     const { wrapper, router } = await setup();
     await router.push('/strategies?market=US&detail=ma_dd30');
     await flushPromises();
     const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.text()).toContain('模拟年化');
+    await selectTab(wrapper, '最近交易');
     expect(dialog.get('[data-testid="strategy-activity"]').text()).toContain('上一交易日候选');
+    await selectTab(wrapper, '持仓与计划');
     expect(dialog.get('[data-testid="strategy-plan"]').text()).toContain('下个交易日计划交易');
-    const ledger = dialog.findAll('[role="tab"]').find(t => t.text() === '每日账本')!;
-    await ledger.trigger('mousedown', { button: 0 });
-    await ledger.trigger('click');
-    await flushPromises();
+    await selectTab(wrapper, '每日账本');
     const disclosure = dialog.get('details');
     expect(disclosure.text()).not.toContain('上一交易日候选');
     (disclosure.element as HTMLDetailsElement).open = true;

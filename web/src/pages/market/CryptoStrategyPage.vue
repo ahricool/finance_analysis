@@ -9,11 +9,11 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
-import StrategyResearchPanel from '@/components/crypto-strategy/StrategyResearchPanel.vue';
+import ContractResearchPanel from '@/components/crypto-strategy/ContractResearchPanel.vue';
 import { researchMetrics } from '@/utils/strategyResearch';
 import DeclaredSymbols from '@/components/crypto-strategy/DeclaredSymbols.vue';
 import ResearchWindows from '@/components/crypto-strategy/ResearchWindows.vue';
-import StrategyPerformanceRow from '@/components/crypto-strategy/StrategyPerformanceRow.vue';
+import StrategyPerformanceRow from '@/components/strategies/StrategyPerformanceRow.vue';
 import StrategyMetadataSummary from '@/components/strategies/StrategyMetadataSummary.vue';
 import StrategyRulesPanel from '@/components/strategies/StrategyRulesPanel.vue';
 
@@ -145,7 +145,7 @@ onBeforeUnmount(() => controller.abort());
               :value="tab"
               class="m-0 min-h-0 min-w-0 flex-1 overflow-y-auto p-4 sm:p-6"
             >
-              <StrategyResearchPanel
+              <ContractResearchPanel
                 v-if="tab === 'performance'"
                 :research="selected.research"
                 :backtest="selected.backtest"

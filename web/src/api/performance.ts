@@ -27,7 +27,7 @@ export interface Series extends Quality {
 }
 export interface Report { currency: string; environments: string[]; reports: Series[]; warnings: string[] }
 export const performanceApi = {
-  async catalog() { return (await apiClient.get<Strategy[]>('/api/v1/performance/strategies')).data; },
+  async catalog(signal?: AbortSignal) { return (await apiClient.get<Strategy[]>('/api/v1/performance/strategies', { signal })).data; },
   async report(params: { market: string; key: string; environment: string; start: string; end: string; symbol: string },
     signal: AbortSignal) { return (await apiClient.get<Report>('/api/v1/performance', { params, signal })).data; },
 };
