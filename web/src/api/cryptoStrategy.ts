@@ -109,6 +109,16 @@ export interface ExecutionView {
     payload: { leverage_mode?: LeverageMode; leverage?: number; weight?: string }; created_at: string }[];
   target: { weight_scale?: string; gross_cap?: number; strategy: string; revision: number; targets: Record<string, {weight: string; leverage?: number; stop_price?: string; qty_revision?: number; flexible_eligible?: boolean}> } | null;
 }
+export interface CloseAllRequest {
+  synced_at: string;
+  positions: { symbol: string; position_side: string; amount: string }[];
+}
+export async function closeAllPositions(env: Environment, request: CloseAllRequest) {
+  return (await apiClient.post<{ enabled: boolean; updated_at: string | null; liquidating: boolean }>(
+    `/api/v1/crypto/${env}-trade/close-all`, { ...request, confirmed: true },
+  )).data;
+}
+
 export async function loadExecution(env: Environment): Promise<ExecutionView> {
   return (await apiClient.get(`/api/v1/crypto/${env}-trade/execution`)).data;
 }

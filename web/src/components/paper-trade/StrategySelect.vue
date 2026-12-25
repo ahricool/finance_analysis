@@ -5,7 +5,7 @@ import { loadCatalog, selectStrategy, type Catalog, type Environment } from '@/a
 import { getParsedApiError, type ParsedApiError } from '@/api/error';
 import AppApiErrorAlert from '@/components/app/AppApiErrorAlert.vue';
 
-const props = defineProps<{ environment: Environment }>();
+const props = defineProps<{ environment: Environment; disabled?: boolean }>();
 const emit = defineEmits<{ changed: [] }>();
 const catalog = ref<Catalog>();
 const current = computed(() => catalog.value?.selected[props.environment]);
@@ -32,7 +32,7 @@ async function load() {
 }
 defineExpose({ canEnable, refresh: load });
 async function change(value: string) {
-  if (busy.value || !options.value.some(item => item.value === value && !item.disabled)) return;
+  if (props.disabled || busy.value || !options.value.some(item => item.value === value && !item.disabled)) return;
   busy.value = true;
   try {
     await selectStrategy(props.environment, value);
@@ -50,7 +50,7 @@ onMounted(load);
     <FieldSelect
       label="交易策略"
       :model-value="current ?? ''"
-      :disabled="busy || !catalog"
+      :disabled="disabled || busy || !catalog"
       :options="options"
       @change="change"
     />

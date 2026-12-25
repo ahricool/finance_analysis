@@ -1,4 +1,4 @@
-"""Shared venue controls and completion of previously requested account liquidations."""
+"""Shared venue controls and account liquidation requests."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -64,7 +64,14 @@ def _risk_dict(row: ContractRiskState | None) -> dict:
 
 def risk_summary(env: str) -> dict:
     with commands.scope(env) as session:
-        return _risk_dict(session.get(ContractRiskState, env))
+        row = session.get(ContractRiskState, env)
+        summary = _risk_dict(row)
+        if row and row.liquidating:
+            revision = int(coerce_aware_utc(row.updated_at).timestamp() * 1000)
+            key = commands.exchange_key(env, 0, revision, "*", "close-all")
+            if session.get(ContractExecution, key):
+                summary["manual_revision"] = revision
+        return summary
 
 
 def control_with_risk(env: str) -> dict:
@@ -119,6 +126,65 @@ def require_fresh_flat_snapshot(session, env: str, now, *, action_label: str = "
     if equity is None or equity <= 0:
         raise ValueError(f"当前账户权益不可用，无法{action_label}")
     return payload, equity
+
+
+def wake_key(env: str) -> str:
+    return f"futures:{env}:v1:close-all-wake"
+
+
+def _disable(session, env, control, actor_id, now):
+    if not control.enabled:
+        return
+    control.enabled = False
+    control.updated_at = now
+    if env == "live":
+        session.add(LiveTradeControlEvent(actor_id=int(actor_id or 0), previous=True, enabled=False, changed_at=now))
+
+
+def request_close_all(env: str, actor_id: int, synced_at: datetime, expected: list[tuple[str, str, Decimal]]) -> dict:
+    """Reserve a full exit under the same locks as strategy switches and order claims."""
+    with commands.scope(env) as session:
+        control = commands.control(session, env)
+        state = session.get(ContractRiskState, env, with_for_update=True)
+        if state and state.liquidating:
+            raise ValueError("账户正在清仓，请等待核对完成")
+        now = utc_now()
+        view = require_fresh_snapshot(session, env, now, action_label="一键平仓")
+        held = non_zero_positions(view.get("positions"))
+        if not held:
+            raise ValueError("账户已空仓，无需平仓")
+        current = [(p["symbol"], p.get("positionSide", "BOTH"), Decimal(str(p["positionAmt"]))) for p in held]
+        if sorted(current) != sorted(expected):
+            raise ValueError("持仓已变化，请刷新后重新确认")
+        if not -CLOCK_SKEW_TOLERANCE_SECONDS <= (now - synced_at).total_seconds() <= SNAPSHOT_MAX_AGE_SECONDS:
+            raise ValueError("确认时的快照已过期，请刷新后重新确认")
+        if synced_at > coerce_aware_utc(datetime.fromisoformat(view["synced_at"])):
+            raise ValueError("账户快照不匹配，请刷新后重新确认")
+        if state and synced_at <= coerce_aware_utc(state.updated_at):
+            raise ValueError("账户清仓状态已变化，请刷新后重新确认")
+
+        _disable(session, env, control, actor_id, now)
+        if state is None:
+            state = ContractRiskState(environment=env)
+            session.add(state)
+        state.liquidating = True
+        state.updated_at = now
+        # This is an audit receipt, never a broker order. Trader claims each actual close separately.
+        revision = int(now.timestamp() * 1000)
+        session.add(ContractExecution(
+            id=commands.exchange_key(env, 0, revision, "*", "close-all"), environment=env,
+            action="CLOSE_ALL", symbol="*", status="RECORDED", revision=revision,
+            payload={"actor_id": actor_id, "synced_at": utc_isoformat(synced_at),
+                     "positions": [[symbol, side, str(qty)] for symbol, side, qty in current]},
+            created_at=now, updated_at=now,
+        ))
+        # Do not apply the old pool's queued leverage changes after the exit.
+        for row in session.scalars(select(ContractExecution).where(
+            ContractExecution.environment == env, ContractExecution.action == "LEVERAGE",
+            ContractExecution.status == "QUEUED",
+        ).with_for_update()):
+            row.status, row.reason, row.updated_at = "BLOCKED", "已请求一键平仓", now
+        return {"enabled": False, "liquidating": True, "updated_at": utc_isoformat(control.updated_at)}
 
 
 def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) -> dict:
@@ -193,19 +259,7 @@ def set_trading_control(env: str, enabled: bool, actor_id: int | None = None) ->
                     period.start_equity = equity
                     period.actor_id = int(actor_id or period.actor_id)
         else:
-            prev = control.enabled
-            if prev:
-                control.enabled = False
-                control.updated_at = now
-                if env == "live":
-                    session.add(
-                        LiveTradeControlEvent(
-                            actor_id=int(actor_id or 0),
-                            previous=prev,
-                            enabled=False,
-                            changed_at=now,
-                        )
-                    )
+            _disable(session, env, control, actor_id, now)
         return {
             "enabled": bool(control.enabled),
             "updated_at": utc_isoformat(control.updated_at) if control.updated_at else None,

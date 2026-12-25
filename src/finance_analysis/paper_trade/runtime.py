@@ -369,6 +369,7 @@ class PaperRuntime:
         stream = None
         try:
             while not self.stop.is_set():
+                sync_started = now_ms()
                 try:
                     view = await self.sync()
                     self.gate.check()
@@ -403,7 +404,9 @@ class PaperRuntime:
                         "DEGRADED" if self.basic_view else "UNAVAILABLE",
                         str(exc) if isinstance(exc, ValueError) and str(exc).isupper() else "RECONCILIATION_FAILED",
                     )
-                await interruptible_read(self.stop, self.changed.wait, 20)
+                await interruptible_read(
+                    self.stop, lambda: execution.wait_for_change("paper", self.redis, self.changed, sync_started), 20,
+                )
                 self.changed.clear()
                 await pause(self.stop, 2)
         finally:

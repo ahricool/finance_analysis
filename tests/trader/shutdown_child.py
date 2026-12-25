@@ -53,13 +53,16 @@ def fixtures():
     fake("finance_analysis.intraday_options.opportunity_tracking", observation=None)
     fake("finance_analysis.contracts.analysis", summarize=None)
     fake("finance_analysis.contracts.metric_sync", liquidity_loop=idle, metric_loop=idle)
+    # The isolated -S process exercises shutdown with no NumPy, pandas or ORM packages.
+    fake("finance_analysis.crypto_strategy.evolution", AD402="perp_gk_exp_ccgk_early_8h_1x",
+         M01="perp_macro_squeeze_8h_1x", Y107="perp_vchan_semivol_8h_1x", SIGNALS={})
+    fake("finance_analysis.database.models.crypto_simulation", SimulationAccount=object, SimulationTrade=object)
     if case == "simulation":
         fake("sqlalchemy", select=None)
         sys.modules["finance_analysis.database"].DatabaseManager = None
         fake("finance_analysis.database.models.notification", TradeAlertPreference=None, Notification=None)
         fake("finance_analysis.database.models.crypto_strategy", CryptoStrategyPeriod=None)
         fake("finance_analysis.database.models.contracts", FuturesContract=None)
-        fake("finance_analysis.database.models.crypto_simulation", SimulationAccount=None, SimulationTrade=None)
         fake("finance_analysis.crypto_strategy.tradfi_trend_recovery")
         fake("finance_analysis.crypto_strategy.venue_model")
         fake("finance_analysis.notification.service", NotificationService=lambda: SimpleNamespace(push_existing=deliver))
@@ -77,7 +80,8 @@ def fixtures():
              load_daily_context=lambda *_: {}, open_retired_symbols=set, process=None,
              process_with_events=lambda *_: ({}, [{"kind": "entry"}]))
     fake("finance_analysis.crypto_strategy.leverage", exchange_leverages=lambda view: {})
-    fake("finance_analysis.crypto_strategy.risk", risk_summary=lambda env: {"liquidating": True},
+    fake("finance_analysis.crypto_strategy.risk", wake_key=lambda env: f"wake:{env}",
+         risk_summary=lambda env: {"liquidating": True},
          non_zero_positions=lambda rows: rows)
     fake("finance_analysis.crypto_strategy.commands", PENDING=("SENDING", "UNKNOWN"),
          active_commands=lambda env: [], claim_liquidation_order=claim, transition=transition, release_unsent=release_unsent)

@@ -1,8 +1,4 @@
-"""Admin-only Demo account data, execution control and manual leverage settings.
-
-GET never contacts the exchange or executes orders. Manual open/close/cancel endpoints are
-intentionally omitted; only the global auto-trading switch and leverage adjustments exist.
-"""
+"""Admin-only account data, strategy controls, leverage settings and market close-all."""
 
 import asyncio
 import json
@@ -15,7 +11,7 @@ from finance_analysis.crypto_strategy.service import switch_history
 from finance_analysis.database.repositories import paper_trade as repo
 from finance_analysis.interfaces.api.deps import private_no_store, require_admin
 from finance_analysis.interfaces.api.v1.endpoints.account_equity import routes as equity_routes
-from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
+from finance_analysis.interfaces.api.v1.endpoints.contract_execution import CloseAll, close_all, routes as execution_routes
 from finance_analysis.interfaces.api.v1.endpoints.trade_alerts import routes as alert_routes
 from finance_analysis.interfaces.api.v1.schemas.paper_trade import (
     PaperSnapshot,
@@ -115,3 +111,8 @@ async def update_global_control(payload: StrategyControl, user=Depends(require_a
     return await asyncio.to_thread(
         mutation, risk.set_trading_control, "paper", payload.enabled, getattr(user, "id", None)
     )
+
+
+@router.post("/close-all", response_model=PaperTradeControl, status_code=202)
+async def close_positions(payload: CloseAll, user=Depends(require_admin)):
+    return await close_all("paper", connection, payload, user.id)

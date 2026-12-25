@@ -38,7 +38,7 @@ class ContractExecution(Base):
 
 
 class ContractRiskState(Base):
-    """Persisted legacy liquidation state and historical account drawdown observations."""
+    """Persisted account liquidation state and historical account drawdown observations."""
     __tablename__ = "contract_risk_state"
 
     environment = Column(String(8), primary_key=True)

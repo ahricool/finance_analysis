@@ -1,4 +1,4 @@
-"""Admin-only Live account data, execution control and manual leverage settings."""
+"""Admin-only account data, strategy controls, leverage settings and market close-all."""
 
 import asyncio
 import json
@@ -11,7 +11,7 @@ from finance_analysis.database.repositories import live_trade as repo
 from finance_analysis.crypto_strategy import commands, risk
 from finance_analysis.crypto_strategy.service import switch_history
 from finance_analysis.interfaces.api.v1.endpoints.account_equity import routes as equity_routes
-from finance_analysis.interfaces.api.v1.endpoints.contract_execution import routes as execution_routes
+from finance_analysis.interfaces.api.v1.endpoints.contract_execution import CloseAll, close_all, routes as execution_routes
 from finance_analysis.interfaces.api.deps import require_admin, private_no_store
 from finance_analysis.interfaces.api.v1.schemas.live_trade import LiveControl, LiveControlUpdate, LiveSnapshot
 from finance_analysis.integrations.market_data.realtime_state.repository import RealtimeStateRepository
@@ -110,3 +110,8 @@ async def update_control(payload: LiveControlUpdate, user=Depends(require_admin)
     if payload.enabled:
         await require_connection()
     return await asyncio.to_thread(_mutation, risk.set_trading_control, "live", payload.enabled, user.id)
+
+
+@router.post("/close-all", response_model=LiveControl, status_code=202)
+async def close_positions(payload: CloseAll, user=Depends(require_admin)):
+    return await close_all("live", connection, payload, user.id)
