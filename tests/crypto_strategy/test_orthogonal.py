@@ -88,10 +88,11 @@ def test_funding_and_flow_missing_do_not_fake_a_short():
 
 def test_policy_and_retired_continuity():
     for k in (catalog.M01, catalog.Y107):
-        assert k in catalog.CATALOG and k not in catalog.ACTIVE_CATALOG
-        with pytest.raises(ValueError):
-            catalog.require_selectable(k)
+        assert k in catalog.CATALOG and k in catalog.ACTIVE_CATALOG
+        catalog.require_selectable(k)
         assert catalog.config(k)["eval_minutes"] == 480
+    with pytest.raises(ValueError):
+        catalog.require_selectable(catalog.DUAL_ALPHA_BETA)
     assert catalog.config(RV)["incumbent_bonus"] == 0.16 and not catalog.config(RV)["require_hold_align"]
     assert catalog.TP[FLOW] == (2.8, 0.30)
     assert float(catalog.config(FLOW)["trail_r"]) == 1.90

@@ -10,10 +10,10 @@
 | CN | 同上 | AA1_03 | C1_11 · `cn_mainboard10_lowvol_s2` |
 | US | M2、T1 | Y3_7 | P3S_04 · `us_non_ndx_gap_drift_s3` |
 | US | 同上 | AD1_6 | P2R_08 · `us_non_ndx_pullback_barbell_s5` |
-| PERP | AD402、T11、SOXL_SQBOX | M01 | P6A06 · `perp_crypto5_ofi_carry_12h_1x` |
-| PERP | 同上 | Y107 | S4B05 · `perp_lead15_xs_rv_24h_1x` |
+| PERP | AD402、T11、M01、Y107、SOXL_SQBOX | 无（合约改为仅新增不退役，突破 4 套限制） | P6A06 · `perp_crypto5_ofi_carry_12h_1x` |
+| PERP | 同上 | 无 | S4B05 · `perp_lead15_xs_rv_24h_1x` |
 
-股票四新账户从 2026-12-26 起首个有效交易日独立空仓启动。原账户、历史定义和 CSV 保留。原合约继续通过 CATALOG 解析既有 Paper/Live 周期，ACTIVE_CATALOG 只控制新选择和公开模拟。无需迁移。已用基线模块比对全部 8 套原合约的配置、评估周期、杠杆参数、展示规则与元数据，含 SOXL_SQBOX，逐项一致。两份研究 JSON 原有记录均未改变。
+股票四新账户从 2026-12-26 起首个有效交易日独立空仓启动。原账户、历史定义和 CSV 保留。合约取消对 M01、Y107 的退役，改为仅新增 P6A06、S4B05（ACTIVE_CATALOG 开放全部 7 套活跃合约：AD402、T11、M01、Y107、P6A06、S4B05、SOXL_SQBOX）。无需迁移。已用基线模块比对全部 8 套原合约的配置、评估周期、杠杆参数、展示规则与元数据，含 SOXL_SQBOX，逐项一致。两份研究 JSON 原有记录均未改变。
 
 ## 规格文字和可执行参数
 

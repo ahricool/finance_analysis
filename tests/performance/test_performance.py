@@ -488,6 +488,7 @@ def test_current_performance_roster_excludes_unreviewed_versions(db):
     assert {(item["market"], item["key"]) for item in service.catalog()} == {
         ("US", "us_sp500_idio_beta_s4"), ("CN", "cn_allmarket_p60_n5"), ("options", "intraday"),
         ("contract", "perp_gk_exp_ccgk_early_8h_1x"), ("contract", "tradfi_trend_recovery_4h_1x"),
+        ("contract", "perp_macro_squeeze_8h_1x"), ("contract", "perp_vchan_semivol_8h_1x"),
         ("contract", "perp_crypto5_ofi_carry_12h_1x"), ("contract", "perp_lead15_xs_rv_24h_1x"),
         ("contract", "soxl_sqbox_3h_s2_1x"),
         ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_capitulation_mr_s2"), ("CN", "cn_mainboard10_lowvol_s2"),
@@ -509,7 +510,7 @@ def test_backtest_profiles_and_range_api(db, market):
     client = TestClient(app)
     catalog = client.get("/performance/strategies").json()
     specs = [s for s in catalog if s["market"] == market]
-    assert len(specs) == (5 if market == "contract" else 4)
+    assert len(specs) == (7 if market == "contract" else 4)
     assert all(s["backtest_range"] is None for s in catalog if s["market"] == "options")
     since, until, base = backtest.window(market)
     assert since.tzinfo == until.tzinfo == UTC
@@ -566,6 +567,8 @@ def test_full_nav_receipts_and_legacy_archive():
         "P2R_08": (43.42, -19.93),
         "AD402": (704.94, -29.31),
         "PERP2_TradFi_v3_T11_g28_b33": (679.54, -23.83),
+        "M01": (601.65, -27.10),
+        "Y107": (558.33, -26.93),
         "P6A06": (249.62, -29.23),
         "S4B05": (199.92, -29.32),
         "PERP5_SOXL_SqBox3h_S2": (4065.22, -47.87),

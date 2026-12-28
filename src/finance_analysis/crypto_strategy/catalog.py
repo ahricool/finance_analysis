@@ -179,7 +179,7 @@ for key, params in EVOLUTION.items():
     CATALOG[key] = _preset(key, params["name"], params["entry"], pool, params.get("minutes", 480))
     TP[key] = (params["tp"], 0.30)
     POOL_NAMES[key] = params.get("pool", "LEAD15")
-ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, orthogonal.FLOW, orthogonal.RV, SOXL_SQBOX)}
+ACTIVE_CATALOG = {k: CATALOG[k] for k in (AD402, TRADFI, M01, Y107, orthogonal.FLOW, orthogonal.RV, SOXL_SQBOX)}
 
 
 def require_selectable(strategy: str) -> None:

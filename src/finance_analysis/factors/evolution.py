@@ -9,6 +9,8 @@ US = {
     "amihud_idio_60": "US/us_ndx_amihud_idio_s4",
 }
 AD = "contract/perp_gk_exp_ccgk_early_8h_1x"
+M = "contract/perp_macro_squeeze_8h_1x"
+Y = "contract/perp_vchan_semivol_8h_1x"
 MIX = {
     "rev_coil_score": (0.35, 0.25, 0.25, 0.15, "neg_resid_ret_40 rev_intraday_20 vcp_contraction neg_adv_ratio"),
     "ab2_pb_pk_gkcc": (
@@ -168,10 +170,10 @@ def equities(x, market, active_only=False):
 CN_KEYS = "vcp_contraction rev_coil_score log_amihud_20 idio_vol_20 beta_up_60 up_vol_ratio_20 pk_vol_60 gk_cc_ratio_60 signed_er_20 sortino_40 calmar_pk_40 neg_clv_5 ab2_pb_pk_gkcc r9x4_fuse".split()
 US_KEYS = "idio_vol_60 beta_up_60 beta_dn_60 log_amihud_20 up_vol_ratio_20 gk_vol_60 pk_vol_60 cc_vol_60 cc_gk_ratio_60 mom_accel_21_63 rvol_10_60 idio_beta_mh amihud_idio_60 amihud_upvol_60 rvol_accel_idio_126 gk_rvol_accel ccvol_bspread_amihud cat_amihud_idio".split()
 PERP_LINKS = {
-    "squeeze_macro_12h": (),
+    "squeeze_macro_12h": (M, Y),
     "pullback_in_4h_trend_1h": (),
-    "crypto_vchan_168h": (AD,),
-    "semi_vol_asym_72h": (AD,),
+    "crypto_vchan_168h": (AD, Y),
+    "semi_vol_asym_72h": (AD, Y),
     "mtf_bo_pb_4h_score": (),
     "cc_gk_ratio_72h": (AD,),
     "gk_vol_exp_trend_168h": (AD,),
