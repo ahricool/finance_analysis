@@ -5,6 +5,7 @@ function fixture(market: string, key?: string) {
   const legs = (us ? ['QQQ.US', 'SCHD.US'] : ['588300.SH', '515080.SH']).map((code, i) => ({
     code,
     name: '离线 ETF ' + i,
+    style_name: (us ? ['纳指100', '美国股息股'] : ['双创50', '中证红利'])[i],
     source: 'offline',
     first: '2025-01-01',
     last: '2025-01-30',
@@ -41,6 +42,32 @@ function fixture(market: string, key?: string) {
     current: points[29],
     points,
     legs,
+    periods: [
+      {
+        side: 'equal',
+        start: points[0].day,
+        end: points[19].day,
+        days: 19,
+        ongoing: false,
+        gap: false,
+        total: 0.12,
+        opposite: null,
+        excess: null,
+        drawdown: 0,
+      },
+      {
+        side: 'B',
+        start: points[19].day,
+        end: points[29].day,
+        days: 10,
+        ongoing: true,
+        gap: false,
+        total: -0.001,
+        opposite: 0.2,
+        excess: -0.201,
+        drawdown: -0.001,
+      },
+    ],
     events: [
       {
         day: points[18].day,
@@ -86,7 +113,10 @@ async function prepare(page: Page) {
       return route.fulfill({ status: 204 });
     }
     const f = fixture(path.includes('us_') ? 'US' : 'CN', path.endsWith('cn_copy') ? 'cn_copy' : undefined);
-    if (url.searchParams.get('rule') === 'reverse') await new Promise((resolve) => setTimeout(resolve, 300));
+    if (url.searchParams.get('rule') === 'reverse') {
+      f.rule = 'reverse';
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
     return route.fulfill({ json: f });
   });
   return reads;
@@ -121,7 +151,7 @@ test('copies, reverses, clears thresholds and deletes private pair', async ({ pa
   await page.goto('/market/style-ratios?market=CN');
   await page.getByText('复制并设线').click();
   await page.getByLabel('下限', { exact: true }).fill('0.8');
-  await page.getByText('交换 A / B').click();
+  await page.getByText('交换分子与分母').click();
   await expect(page.getByLabel('下限', { exact: true })).toHaveValue('');
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByRole('heading', { name: '副本' })).toBeVisible();
@@ -132,10 +162,38 @@ test('copies, reverses, clears thresholds and deletes private pair', async ({ pa
 test('empty history keeps setup and retry accessible', async ({ page }) => {
   await prepare(page);
   await page.route('**/style-ratios/pairs/cn_star_chinext_div*', (route) =>
-    route.fulfill({ json: { ...fixture('CN'), issue: '缺少有效日线', points: [], events: [], current: null } }),
+    route.fulfill({
+      json: { ...fixture('CN'), issue: '缺少有效日线', points: [], events: [], periods: [], current: null },
+    }),
   );
   await page.goto('/market/style-ratios');
   await expect(page.getByText('尚无共同有效日线')).toBeVisible();
   await expect(page.getByText('初始化 / 补数')).toBeVisible();
   await expect(page.getByText('刷新', { exact: true })).toBeEnabled();
+});
+test('names switch with the rule, holding intervals sort and restore zoom locally', async ({ page }) => {
+  const reads = await prepare(page);
+  await page.goto('/market/style-ratios?market=CN&rule=reverse&range=5y');
+  await expect(page.getByText(/低于P20转入双创50，高于P80转入中证红利/)).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/转入\s*[AB]\b/);
+  const chart = page.locator('[data-ratio-chart]');
+  await expect(chart.getByLabel('模拟成交点')).not.toBeChecked();
+  await chart.getByLabel('模拟成交点').check();
+  await expect(chart.getByLabel('持仓底色')).toBeChecked();
+  await page.getByRole('button', { name: '轮动明细' }).click();
+  const table = page.getByRole('table', { name: '轮动明细' });
+  for (let i = 0; i < 2; i++) {
+    await table.getByRole('button', { name: /对侧收益/ }).click();
+    await expect(table.locator('tbody tr').last()).toContainText('初始各半');
+  }
+  await table.getByRole('button', { name: /定位中证红利/ }).click();
+  await expect(chart).toContainText('持仓区间 2025-01-20 至 2025-01-30');
+  await chart.getByLabel('持仓底色').uncheck();
+  await expect(chart.getByRole('button', { name: '5年' })).toHaveAttribute('aria-pressed', 'false');
+  await chart.getByText('恢复区间').click();
+  await expect(chart.getByRole('button', { name: '5年' })).toHaveAttribute('aria-pressed', 'true');
+  const download = page.waitForEvent('download');
+  await page.getByText('导出全部').click();
+  expect((await download).suggestedFilename()).toContain('轮动明细');
+  expect(reads).toHaveLength(2);
 });

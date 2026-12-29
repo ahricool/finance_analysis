@@ -18,6 +18,7 @@ from .catalog import NAMES, VERSION, definition
 from .data import coverage_report, load, maintain, target
 from .evaluation import compare, evaluate, simulate
 from .indicators import indicators
+from .periods import holding_periods
 from .signals import signals
 
 logger = logging.getLogger(__name__)
@@ -49,10 +50,10 @@ def materialize(batch, cfg):
     return points, prices, legs, VERSION + "/" + version, next_day
 
 
-def research(material, cfg, rule):
+def research(material, cfg, rule, *, entries=None):
     points, prices, legs, version, next_day = material
     rows, events = signals(points, rule, cfg, next_day)
-    stats = simulate(rows, events, prices, rule)
+    stats = simulate(rows, events, prices, rule, entries=entries)
     groups = evaluate(events, [p["day"] for p in points], prices)
     actual = next(reversed(prices), None)
     return dict(
@@ -137,9 +138,11 @@ def detail(s, pair, pref, rule, as_of, start=None, performance=False):
     if performance:
         return dict(version=material[3], **compare(*material[:2], cfg, str(start) if start else None))
     rule = rule or (pref.rule if pref else None) or cfg["rule"]
-    result = research(material, cfg, rule)
+    entries = {}
+    result = research(material, cfg, rule, entries=entries)
+    periods = holding_periods(result["points"], entries, rule)
     info = card(pair, pref, end, {rule: compact(result)}, bool(as_of), rule)
-    return {**info, **result}
+    return {**info, **result, "periods": periods}
 
 
 def save(s, uid, body, pair=None):

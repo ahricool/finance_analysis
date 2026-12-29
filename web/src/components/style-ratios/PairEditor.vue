@@ -69,7 +69,7 @@ function save() {
       <label
         v-for="(leg, i) in legs"
         :key="i"
-      >{{ i ? 'B · 分母' : 'A · 分子'
+      >{{ i ? '分母' : '分子'
       }}<StockAutocomplete
         :model-value="leg.label"
         :market="market"
@@ -126,7 +126,7 @@ function save() {
           reset();
         "
       >
-        交换 A / B
+        交换分子与分母
       </Button>
       <Button
         type="submit"
