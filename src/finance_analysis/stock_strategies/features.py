@@ -66,7 +66,7 @@ def indicators(rows, sessions, *, raw_db=False):
     tr = pd.concat([h - lo, (h - prev).abs(), (lo - prev).abs()], axis=1).max(axis=1, skipna=False).where(valid)
     amounts = frame.amount.where(frame.amount > 0, c * v)
     result = {k: frame[k].iloc[-1] for k in fields}
-    for n in (20, 50, 100, 150, 200):
+    for n in (5, 20, 50, 100, 150, 200):
         result[f"ma{n}"] = c.rolling(n).mean().iloc[-1]
     result.update(
         valid=bool(valid.iloc[-1]),

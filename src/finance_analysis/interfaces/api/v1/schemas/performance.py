@@ -21,6 +21,7 @@ class Strategy(BaseModel):
     name: str
     symbols: list[str]
     research_id: str | None = None
+    research_url: str | None = None
     research: dict[str, float] | None = None
     core_factors: list[str] = Field(default_factory=list)
     factors: list[StrategyFactor] = Field(default_factory=list)

@@ -37,7 +37,8 @@ def catalog():
                 market=m,
                 name=s.name,
                 research_id=s.source_id(m),
-                research=backtest.STOCK_RESEARCH[s.key],
+                research_url=backtest.STOCK_RESEARCH[s.key].get("research_url"),
+                research={k: v for k, v in backtest.STOCK_RESEARCH[s.key].items() if k != "research_url"},
                 symbols=[],
             )
             for s in ACTIVE_STRATEGIES

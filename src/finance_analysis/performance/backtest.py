@@ -48,7 +48,7 @@ def ledger_version(market, key):
     if market == "contract":
         return strategy_metadata(key)["research_round"]
     spec = definition(key, market, LEDGER_STRATEGIES)
-    if spec in RETIRED:
+    if spec in RETIRED and spec.family != "r9x4_fuse":
         return "2026-12-22-high-cagr-factors"
     return spec.describe(market)["metadata"]["research_round"]
 

@@ -3,7 +3,8 @@
 import numpy as np
 import pandas as pd
 
-CN = "CN/cn_dual20_amihud_idio_s2"
+from .orthogonal import MR
+
 US = {
     "idio_beta_mh": "US/us_sp500_idio_beta_s4",
     "amihud_idio_60": "US/us_ndx_amihud_idio_s4",
@@ -170,7 +171,7 @@ def equities(x, market, active_only=False):
 
 
 CN_KEYS = "vcp_contraction rev_coil_score log_amihud_20 idio_vol_20 beta_up_60 up_vol_ratio_20 pk_vol_60 gk_cc_ratio_60 signed_er_20 sortino_40 calmar_pk_40 neg_clv_5 ab2_pb_pk_gkcc r9x4_fuse".split()
-US_KEYS = "idio_vol_60 beta_up_60 beta_dn_60 log_amihud_20 up_vol_ratio_20 gk_vol_60 pk_vol_60 cc_vol_60 cc_gk_ratio_60 mom_accel_21_63 rvol_10_60 idio_beta_mh amihud_idio_60 amihud_upvol_60 rvol_accel_idio_126 gk_rvol_accel ccvol_bspread_amihud cat_amihud_idio".split()
+US_KEYS = "idio_vol_60 beta_up_60 beta_dn_60 log_amihud_20 up_vol_ratio_20 gk_vol_60 pk_vol_60 cc_vol_60 cc_gk_ratio_60 mom_accel_21_63 rvol_10_60 idio_beta_mh amihud_idio_60 amihud_upvol_60 rvol_accel_idio_126 gk_rvol_accel ccvol_bspread_amihud cat_amihud_idio cat_surge_hold_20".split()
 PERP_LINKS = {
     "squeeze_macro_12h": (M, Y),
     "pullback_in_4h_trend_1h": (),
@@ -212,6 +213,7 @@ LABELS = {
     "gk_rvol_accel": ("GK 量能加速", ""),
     "ccvol_bspread_amihud": ("收盘波动与贝塔差", ""),
     "cat_amihud_idio": ("跳涨保持与流动性", ""),
+    "cat_surge_hold_20": ("跳涨保持", "近20日涨幅>6%且今收仍高于事件低点时，取涨幅 × exp(后续收益截断至[−0.3,0.5])的最大值，缺事件为0"),
     "squeeze_macro_12h": ("宏观挤压突破", "12小时布林带宽分位低点 ≤ 35%，48小时突破或通道释放"),
     "pullback_in_4h_trend_1h": ("四小时趋势回踩", "四小时趋势 × (0.6 + 0.4 × tanh(回踩深度) × 恢复系数)"),
     "crypto_vchan_168h": ("波动通道", "(C − EMA168) / 日ATR14"),
@@ -231,7 +233,9 @@ def register_evolution(add):
         markets = tuple(m for m, keys in KEYS.items() if key in keys)
         perp = key in PERP_LINKS
         links = list(PERP_LINKS.get(key, ()))
-        for group, strategy in {"r9x4_fuse": CN, **US}.items():
+        if key == "log_amihud_20":
+            links.append(MR)
+        for group, strategy in US.items():
             if key == group or key in MIX[group][-1].split():
                 links.append(strategy)
 

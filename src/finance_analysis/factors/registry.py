@@ -7,6 +7,7 @@ import re
 import numpy as np
 import pandas as pd
 
+from .orthogonal import register_orthogonal
 from .high_cagr import register_round
 from .evolution import LABELS, register_evolution
 
@@ -407,3 +408,5 @@ _add(
 register_round(_add, _breadth)
 
 register_evolution(_add)
+
+register_orthogonal(_add)

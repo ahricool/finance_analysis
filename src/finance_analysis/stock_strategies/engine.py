@@ -13,6 +13,7 @@ from finance_analysis.stock_strategies.registry import INITIAL_CAPITAL
 from finance_analysis.stock_strategies.signals import decide
 from finance_analysis.stock_strategies.us_raw import PARK_SLOTS, budgets
 from . import evolution as evo
+from . import orthogonal
 
 
 def native_scalars(value):
@@ -144,10 +145,12 @@ def _atr_multiple(spec, item):
 
 def advance(spec, previous, data, start_date):
     us = spec.raw_db and data.market == "US"
-    strict = spec.family in BREAKOUT or (spec.family == "allmarket" and spec.version == "2")
+    mr = spec.family == orthogonal.MR
+    strict = mr or spec.family in BREAKOUT or (spec.family == "allmarket" and spec.version == "2")
     evolved = spec.family in evo.US
     audited = (
         evolved
+        or mr
         or spec.family in (evo.AA, "dual20_tilt", "all20_bonus")
         or (spec.family == "allmarket" and spec.version == "2")
     )
@@ -180,6 +183,8 @@ def advance(spec, previous, data, start_date):
                 continue
             if not executable(data, code, "SELL", strict=strict):
                 pos["pending_exit"] = reasons
+                if mr:
+                    pos.setdefault("pending_signal", plan["signal_date"])
                 blocked.append(
                     dict(code=code, name=pos["name"], action="SELL", reason="卖出开盘不可交易，保留待卖出状态")
                 )
@@ -202,7 +207,7 @@ def advance(spec, previous, data, start_date):
                     fee=quantity * price * rate,
                     pnl=pnl,
                     reasons=reasons,
-                    signal_date=plan["signal_date"],
+                    signal_date=pos.get("pending_signal", plan["signal_date"]),
                 )
             )
             del positions[code]
@@ -255,6 +260,8 @@ def advance(spec, previous, data, start_date):
                 atr = candidate["atr"] * scale
                 if us:
                     budget = min(state["cash"], amounts[index])
+                elif mr:
+                    budget = min(state["cash"], opening * orthogonal.WEIGHTS[index])
                 elif spec.family == evo.AA and tilt:
                     budget = available * (evo.CN_TILT if index == 0 else 1 - evo.CN_TILT)
                 elif spec.family in TILTED:
@@ -330,7 +337,7 @@ def advance(spec, previous, data, start_date):
         raise ValueError("模拟账户净值或现金守恒校验失败")
     state["nav"] = nav
     state["turnover_ratio"] += sum(f["amount"] for f in fills) / nav
-    if spec.risk_engine == "20261222":
+    if mr or spec.risk_engine == "20261222":
         for p in positions.values():
             p["held_sessions"] = p.get("held_sessions", 0) + 1
     liquidate = []
@@ -413,7 +420,7 @@ def advance(spec, previous, data, start_date):
         pause_remaining=state["pause_remaining"],
         breadth=decision["breadth"],
         breadth_denominator=decision["breadth_denominator"],
-        provenance=data.provenance,
+        provenance=dict(data.provenance, formula=orthogonal.ROUND) if mr else data.provenance,
         next_is_historical=False,
     )
     snapshot = dict(

@@ -488,7 +488,7 @@ def test_current_performance_roster_excludes_unreviewed_versions(db):
         ("contract", "perp_gk_exp_ccgk_early_8h_1x"), ("contract", "tradfi_trend_recovery_4h_1x"),
         ("contract", "perp_macro_squeeze_8h_1x"), ("contract", "perp_vchan_semivol_8h_1x"),
         ("contract", "soxl_sqbox_3h_s2_1x"),
-        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_dual20_amihud_idio_s2"),
+        ("CN", "cn_dual20_s2_tilt65"), ("CN", "cn_allmarket_20cm_bonus"), ("CN", "cn_capitulation_mr_s1"),
         ("US", "us_ndx_amihud_idio_s4"), ("US", "us_ndx_rvol_accel_idio_s4"), ("US","us_ndx_amihud_upvol_barbell_s4"),
     }
     for market, inactive in (("US", "breadth"), ("CN", "hybrid_score60"), ("contract", "retired")):
@@ -508,6 +508,16 @@ def test_backtest_profiles_and_range_api(db, market):
     catalog = client.get("/performance/strategies").json()
     specs = [s for s in catalog if s["market"] == market]
     assert len(specs) == (5 if market == "contract" else 4)
+    if market == "CN":
+        mr = next(s for s in specs if s["research_id"] == "R3_11")
+        assert mr["research_url"] == "https://data.ahri.cool/research/2026-12-29-fa-metrics-high-cagr/"
+        assert mr["research"]["final_nav"] == pytest.approx(19506599.52, abs=.01)
+        assert mr["research"]["etf_buys"] == 0
+        assert mr["research"]["fills"] == 499
+        assert len(backtest.ledger("CN", mr["key"], "fixed")) == mr["research"]["closed_trades"] == 249
+        assert {f["key"] for f in mr["factors"]} == {
+            "neg_ret3", "neg_intra_20", "neg_ols_resid_10", "log_amihud_20", "omi_20"
+        }
     assert all(s["backtest_range"] is None for s in catalog if s["market"] == "options")
     since, until, base = backtest.window(market)
     assert since.tzinfo == until.tzinfo == UTC
@@ -549,7 +559,7 @@ def test_full_nav_receipts_and_legacy_archive():
     expected = {
         "H1_p5_b35_f1_B": (112.02, -19.71),
         "H2_s2_w65_b35_A": (111.46, -21.38),
-        "AA1_03_dual_6040_a20_mh8": (73.38, -29.99),
+        "R3_11": (103.803587, -25.189800),
         "CN1_v2_br40": (72.56, -12.72),
         "M2": (116.43, -24.07),
         "T1": (103.00, -23.55),

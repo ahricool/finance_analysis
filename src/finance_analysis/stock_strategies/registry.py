@@ -3,6 +3,8 @@
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 
+from . import orthogonal
+
 INITIAL_CAPITAL = 1_000_000.0
 VERSION = "1"
 
@@ -25,13 +27,17 @@ class StrategyDefinition:
     observation_start: date | None = None
 
     def source_id(self, market):
+        if self.family == orthogonal.MR:
+            return orthogonal.RESEARCH_ID
         if self.risk_engine == "20261222":
             return ROUND_IDS[self.family]
         return SOURCE_IDS[(self.key, market)] + ("_trend_periods_v2" if self.version == "2" else "")
 
     def describe(self, market):
         if self.raw_db:
-            if self.risk_engine == "20261222":
+            if self.family == orthogonal.MR:
+                describe = orthogonal.describe
+            elif self.risk_engine == "20261222":
                 from .round_rules import describe
             else:
                 from .cn_raw import describe
@@ -395,7 +401,10 @@ HISTORICAL_STRATEGIES += (
 ACTIVE_STRATEGIES = (
     _raw("cn_dual20_s2_tilt65", "双创20cm两仓偏权突破", "dual20_tilt", 2, atr=2.5),
     _raw("cn_allmarket_20cm_bonus", "全市场双创加权两仓动量", "all20_bonus", 2, atr=3.0),
-    _raw("cn_dual20_amihud_idio_s2", "双创非流动性与特质波动", "r9x4_fuse", 2, atr=2.0),
+    replace(
+        _raw("cn_capitulation_mr_s1", "全市场单仓超跌回归", orthogonal.MR, len(orthogonal.WEIGHTS)),
+        risk_engine="20261229", observation_start=date(2026, 12, 29),
+    ),
     _ALLMARKET_V2,
     _raw("us_sp500_idio_beta_s4", "标普500特质波动与上行贝塔", "idio_beta_mh", 4, account_dd=0.18, cooldown=15),
     _raw("us_ndx_amihud_idio_s4", "纳指100非流动性与特质波动", "amihud_idio_60", 4, account_dd=0.18, cooldown=15),
@@ -412,6 +421,7 @@ ACTIVE_STRATEGIES = (
     ),
 )
 RETIRED = (
+    _raw("cn_dual20_amihud_idio_s2", "双创非流动性与特质波动", "r9x4_fuse", 2, atr=2.0),
     _raw("cn_largecap_s2_150m", "高流动大中盘两仓突破", "largecap_s2", 2, atr=2.5),
     next(s for s in STRATEGIES if s.key == "regression_dd20" and s.version == "2"),
     _raw("us_resid_reg_5", "美股残差回归趋势与避险停泊", "resid_reg", 5, account_dd=0.20, cooldown=15),

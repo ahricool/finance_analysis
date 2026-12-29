@@ -68,6 +68,7 @@ describe('绩效分析', () => {
     await router.push('/strategies/performance?market=' + market + '&key=winner&env=backtest');
     const range = market === 'contract' ? { start: '2026-01-01', end: '2026-12-09' } : { start: '2022-10-10', end: '2026-12-11' };
     vi.spyOn(api,'catalog').mockResolvedValue([strategy, { ...strategy, market, key: 'winner', backtest_range: range,
+      research_url: market === 'CN' ? 'https://data.ahri.cool/research/2026-12-29-fa-metrics-high-cagr/' : null,
       research_id: 'R12', research: { cagr_pct: 102.03, maxdd_pct: -24.21, long_cagr_pct: 16.37 },
       factors: [{ market: factorMarket, name: '回归', formula: 'R²', category: '趋势', key: 'fit' }] }]);
     const series = result.reports[0]!;
@@ -88,7 +89,10 @@ describe('绩效分析', () => {
       expect(wrapper.text()).not.toContain('线上模拟零费用');
       expect(wrapper.text()).toContain('静态成分存在幸存者偏差，2026 年数据仅供回顾');
     }
-    expect(wrapper.get('a').attributes('href')).toBe('/strategies/factors?market=' + factorMarket + '&factor=fit');
+    if (market === 'CN') {
+      expect(wrapper.get('a[target="_blank"]').attributes('href')).toBe('https://data.ahri.cool/research/2026-12-29-fa-metrics-high-cagr/');
+    }
+    expect(wrapper.get('a[href*="/strategies/factors"]').attributes('href')).toBe('/strategies/factors?market=' + factorMarket + '&factor=fit');
     const selector = wrapper.findAllComponents(FieldSelect).find(s => s.props('options').some(o => o.value === 'factor_bucket'));
     selector!.vm.$emit('update:modelValue', 'factor_bucket');
     await flushPromises();

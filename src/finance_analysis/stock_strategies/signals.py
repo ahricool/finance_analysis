@@ -1,6 +1,7 @@
 """Prior-close candidate order and exits; never inspect the execution session."""
 
 from finance_analysis.stock_strategies.features import DataNotReady, finite
+from . import orthogonal
 
 
 def _market_exits(family, regime, etf_regime, market_off, benchmark_ok, force_all):
@@ -25,6 +26,8 @@ def _market_exits(family, regime, etf_regime, market_off, benchmark_ok, force_al
 
 
 def decide(spec, state, data):
+    if spec.family == orthogonal.MR:
+        return orthogonal.decide(spec, state, data)
     if spec.raw_db:
         if data.market == "US":
             from .evolution import US, decide as evolution_decide

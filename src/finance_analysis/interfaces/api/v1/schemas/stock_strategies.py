@@ -63,6 +63,7 @@ class Candidate(BaseModel):
 
 
 class MarketGate(BaseModel):
+    target: float | None = None
     score: float
     regime: str
     weak_days: int
