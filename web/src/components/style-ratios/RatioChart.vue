@@ -126,14 +126,14 @@ const option = computed(() => {
     const upperBlue = title.upperTargetsNumerator;
     const highColor = upperBlue ? blue : amber,
       lowColor = upperBlue ? amber : blue;
-    const ink = dark ? '#dbeafe' : '#1c355e';
+    const ratioColor = dark ? '#f39abb' : '#bc507e';
     function tag(label: string, color: string) {
       return {
         itemStyle: { color },
         endLabel: {
           show: true,
           color: '#fff',
-          backgroundColor: color === ink ? '#27476e' : color === amber ? '#a85a12' : color === blue ? '#265eb9' : color,
+          backgroundColor: color === ratioColor ? '#a63e6b' : color === amber ? '#a85a12' : color === blue ? '#265eb9' : color,
           formatter: ({ value }: { value: number }) => (value == null ? '' : label + ' ' + num(value)),
           fontSize: 10,
           padding: [4, 4],
@@ -156,7 +156,7 @@ const option = computed(() => {
       'solid',
       2.2,
       {
-        ...tag('比值', ink),
+        ...tag('比值', ratioColor),
         markArea: shade.value ? { silent: true, data: bands } : undefined,
       },
     );
