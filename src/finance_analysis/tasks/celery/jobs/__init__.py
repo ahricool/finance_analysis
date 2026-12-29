@@ -15,6 +15,7 @@ TASK_PACKAGES = (
     "finance_analysis.tasks.celery.jobs.market_sentiment",  # pragma: allowlist secret
     "finance_analysis.tasks.celery.jobs.industry_strength",  # pragma: allowlist secret
     "finance_analysis.tasks.celery.jobs.market_structure",  # pragma: allowlist secret
+    "finance_analysis.tasks.celery.jobs.style_ratios",  # pragma: allowlist secret
     "finance_analysis.tasks.celery.jobs.demo_add",  # pragma: allowlist secret
     "finance_analysis.tasks.celery.jobs.market_calendar_importance",  # pragma: allowlist secret
     "finance_analysis.tasks.celery.jobs.market_calendar_sync",  # pragma: allowlist secret

@@ -53,6 +53,7 @@ describe('main navigation', () => {
       'holdings-review',
       'intraday-options',
       'heatmap',
+      'style-ratios',
       'timeline',
       'options-intelligence',
       'intraday-confirmation',

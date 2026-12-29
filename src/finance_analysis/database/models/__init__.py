@@ -171,3 +171,7 @@ __all__.extend(["ContractExecution", "ContractRiskState", "CryptoStrategyPeriod"
 from .crypto_simulation import SimulationAccount, SimulationTrade, SimulationFunding
 
 __all__.extend(["SimulationAccount", "SimulationTrade", "SimulationFunding"])
+
+from .style_ratios import StyleNotice, StylePair, StylePreference
+
+__all__.extend(["StyleNotice", "StylePair", "StylePreference"])

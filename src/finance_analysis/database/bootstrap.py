@@ -26,6 +26,10 @@ def bootstrap_database(manager: "DatabaseManager") -> None:
         from finance_analysis.database.seed import seed_quant_reference_data
 
         seed_quant_reference_data(manager)
+        from finance_analysis.database.style_seed import seed_style
+
+        with manager.session_scope() as session:
+            seed_style(session.connection())
     except Exception:
         manager._initialized = False
         raise

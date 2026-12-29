@@ -561,6 +561,14 @@ class StockRepository:
                 select(func.max(StockDaily.date)).where(StockDaily.instrument_id == instrument_id)
             ).scalar_one()
 
+    def earliest_daily_date(self, instrument_ids: Iterable[int]) -> date | None:
+        """Oldest date that a full replacement of these symbols must protect."""
+        ids = sorted(set(instrument_ids))
+        if not ids:
+            return None
+        with self.db.get_session() as session:
+            return session.scalar(select(func.min(StockDaily.date)).where(StockDaily.instrument_id.in_(ids)))
+
     def latest_daily_dates(self, instrument_ids: Iterable[int]) -> dict[int, date]:
         """Read the latest stored date for every requested identity in one query."""
         ids = sorted(set(instrument_ids))

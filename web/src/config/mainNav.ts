@@ -48,6 +48,7 @@ export const marketNavItems: NavDestination[] = [
   { key: 'holdings-review', label: '持仓复盘', to: '/market/holdings-review', icon: ClipboardCheck },
   { key: 'intraday-options', label: '日内期权交易', to: '/market/intraday-options', icon: Zap },
   { key: 'heatmap', label: '热力图', to: '/market/heatmap', icon: LayoutGrid },
+  { key: 'style-ratios', label: '风格比值', to: '/market/style-ratios', icon: ChartNoAxesCombined },
 ];
 
 export const researchNavItems: NavDestination[] = [

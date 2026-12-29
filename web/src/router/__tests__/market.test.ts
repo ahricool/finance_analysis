@@ -39,7 +39,7 @@ describe('market navigation', () => {
     expect(router.currentRoute.value.hash).toBe('#events');
   });
   it('only enables routes that consume a selectable market, including nested quant views', () => {
-    for (const path of ['/timeline', '/market/watch-list', '/market/holdings', '/market/heatmap', '/strategies',
+    for (const path of ['/timeline', '/market/watch-list', '/market/holdings', '/market/heatmap', '/market/style-ratios', '/strategies',
       '/research/quant/models/123', '/research/etf-rotation', '/research/trend-following', '/research/confluence',
       '/research/intraday-confirmation', '/research/signal-center']) {
       expect(router.resolve(path).meta.marketScope).toBe('selectable');

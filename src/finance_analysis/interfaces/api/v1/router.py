@@ -133,3 +133,7 @@ router.include_router(paper_trade.router, prefix="/crypto/paper-trade", tags=["B
 
 from .endpoints import live_trade
 router.include_router(live_trade.router, prefix="/crypto/live-trade", tags=["Binance Live"])
+
+from .endpoints import style_ratios
+
+router.include_router(style_ratios.router, prefix="/style-ratios", tags=["Style Ratios"])
