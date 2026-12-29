@@ -4,7 +4,6 @@ from pathlib import Path
 import json
 import csv
 import tempfile
-import subprocess
 import sys
 import numpy as np
 import pandas as pd
@@ -445,20 +444,8 @@ def main(root):
     sys.path.insert(0, str(OUTPUT.parents[2].resolve()))
     if "legacy" not in sys.argv:
         import orthogonal_replay as replay
-        from finance_analysis.factors.orthogonal import ROUND
 
-        run = root / "data/runs" / ROUND
-        if "perp" in sys.argv:
-            with tempfile.TemporaryDirectory() as work:
-                target = OUTPUT.parents[1] / "crypto_strategy/research_v2.json"
-                replay.perp(run / "perp", Path(work), target, export, regimes, dump)
-        elif "stocks" in sys.argv:
-            for market in ("CN", "US"):
-                replay.stocks(run / market.lower(), market, write_stock)
-            replay.stock_metrics(run, OUTPUT.parent / "research.json", dump)
-        else:
-            for env, kind in ((Path(".venv"), "stocks"), (root / ".research-venv", "perp")):
-                subprocess.run([env / "bin/python", "-B", __file__, root, kind], check=True)
+        replay.replay(root)
         return
     run = root / "data/runs" / EVOLUTION
     if "stocks" not in sys.argv:

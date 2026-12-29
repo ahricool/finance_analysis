@@ -171,7 +171,7 @@ def yang_zhang_vol(x, n):
 
 
 def register_round(add, breadth):
-    cn = ("CN/cn_dual20_s2_tilt65", )
+    cn = ("CN/cn_dual20_s2_tilt65", "CN/cn_allmarket_20cm_bonus")
     all_cn = (*cn, "CN/cn_allmarket_p60_n5")
     from .evolution import US
     tradfi = "contract/tradfi_trend_recovery_4h_1x"

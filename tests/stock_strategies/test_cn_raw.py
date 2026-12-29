@@ -531,10 +531,10 @@ def test_default_roster_advances_four_new_cn_accounts(repository):
     loader = raw_loader()
     loader.repo.turnover = 2e8
     service = StockStrategyService(repository, loader, lock_factory=lock)
-    result = service.run("CN", now=datetime(2026, 12, 28, 12, tzinfo=timezone.utc))
+    result = service.run("CN", now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc))
     assert result["success"] == 4, result
     assert repository.state(ALL, "CN") is None
-    assert repository.state(definition(ALL.key, "CN"), "CN")["last_date"] == date(2026, 12, 28)
+    assert repository.state(definition(ALL.key, "CN"), "CN")["last_date"] == date(2026, 12, 29)
     assert repository.state(DUAL, "CN") is None
     assert loader.repo.panel_calls == 0
     with pytest.raises(ValueError, match="未知策略"):

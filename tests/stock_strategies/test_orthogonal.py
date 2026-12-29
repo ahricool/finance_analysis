@@ -1,81 +1,101 @@
-"""Selection boundaries, fill sequencing and retained research history."""
+"""R3_11 selection boundaries, causal scores, execution and historical archive."""
 
 from datetime import date
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from finance_analysis.performance import backtest
 from finance_analysis.stock_strategies import orthogonal as model
-from finance_analysis.stock_strategies.engine import _atr_multiple, advance, initial_state
+from finance_analysis.stock_strategies.engine import advance, initial_state
 from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES, RETIRED, definition
 
-from .test_cn_raw import A, B, panel
-from .test_evolution import us_data
+from .test_cn_raw import A, B, BENCH, MAIN, panel
 
-SPECS = {s.family: s for s in ACTIVE_STRATEGIES}
-DAY = date(2026, 12, 28)
+SPEC = definition("cn_capitulation_mr_s1", "CN", ACTIVE_STRATEGIES)
+DAY = date(2026, 12, 29)
 
 
 def mr(day):
     data = panel(day)
     for f in data.features.values():
         f["ma5"] = 101
-    data.trends["orthogonal"] = dict(n=2, b=0.5, eq=100, m10=99, m15=101, **{model.MR: {A: 90, B: 80}})
+    data.trends["orthogonal"] = dict(n=2, b=0.5, eq=100, m10=99, m15=101, scores={A: 90, B: 80})
     return data
 
 
-def test_mr_independent_gate_and_cash_weights():
-    spec = SPECS[model.MR]
+def test_single_slot_and_independent_gates():
+    assert SPEC.slots == 1 and model.WEIGHTS == (1.0,)
     day = mr(DAY)
-    state, _ = advance(spec, initial_state(), day, DAY)
+    state, _ = advance(SPEC, initial_state(), day, DAY)
     assert state["plan"]["market"]["regime"] == "RISK_OFF"
     assert state["plan"]["market"]["stock_on"] and not state["positions"]
-    state, row = advance(spec, state, mr(day.next_day), DAY)
-    assert [r["quantity"] for r in row["payload"]["fills"]] == [7492, 2400]
-    assert all("市场门控退出" in reasons for reasons in state["plan"]["exits"].values())
-    assert state["cash"] == pytest.approx(1e6 - 989200 * 1.001)
+    state, row = advance(SPEC, state, mr(day.next_day), DAY)
+    assert [(r["code"], r["quantity"]) for r in row["payload"]["fills"]] == [(A, 9990)]
+    assert state["plan"]["exits"] == {A: ["市场门控退出"]}
+    assert state["cash"] == pytest.approx(1e6 - 999000 * 1.001)
+    blocked = mr(day.next_day.replace(day=31))
+    blocked.features[A]["open"] = 79
+    state, _ = advance(SPEC, state, blocked, DAY)
+    state, row = advance(SPEC, state, mr(blocked.next_day), DAY)
+    sell, buy = row["payload"]["fills"]
+    assert sell["signal_date"] == day.next_day.isoformat() and sell["reasons"] == ["市场门控退出"]
+    assert buy["code"] == B and buy["quantity"] % 100 == 0
 
 
-def test_mb_exclusions_and_close_peak_tiers():
-    for code in ["300001.SZ", "301001.SZ", "688001.SH", "689001.SH", "920001.BJ"]:
-        assert not model.mainboard(code)
-    for price, multiple in [(111, 1.8), (112, 1.35), (np.nextafter(122., np.inf), 0.99)]:
-        assert _atr_multiple(SPECS[model.MB], dict(peak=price, entry_price=100)) == pytest.approx(multiple)
+def test_filters_ranks_and_online_snapshot_are_causal():
+    data = panel(DAY)
+    n = 127
+    c = pd.DataFrame({s: np.linspace(100, 110, n) for s in data.stocks})
+    c.loc[n - 1, [A, B, MAIN]] = [107, 107, 107]
+    c.loc[n - 6, B] = 108  # fails the five-day drawdown
+    amount = c * 0 + model.ADV
+    amount.loc[n - 1, MAIN] -= 1
+    raw = dict(close=c, open=c + 1, amount=amount, benchmark=c * 0 + 100)
+    scores, context = model.panels(raw)
+    assert list(scores.iloc[-1].dropna().index) == [A]
+    for s in data.stocks:
+        v = c[s].to_numpy()
+        data.features[s]["panel"] = (v, v + 1, v + 2, v - 2, v, amount[s].to_numpy())
+    data.features[BENCH]["panel"] = (np.full(n, 100),)
+    assert model.current(data) == model.snapshot((scores, context))
+    for key in raw:
+        raw[key] = pd.concat([raw[key], raw[key].iloc[-2:] * 2], ignore_index=True)
+    for before, after in zip((scores, context), model.panels(raw)):
+        pd.testing.assert_frame_equal(before, after.iloc[:n], check_exact=True)
 
 
-def test_us_universe_complement_and_park_policy():
-    data = us_data(DAY)
-    c = np.arange(127, dtype=float) + 100
-    for f in data.features.values():
-        f["panel"] = (c, c + 0.1, c + 1, c - 1, c * 10000, c * 1000000)
-    data.breadth_codes = ("A.US", "B.US")
-    obs = model.current(data)
-    assert list(obs[model.GAP]) == ["A.US"]
-    obs["b"] = 0.0
-    data.trends["orthogonal"] = obs
-    assert model.decide(SPECS[model.GAP], initial_state(), data)["candidates"] == []
-    candidates = model.decide(SPECS[model.PB], initial_state(), data)["candidates"]
-    assert candidates and all(v["leg"] == "park" and v["target"] == 0.8 for v in candidates)
+def test_clean_high_atr_and_no_etf():
+    data = mr(DAY)
+    data.instruments[BENCH]["type"] = "ETF"
+    data.features[A]["high"] = 120
+    data.features[B]["atr"] = np.nan
+    data.trends["orthogonal"]["scores"][BENCH] = 100
+    assert not model.decide(SPEC, initial_state(), data)["candidates"]
+    data.features[B]["atr"] = 1
+    assert [v["code"] for v in model.decide(SPEC, initial_state(), data)["candidates"]] == [B]
 
 
-def test_pullback_max_hold_uses_audited_ten_sessions():
-    data = us_data(DAY)
-    data.trends["orthogonal"] = dict(b=0.5, n=2, **{model.PB: {}})
-    data.features["A.US"]["ma20"] = 101
-    state = initial_state()
-    p = state["positions"]["A.US"] = dict(peak=100, entry_price=100, leg="stock", held_sessions=9)
-    assert not model.decide(SPECS[model.PB], state, data)["exits"]["A.US"]
-    p["held_sessions"] = 10
-    assert model.decide(SPECS[model.PB], state, data)["exits"]["A.US"] == ["达到持有期限"]
+@pytest.mark.parametrize(
+    "close,off,age,reason",
+    [
+        (91.99, True, 5, "超跌止损"),
+        (92, False, 4, None),
+        (115, True, 5, "市场门控退出"),
+        (100 * (1 + model.TP), False, 5, "超跌止盈"),
+        (101, False, 5, "反弹收复MA5"),
+        (100, False, 5, "达到持有期限"),
+        (100, False, 4, None),
+    ],
+)
+def test_exit_priority_and_boundaries(close, off, age, reason):
+    result = model.exit_reasons(dict(entry_price=100, held_sessions=age), dict(close=close, ma5=100, valid=True), off)
+    assert result == ([reason] if reason else [])
 
 
-def test_retired_definitions_keep_every_ledger_and_research_version():
-    retired = {"all20_bonus", "r9x4_fuse", "amihud_upvol_60", "rvol_accel_idio_126"}
-    rows = [s for s in RETIRED if s.family in retired]
-    assert len(rows) == 4
-    for spec in rows:
-        market = spec.markets[0]
-        assert definition(spec.key, market) is spec and spec not in ACTIVE_STRATEGIES
-        assert backtest.ledger(market, spec.key, "fixed")
-        assert backtest.ledger_version(market, spec.key) == spec.describe(market)["metadata"]["research_round"]
+def test_retired_aa_keeps_ledger_and_research_version():
+    spec = definition("cn_dual20_amihud_idio_s2", "CN", RETIRED)
+    assert spec not in ACTIVE_STRATEGIES and backtest.ledger("CN", spec.key, "fixed")
+    assert backtest.ledger_version("CN", spec.key) == "2026-12-22-evolution-3markets"
+    assert backtest.ledger_version("CN", SPEC.key) == "2026-12-29-fa-metrics-high-cagr"

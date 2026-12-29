@@ -52,7 +52,6 @@ Leg = Literal["stock", "force", "park"]
 
 
 class Candidate(BaseModel):
-    target: float | None = None
     leg: Leg | None = None
     score_label: str | None = None
     code: str

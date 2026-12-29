@@ -43,12 +43,22 @@ export function researchMetrics(strategy: Strategy) {
     ['max_daily_hold_jaccard', '新策略最高日持仓重合度'], ['max_both_active_hold_jaccard', '双方在仓时最高重合度'],
     ['max_daily_ret_corr', '新策略最高日收益相关系数'], ['max_same_day_buy_overlap', '新策略最高同日买入重合度'],
     ['avg_daily_trades', strategy.market === 'US' ? '日均成交笔数' : '日均交易次数'],
-    ['avg_hold_days', '平均持有天数'], ['avg_hold_hours', '平均持有小时'],
+    ['avg_hold_sessions', '平均持有交易日'], ['final_nav', '期末净值（元）'],
+    ['buys', '买入笔数'], ['etf_buys', 'ETF 买入笔数'], ['fills', '成交笔数'], ['closed_trades', '已平仓笔数'],
+    ['ret_2022_pct', '2022 区间收益'], ['ret_2023_pct', '2023 收益'], ['ret_2024_pct', '2024 收益'],
+    ['ret_2025_pct', '2025 收益'], ['ret_2026_pct', '2026 区间收益'],
+    ['avg_hold_days', '平均持有自然日'], ['avg_hold_hours', '平均持有小时'],
     ['intrabar_margin_pct', '盘中保证金峰值'], ['liquidations', '主期强平次数'], ['long_liquidations', '5 年强平次数'],
   ] as const;
+  const digits = (key: string) => {
+    if (key.endsWith('liquidations') || ['buys', 'etf_buys', 'fills', 'closed_trades'].includes(key)) return 0;
+    if (key === 'avg_daily_trades') return 4;
+    if (key === 'max_daily_ret_corr' || key.endsWith('sharpe') || key.endsWith('calmar')) return 3;
+    return 2;
+  };
   return fields.flatMap(([key, title]) => r[key] == null ? [] : [{
     key, title, value: key.endsWith('_jaccard') || key.endsWith('_overlap')
       ? pct(r[key])
-      : num(r[key], key.endsWith('liquidations') ? 0 : 2) + (key.endsWith('_pct') ? '%' : ''),
+      : num(r[key], digits(key)) + (key.endsWith('_pct') ? '%' : ''),
   }]);
 }

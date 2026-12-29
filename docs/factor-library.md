@@ -2,23 +2,15 @@
 
 页面位于「策略 → 因子库」，地址 `/strategies/factors?market=CN` 、`US` 或 `PERP`。登录后只读 `GET /api/v1/factors?market=CN&offset=0&run=<实验ID>`，省略 run 默认当前页最新记录，每页 20 条。默认按验证期首个预测周期的有符号 Rank IC 降序。筛选、图表及历史选择只读同一份冻结结果。未评价、无有效配对、零方差均显示空值。
 
-2026-12-26 三市场聚合结果随 Python 包分发，已有库和新库均可直接查看。迁移 `0119_factor_research` 创建共享实验表，后续经离线命令追加。降级会删除该表，降级前需备份。实验与股票策略状态、历史收益、账户和成交完全隔离。无定时器、线上下单、自动启用、前端写入口或运行时动态加载代码。
+2026-12-29 三市场聚合结果随 Python 包分发，已有库和新库均可直接查看。迁移 `0119_factor_research` 创建共享实验表，后续经离线命令追加。降级会删除该表，降级前需备份。实验与股票策略状态、历史收益、账户和成交完全隔离。无定时器、线上下单、自动启用、前端写入口或运行时动态加载代码。
 
-## 2026-12-26 正交研究
+## 2026-12-29 三市场研究
 
-本轮在已有冻结行情与分段上增加 17 项，CN、US、PERP 现有 31、31、23 项。公式和活跃关联见 `factors/orthogonal.py`，旧策略因子继续保留诊断。每日横截面仅使用当时可观测信息，策略的成员排除和交易门控在策略层执行。因子库的广池诊断与策略持仓池不同。
+用 `?market=PERP&factor=tsmom_multi` 定位因子。关联策略从 `Factor.strategies` 读取，点击可查看对应绩效。三份记录含 CN 31、US 32、PERP 24 项。股票覆盖 2022-10-10 至 2026-12-11，2025 年起验证，周期 1/5/10/20 日。合约覆盖 2026-01-01 至 12-08 完整 UTC 日，7 月起验证，周期 1/3/5 日。美股可切换趋势池与纳指子集。
 
-- CN 新增 `neg_ret3`、`neg_intra_20`、`neg_ols_resid_10`、`omi_20`、`trq60`、`neg_pk_vol_20`、`neg_amt_20` 和 `dh60`。
-- US 新增 `gap_up_drift_20`、`pullback_dd20`、`ret63`、`ret126` 与 `log_amihud_actual_20`。最后一项优先采用实际成交额，缺失时使用收盘价乘成交量，原有非流动性估算保留。
-- PERP 新增 `taker_ofi_12h`、`xs_basis_demand_72h`、`xs_resid_mom_72h` 和 `mom_336h`。按成交额加权计算主动买流，资金费仅在结算小时累计，残差使用滞后一小时的贝塔。
+保留 12 月 26 日的因果因子，未入选策略的因子可独立查看。R3_11 仅关联 `neg_ret3`、`neg_intra_20`、`neg_ols_resid_10`、`log_amihud_20` 和 `omi_20`。`neg_clv_5` 只用于候选对照。美股将原复合项中的 `cat_surge_hold_20` 独立登记，保留实际成交额非流动性、跳空漂移与回踩深度。合约保留 `taker_ofi` 和 `net_carry_sharpe`，`crowd_pressure` 用 168 根闭合小时线的已结算资金费率之和乘 365.25/7，对应研究中 14 个半日桶的年化压力。上述研究不改变合约策略。
 
-每次变更后重跑下述导出与 `uv run pytest tests/factors -q`，检查各截止日计算、增量追加和全量计算一致。见[本轮复核记录](orthogonal-review-20261226.md)。
-
-## 2026-12-22 三市场研究
-
-用 `?market=PERP&factor=tsmom_multi` 定位因子。关联策略从 `Factor.strategies` 读取，点击可查看对应绩效。保留原注册项，十二轮演进新增 CN 14、US 18、PERP 9 项，该轮三份记录共 23、26、19 项。股票覆盖 2022-10-10 至 2026-12-11，2025 年起验证，周期 1/5/10/20 日。合约覆盖 2026-01-01 至 12-08 完整 UTC 日，7 月起验证，周期 1/3/5 日。美股可切换趋势池与纳指子集。
-
-在 FA 仓库先运行 `uv sync`，再使用研究环境执行 `/Volumes/Twinkle/code/finance_discovery/.research-venv/bin/python scripts/export_factors.py /Volumes/Twinkle/code/finance_discovery`。脚本读取冻结脚本、行情、诊断和逐日 Parquet，重建面板，使用本仓库 .venv 验证 Record。单文件小于 800 KB，每条曲线最多 60 点。基准按各段首日收盘买入持有，未计费。训练矩阵为日截面 Spearman 均值，时序及异池不可比项为空。
+在 FA 仓库先运行 `uv sync`，再使用研究环境执行 `/Volumes/Twinkle/code/finance_discovery/.research-venv/bin/python scripts/export_factors.py /Volumes/Twinkle/code/finance_discovery`。脚本读取冻结脚本、行情、诊断和逐日 Parquet，重建面板，使用本仓库 .venv 验证 Record。单文件小于 800 KB，美股展示曲线抽取 10 点，统计仍用完整样本。基准按各段首日收盘买入持有，未计费。训练矩阵为日截面 Spearman 均值，时序及异池不可比项为空。
 
 旧研究项目的 Rank IC、ICIR、正值比、分组价差和成本沿用研究诊断，Pearson IC 与五组曲线从原型分值和远期收益补算，曲线按等质量分组拆分同分权重。时序展示 63 期滚动 Pearson，广度按原型滚动秩相关，标普开关只报分段时序相关。A 股原型使用连续回踩代理、二值突破和正向最大涨幅，美股使用正向 ATR 与日内最高价，合约为小时模型日末采样，含资金费、滑点及分品种费率。归档统计来自研究面板，注册表独立计算。静态成分存在幸存者偏差，多日标签重叠，2026 年数据仅供回顾，不能作为独立盲测。
 

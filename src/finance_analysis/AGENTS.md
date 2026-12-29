@@ -351,6 +351,6 @@ Live 使用独立签名 client。Trader leader 通过 `crypto_strategy/execution
 Paper 与 Live 模式独立。固定模式手动统一调整 1–10×，灵活模式按策略逐合约决定 1–20×，持仓中可直接调整。双引擎与 M02 在决策时重估，名义偏差达到 15% 才调整数量。海龟和 TradFi 在入场时定档，海龟加仓沿用原杠杆。调整须经持久化 LEVERAGE 指令与交易所账户确认；清仓和未决指令期间禁止切换模式。调低倍数前保证金不足时先减仓，再核对杠杆。全平和反手的平仓腿优先执行。AD402、T11、M01、Y107 入场定档，灵活保证金上限依次为 74%、78%、76%、76%，毛敞口上限依次为 3.8×、2.8×、4.6×、3.6×。账户硬上限 6×。
 策略卡片与详情展示声明池、固定 1× 和灵活年化及最大回撤、平均及最高杠杆、历史最大回撤、Sharpe / Calmar 和 3/5/10 日尾窗收益与最大回撤及滚动统计。
 
-## 2026-12-22 因子与绩效
+## 2026-12-29 因子与绩效
 
-因子库 CN、US、PERP 的 round 文件由 scripts/export_factors.py 校验并导出。绩效用 contract 标识合约，按 Factor.strategies 反查构成，回测仅读 scripts/export_performance.py 生成的 CSV。研究成交与当前规则的差异见 docs/stock-strategies.md。AD402、P6A06、S4B05 使用闭合小时线，分别每 8、12、24 小时选仓，分钟保护。保留历史策略定义及成交，公开目录只读活跃项。
+因子库 CN、US、PERP 的 round 文件由 scripts/export_factors.py 校验并导出。绩效用 contract 标识合约，按 Factor.strategies 反查构成，回测仅读 scripts/export_performance.py 生成的 CSV。研究成交与当前规则的差异见 docs/stock-strategies.md。R3_11 由 stock_strategies/orthogonal.py 计算，复用日线同步股票池，单仓、无 ETF。变更须用 scripts/orthogonal_replay.py 对照冻结成交和每日权益。美股四套与合约五套保持不变。保留历史策略定义及成交，公开目录只读活跃项。

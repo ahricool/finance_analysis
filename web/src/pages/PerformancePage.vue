@@ -223,6 +223,13 @@ onBeforeUnmount(() => { disposed = true; clear(); });
     >
       <h2 class="flex flex-wrap items-center gap-2 text-sm font-semibold">
         {{ active.name }}
+        <a
+          v-if="active.research_url"
+          :href="active.research_url"
+          class="text-xs text-primary underline"
+          target="_blank"
+          rel="noopener noreferrer"
+        >研究报告</a>
         <span class="rounded bg-muted px-2 py-1 font-mono text-xs">{{ active.research_id }}</span>
       </h2>
       <p class="text-xs text-muted-foreground">

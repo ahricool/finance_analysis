@@ -2,11 +2,13 @@
 
 入口为「策略 → 绩效分析」(`/strategies/performance`)。页面默认近 90 天，按所选时区把开始日期和结束日期的次日零时转换成 UTC。可点击对比行更换指标卡、归因和明细的分析对象。图例可单独隐藏曲线，缩放不重算指标。普通用户只能读取共享研究与模拟。Paper 和 Live 只对管理员开放。
 
-股票和合约的可选项与当前公开模拟名单一致，A 股与美股各四套，见[股票策略观察名单](stock-strategies.md)。合约为 AD402、T11、M01、Y107、P6A06、S4B05 与 SOXL_SQBOX（共七套，取消对合约策略的退役限制），见[合约策略](binance-paper-trade.md#自动策略)。历史归档数据不删除，期权入口不变。存量 Paper / Live 账户仍可在账户页查看执行期及切换记录。
+股票和合约的可选项与当前公开模拟名单一致，A 股与美股各四套，见[股票策略观察名单](stock-strategies.md)。合约为 AD402、T11、M01、Y107 与 SOXL_SQBOX，见[合约策略](binance-paper-trade.md#自动策略)。历史归档数据不删除，期权入口不变。存量 Paper / Live 账户仍可在账户页查看执行期及切换记录。
 
 用 `?market=CN&key=cn_dual20_s2_tilt65&env=backtest` 直达主回测。股票研究范围为 2022-10-10 至 2026-12-11，成交按交易所当地 09:30 换算 UTC，单边摩擦 10 bp。按原始成交的入场评分和因子分组归因，口径差异见[股票策略](stock-strategies.md)。合约按首次入场信号绝对值分为低于 0.5、0.5 至不足 1、至少 1 三组，分批减仓沿用原分。缺评分留空，缺分组记未知。策略目录的 factors 取自因子定义，合约链接映射为 PERP。
 
-目录中的 `research_id`、`research` 和 `core_factors` 表示冻结配置、完整净值指标与因子键。指标来自 `performance/research.json` 和 `crypto_strategy/research_v2.json`，收益与负回撤均以百分点传给绩效页。长窗口分别为美股 15 年和永续 5 年分钟回放。完整净值包含浮盈，不随页面筛选变化。下方按 16 份活跃 CSV 中的已实现交易计算。新增股票账本的 MFE、MAE 按持仓收盘价及成交价格取样。历史策略可用原键查询，不能新选。
+目录中的 `research_id`、`research` 和 `core_factors` 表示冻结配置、完整净值指标与因子键。指标来自 `performance/research.json` 和 `crypto_strategy/research_v2.json`，收益与负回撤均以百分点传给绩效页。长窗口分别为美股 15 年和永续 5 年分钟回放。完整净值包含浮盈，不随页面筛选变化。下方按 18 份活跃 CSV 中的已实现交易计算。新增股票账本的 MFE、MAE 按持仓收盘价及成交价格取样。历史策略可用原键查询，不能新选。
+
+`?market=CN&key=cn_capitulation_mr_s1&env=backtest` 展示 [R3_11 研究](https://data.ahri.cool/research/2026-12-29-fa-metrics-high-cagr/)。目录的 `research_url` 与数值字典 `research` 分开传输。主净值含期末未平仓，年化 103.80%、最大回撤 −25.19%。499 笔成交中有 250 次买入，CSV 只含 249 笔已平仓。日均平仓数按 1,015 个交易日折算。等权组合和三组重合度的范围见[复核记录](orthogonal-review-20261226.md)。
 
 ## 统一口径
 
@@ -22,7 +24,7 @@
 
 - 交易所订单若在截止前已创建或已有成交，核对时补读同一策略期、合约和订单号的后续成交，包括分批成交的手动减仓。整笔平仓按最后一笔撮合归入左闭右开时间区间。其他订单、资金费和行情样本不扩展读取范围。
 
-1. 回测使用 `crypto_strategy/catalog.py` 指向的各轮合约主回测，区间为 2026-01-01 00:00 至 2026-12-09 07:00 UTC。七套活跃合约各有固定 1× 和灵活模式。离线按独立子组合重放每次增减仓，按比例分摊开仓手续费、资金费和 1.5 bp 滑点，采样持仓期间已完成的 1 分钟收盘。原研究摘要含浮盈和盘中风险，不能和已平仓指标直接对账。历史研究数据不构成独立样本外验证。
+1. 回测使用 `crypto_strategy/catalog.py` 指向的 2026-12-22 合约主回测，区间为 2026-01-01 00:00 至 2026-12-09 07:00 UTC。现役五套合约策略各有固定 1× 和灵活模式。离线按独立子组合重放每次增减仓，按比例分摊开仓手续费、资金费和 1.5 bp 滑点，采样持仓期间已完成的 1 分钟收盘。原研究摘要含浮盈和盘中风险，不能和已平仓指标直接对账。历史研究数据不构成独立样本外验证。
 2. 合约模拟读取 SimulationTrade。新开仓冻结研究轮次、原因，按现有有效报价记录浮动区间。存在已确认分钟收盘峰值且成本基准一致时可补算历史 MFE。双引擎用净持仓账本，按实际退出费、开仓均价和模型费率核算双边费用。上线后记录正常和延迟结算的资金费，无法确认分摊的多腿、加仓及旧数据留空。其他未建模费用不推算。
 3. Paper/Live 各自只读本地交易所表。按环境、策略运行期、标的、MARKET 交易所订单号或 STOP 子单号核对实际成交。按单向持仓移动平均成本分摊开仓费用，仅计持仓期该标的实际 FUNDING_FEE。手动减仓优先结算策略数量，反手的超额部分和外部加仓独立记账。混合持仓按策略数量份额分摊资金费，成交费用按归属数量比例分摊。仅支持 USDT 佣金，缺少可靠成交或币种时排除并告警。市场单参考下单前同环境报价，止损参考触发价。历史快照只保留权益时无法补算标记价路径。新快照压缩时保留持仓标记价及完整空仓同步边界。历史缺失版本、模式、倍数不套用当前设置。同步延迟可能导致最近记录暂缺。
 4. 股票只查询名单指定版本，跨版本日期也排除旧版。按市场、版本配对每日账本开盘成交，按结算盈亏还原平仓日复权尺度开仓均价，按每日持仓有效估值计算浮动区间。日内期权只用非估算的标的模拟，每股盈亏单位 USD，实际合约乘数、权利金及账户本金均未定义，净值和回撤留空。
@@ -32,6 +34,5 @@
 
 - 登录后 `GET /api/v1/performance/strategies` 获取 market 和 key，`GET /api/v1/performance?market=contract&key=perp_gk_exp_ccgk_early_8h_1x&environment=backtest&start=2026-01-01T00:00:00Z&end=2026-12-10T00:00:00Z` 获取只读结果。environment 可为 all、simulation、backtest、paper、live。可选 symbol 用完整代码，start/end 为带时区的左闭右开时间点。响应按环境、版本、开仓模式、运行期独立分组，比例为小数。分组为 groups，曲线为 curve，逐笔为 trades。
 - 研究程序可直接调用 `finance_analysis.performance.metrics.calculate(trades, base, start, end)`。接口采用日期和标的索引、空仓边界、查询上限和只读回测缓存。单独回测最多 1830 天，其他环境最多 366 天，均允许夏令时多一小时，最多 5,000 笔平仓，超限返回 422，不截断结果。表格先排序再分页。
-- 根目录运行 `uv run python scripts/export_performance.py /path/to/finance_discovery`，自动使用 FA 和研究环境重放 [2026-12-26 新策略](orthogonal-review-20261226.md)，回读四份股票和四份合约 CSV。历史导出独立使用研究解释器和 `legacy` 参数。运行时仅使用随包发布的 CSV 和 JSON。
-- 新策略详情的 `ew4_*` 为每个市场研究四策略等权组合，合约组合不含 SOXL。四项重合度摘要取涉及替换策略的五对比较中各项最大值。Jaccard 和买入重合度为比例，日收益相关系数直接显示，CAGR 和回撤单位为百分点。日均交易次数沿用各研究定义，A 股按已平仓数、美股按成交笔数、合约按完整交易计。
+- 在 FA 根目录运行 `uv run python -B scripts/export_performance.py /path/to/finance_discovery` 重放并更新 R3_11 的完整指标与 19 列已平仓 CSV。其余账本保持不变。历史导出入口使用 `legacy` 参数。运行时只读随包 CSV。
 - 聚焦验证用 `uv run pytest tests/performance tests/crypto_strategy -q`，前端在 web 目录运行 `pnpm exec vitest run src/pages/__tests__/PerformancePage.test.ts`。

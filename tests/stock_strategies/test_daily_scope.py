@@ -146,8 +146,7 @@ def test_custom_prices_do_not_mix_adjustments_or_fabricate_suspended_days():
 
 def test_custom_price_failure_only_blocks_dependent_strategy(repository):
     from finance_analysis.stock_strategies.registry import ACTIVE_STRATEGIES
-    from finance_analysis.stock_strategies.evolution import MACRO
-    from finance_analysis.stock_strategies.orthogonal import PB
+    from finance_analysis.stock_strategies.evolution import BARBELL, MACRO
 
     class Gaps(Repository):
         def daily_groups(self, codes, start, end):
@@ -160,10 +159,10 @@ def test_custom_price_failure_only_blocks_dependent_strategy(repository):
     loader = InputLoader(repository=Gaps(), resolver=SimpleNamespace(), market_data=provider)
     loader.freeze = lambda market: dict(universe(), nasdaq100=["B.US"])
     service = StockStrategyService(repository, loader, lock_factory=lock)
-    result = service.run("US", now=datetime(2026, 12, 29, 4, tzinfo=timezone.utc))
+    result = service.run("US", now=datetime(2026, 12, 23, 4, tzinfo=timezone.utc))
     assert provider.get_daily_bars.call_args.args[0] == ["XLE.US"]
     assert result["success"] == 3 and result["waiting"] == 1, result
-    spec = next(s for s in ACTIVE_STRATEGIES if s.family == PB)
+    spec = next(s for s in ACTIVE_STRATEGIES if s.family == BARBELL)
     assert set(custom_instruments(spec, {"positions": {}}, universe())) == set(MACRO)
     assert "XLE.US" in repository.latest(spec, "US")[1]["reason"]
 

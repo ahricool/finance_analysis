@@ -24,7 +24,6 @@ def panels(run, market, tmp):
     """Keep research imports and any JIT cache outside the read-only archive."""
     from finance_analysis.factors.evolution import KEYS, equities
     from finance_analysis.factors.perp_evolution import panels as hourly_panels
-
     from finance_analysis.factors import orthogonal
 
     evolution = run.parent / EVOLUTION / market.lower()
@@ -221,7 +220,7 @@ def metric(market, key, panel, dates, ix, h, stats, daily, pool):
         assert np.array_equal(daily.date.to_numpy(), dates[rows])
         col = "rank_ic" if market == "US" else "ic"
         assert np.isclose(daily[col].mean(), stats["rank_ic"], atol=1e-8)
-    size = 12 if market == "US" else 22
+    size = 10 if market == "US" else 22
     curve = [
         dict(day=dates[rows[i]], ic=number(track.iloc[i], 6), groups=[number(v, 7) for v in groups[i]])
         for i in np.linspace(0, n - 1, min(n, size), dtype=int)
@@ -255,7 +254,6 @@ def export(run, market, panel):
     parquet = folder / "factor_daily.parquet"
     daily = pd.read_parquet(parquet).rename(columns={"signal_day": "date"})
     from finance_analysis.factors.evolution import KEYS
-
     from finance_analysis.factors import orthogonal
 
     digest = hashlib.sha256(

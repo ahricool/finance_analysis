@@ -9,12 +9,20 @@ from finance_analysis.interfaces.api.v1.schemas.factors import Record
 from finance_analysis.performance.service import catalog
 
 
-@pytest.mark.parametrize("market,count", [("CN", 31), ("US", 31), ("PERP", 23)])
+@pytest.mark.parametrize("market,count", [("CN", 31), ("US", 32), ("PERP", 24)])
 def test_frozen_record_and_prefixes(market, count):
     payload = files("finance_analysis.factors").joinpath(f"round_{market}.json").read_bytes()
     record = Record.model_validate_json(payload)
     assert len(payload) < 800000 and record.market == market
     result = record.result
+    required = {
+        "CN": {"neg_ret3", "neg_intra_20", "neg_ols_resid_10", "log_amihud_20", "omi_20", "neg_clv_5"},
+        "US": {"log_amihud_actual_20", "gap_up_drift_20", "pullback_dd20", "cat_surge_hold_20"},
+        "PERP": {"taker_ofi", "net_carry_sharpe", "crowd_pressure"},
+    }
+    assert required[market] <= set(record.plan.keys)
+    for factor in record.catalog:
+        assert tuple(factor.strategies) == REGISTRY[factor.key].strategies
     assert result.correlation.keys == record.plan.keys and len(result.items) == count
     assert all(len(b.ledger) > 100 and b.ledger[0].nav == 1 for b in result.benchmark.values())
     assert record.plan.horizons == ([1, 3, 5] if market == "PERP" else [1, 5, 10, 20])
@@ -43,6 +51,13 @@ def test_frozen_record_and_prefixes(market, count):
         assert set(REGISTRY[key].strategies) == {s for s in links if key in links[s]}
         engine.check(key, [1, 55, 160, 275, 480])
         assert engine.get(key).notna().any().any()
+    changed = {k: v.copy() for k, v in frames.items()}
+    for frame in changed.values():
+        if frame.dtypes.iloc[0] != bool:
+            frame.iloc[400:] *= 1.5
+    perturbed = Engine(market, changed)
+    for key in required[market]:
+        pd.testing.assert_frame_equal(engine.get(key).iloc[:400], perturbed.get(key).iloc[:400], check_exact=True)
     partial = Engine(market, {k: v.iloc[:275] for k, v in frames.items()})
     partial.batch(record.plan.keys)
     partial.append({k: v.iloc[275:] for k, v in frames.items()})

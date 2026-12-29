@@ -1,125 +1,51 @@
-# 2026-12-26 三市场正交策略复核
+# PR #625 三市场复核（2026-12-29）
 
-基线 `4f215ccc`，分支 `feat/orthogonal-3x4-strategies-20261226`。研究轮次为 [2026-12-26-orthogonal-high-cagr](https://data.ahri.cool/research/2026-12-26-orthogonal-high-cagr/)。本地对账使用同名冻结目录，未发布报告或变更线上账户。链接为规格指定地址。
+[研究报告](https://data.ahri.cool/research/2026-12-29-fa-metrics-high-cagr/) · [股票策略](stock-strategies.md) · [因子库](factor-library.md) · [绩效口径](strategy-performance.md)
 
-## 账户和版本
+## 现役名单
 
-| 市场 | 保留 | 转入历史 | 新增 |
+股票替换必须严格超过被替换者的同口径年化，最大回撤不超过 30%，未来扰动前缀差为零，独立重放误差小于 1e−7，并核对持仓和收益重合度。仅 A 股替换一套。
+
+| 市场 | 继续运行 | 新增 | 退役 |
 | --- | --- | --- | --- |
-| CN | H1、CN1_v2 | H2 | C2_P3_03 · `cn_capitulation_mr_s2` |
-| CN | 同上 | AA1_03 | C1_11 · `cn_mainboard10_lowvol_s2` |
-| US | M2、T1 | Y3_7 | P3S_04 · `us_non_ndx_gap_drift_s3` |
-| US | 同上 | AD1_6 | P2R_08 · `us_non_ndx_pullback_barbell_s5` |
-| PERP | AD402、T11、M01、Y107、SOXL_SQBOX | 无（合约改为仅新增不退役，突破 4 套限制） | P6A06 · `perp_crypto5_ofi_carry_12h_1x` |
-| PERP | 同上 | 无 | S4B05 · `perp_lead15_xs_rv_24h_1x` |
+| CN | H1 112.02%、H2 111.46%、CN1_v2 72.56% | R3_11 103.80% | AA1_03 73.38%，原账本保留 |
+| US | M2 116.43%、T1 103.00%、Y3_7 102.31%、AD1_6 102.03% | 无 | 无 |
+| PERP | AD402 704.94%、T11 679.54%、M01 601.65%、Y107 558.33%、SOXL_SQBOX | 无 | 无 |
 
-股票四新账户从 2026-12-26 起首个有效交易日独立空仓启动。原账户、历史定义和 CSV 保留。合约取消对 M01、Y107 的退役，改为仅新增 P6A06、S4B05（ACTIVE_CATALOG 开放全部 7 套活跃合约：AD402、T11、M01、Y107、P6A06、S4B05、SOXL_SQBOX）。无需迁移。已用基线模块比对全部 8 套原合约的配置、评估周期、杠杆参数、展示规则与元数据，含 SOXL_SQBOX，逐项一致。两份研究 JSON 原有记录均未改变。
+主板低波候选年化 35.91%，未超过 H2。美股非纳指方向累计测试 280 多组配置，US-R3_01 年化 78.15%，US-R3_25 年化 85.77%，没有一组超过 AD1_6 的 102.03%。原四套保留 15 年研究档案。
 
-## 规格文字和可执行参数
+永续仅允许新增，须超过 Y107 的 558.33%，回撤不超过 29.8%，主期与历史均零强平，并通过相位扰动和实际持仓独立性检查。R1–R5 共测试 212 组。P4A08 在 R4 年化 1,243.96%、最大回撤 −26.74%，但 R5 将决策时点推迟 4 小时后年化降至 119.98%，逐一排除品种时去掉 XAU 降至 127.11%，与 Y107 的实际重合也未过关。保留五套，模拟、Paper、Live 和合约账本均沿用主线。
 
-为复现冻结成交，以下两处使用实际生成账本的配置。若改用文字值，需要以新版本重跑研究。
+## R3_11 冻结结果
 
-- `us/pass2_refine.py` 中 P2R_08 的持有期限为 10 个交易日，建仓日计第 1 日。规格文字为 12 日。MA20 回升退出从持有第 4 日开始。
-- `perp/pass6_strategies.py` 中 P6A06 继承 `pass5_strategies.py` 的 P5A17。停滞退出为 4,320 分钟且浮盈低于 0.20R、尚未锁盈，2.8R 减仓 30%，4R 起追踪 1.90R。规格文字为 60 小时、2.6R、3.8R 和 1.85R。2.6R 在实际配置中为初始止损倍数。
+使用 3,800 只冻结 A 股，2022-10-10 至 2026-12-11 共 1,015 个交易日。起始 100 万元，单边 10 bp，单仓。年化按含首尾自然日和 365.25 天折算，Sharpe 用交易日收益样本标准差和 √252。相对 AA1_03 年化提高约 30.42 个百分点。
 
-## 冻结账本复核
+| 组合 | 年化 | 最大回撤 | Sharpe | Calmar |
+| --- | ---: | ---: | ---: | ---: |
+| R3_11 | 103.803587% | −25.189800% | 1.994526 | 4.120858 |
+| H1、H2、CN1_v2、R3_11 每日等权 | 105.268774% | −10.958321% | 2.982600 | 9.606286 |
 
-表内成交数包含买卖、合约分批成交。CSV 按平仓或部分平仓记一行，未平仓部分仍进入研究净值。两个误差列均为绝对值的最大值，成交不符按逐笔计数。
+- 期末净值 19,506,599.52 元。2022 至 2026 年分年收益依次为 +24.71%、+82.57%、+131.52%、+76.84%、+109.26%，首尾为部分年度。
+- 250 次买入，0 次 ETF 买入，249 次平仓，合计 499 笔成交。平均每天平仓 0.2453 次，平均持有 3.42 个自然日、2.26 个交易日。期末一笔未平仓，完整净值含该笔浮盈亏。
+- 与 H1、H2、CN1_v2 的同日持仓 Jaccard 均为 0，买入日期和代码同时相同的次数均为 0。日收益相关系数依次为 0.150744、0.134681、0.147704。四账户按日收益等权复合，保留原三套 ETF 腿，未另计组合再平衡费用。
+- U10 事后拒绝触板年化 72.59%，双向延迟到 T+2 为 33.70%（回撤 −44.79%），移除盈利贡献前五个代码后为 80.27%，单边 20 bp 为 80.83%。这些是压力测试。冻结成分、前复权、成交代理及已见样本限制仍在，不能当作独立样本外验证。
 
-| 研究 ID 与模式 | 日数 | 成交数 | CSV 行 | 净值或权益误差 | 现金或钱包误差 | 成交不符 | 小时分误差 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| C2_P3_03 | 1,015 | 988 | 493 | 0 | 0 | 0 | — |
-| C1_11 | 1,015 | 254 | 127 | 0 | 0 | 0 | — |
-| P3S_04 | 1,048 | 224 | 112 | 0 | 0 | 0 | — |
-| P2R_08 | 1,048 | 1,023 | 511 | 0 | 0 | 0 | — |
-| P6A06 固定 1× | 343 | 250 | 135 | 0 | 0 | 0 | 0 |
-| P6A06 灵活 | 343 | 250 | 135 | 0 | 0 | 0 | 0 |
-| S4B05 固定 1× | 343 | 637 | 338 | 0 | 0 | 0 | 0 |
-| S4B05 灵活 | 343 | 642 | 341 | 0 | 0 | 0 | 0 |
+### ADV20 口径冲突
 
-- 股票由研究脚本提供冻结行情、交易日、基准、ATR 及均线等输入，FA 计算因子、排序、门控和进出场，逐日调用 `engine.advance`。逐笔比对信号日、成交日、方向、代码、价、量、费用和中英文原因映射。另核对 A 股每日持股数量、美股 5,985 行持仓明细以及已平仓损益。净值和现金阈值为 1e−7。两套 A 股分别买入 495、127 次。
-- 合约每套逐点核对 9,343 个小时的入场分、留仓分和风险单位，覆盖 5 和 15 个合约。导出器从 FA 读取运行参数、合约顺序和簇编号，与冻结配置核对后，将 FA 分值传给研究 `simulate_p5`。逐模式重放 492,900 根分钟线，逐笔对照时间、合约、有符号数量、价格、原因和杠杆，逐日对照权益和钱包。最后一个 UTC 日止于 2026-12-09 07:00。所有 CSV 按双精度回读比对。
-- 验证范围为冻结数据和离线撮合。在线股票按当时同步池及可用日线运行。合约运行时通过合成行情测到模拟组合发布，未在交易所发送指令，未用线上 Trader 独立重放全年。实时滑点、费用、资金费、缺失行情、手数精度和账户权益均可能造成差异。滚动回撤按模型权益的分钟观察值计算，灵活实户权益与模型可不同。沿用冻结 `bt_bph` 的实际分钟根数，分别为 192/576 和 144/432 分钟两档，短窗回撤低于 2% 满 96 或 72 根后才可恢复。
-- 因子库新增 CN 8、US 5、PERP 4 项，含基础动量、反转及与旧估算分离的美股成交额口径。三份记录分别为 31、31、23 项。前缀及增量测试验证未来输入不会改变此前结果。原训练和验证区间已见，静态成分存在幸存者偏差。
+规格写了信号日 t 和 t−1 均达 1 亿元。冻结研究在 `cn_r2/run_cn_r2.py::simulate` 中检查信号日 k 和成交前一日 i−1，正常次开盘成交时 k = i−1 = t。为与 R3_11 逐笔一致，FA 按实际冻结代码使用 t 日已知的 ADV20，开盘不引用当日成交额。
 
-## 完整净值统计
+对照重放在排名后额外要求 t−1 达标，原 250 笔买入有 19 笔不满足，成交总数变为 501，年化 89.116057%，最大回撤 −23.719538%。该变体未进入现役或主账本。
 
-CAGR 和最大回撤单位为百分比。合约持有天数与日均交易次数按冻结灵活模式摘要列示，固定行不借用灵活模式的统计。A 股日均以平仓计，美股以成交计，合约以完整交易计。
+## 可复现核对
 
-| ID 与模式 | CAGR | 最大回撤 | Sharpe | Calmar | 平均持有天数 | 日均交易 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| C2_P3_03 | 82.11 | −20.10 | 2.036 | 4.085 | 3.48 | 0.486 |
-| C1_11 | 35.91 | −17.61 | 1.646 | 2.040 | 10.40 | 0.125 |
-| P3S_04 | 42.54 | −23.82 | 1.297 | 1.786 | 23.12 | 0.214 |
-| P2R_08 | 43.42 | −19.93 | 1.541 | 2.179 | 6.64 | 0.976 |
-| P6A06 灵活 | 249.62 | −29.23 | 2.346 | 8.540 | 1.90 | 0.336 |
-| P6A06 固定 | 49.69 | −18.93 | 2.096 | 2.624 | — | — |
-| S4B05 灵活 | 199.92 | −29.32 | 2.074 | 6.819 | 2.70 | 0.879 |
-| S4B05 固定 | 51.74 | −9.99 | 2.290 | 5.178 | — | — |
-
-## 四策略等权组合与重合度
-
-合约等权组合只含 AD402、T11、P6A06、S4B05。取涉及新策略的五对比较各列最大值，双在仓列只含双方均持仓的日期。各列最大值可以来自不同策略对。
-
-| 市场 | CAGR | 最大回撤 | Sharpe | Calmar | 日持仓 Jaccard | 双在仓 Jaccard | 同日买入重合 | 日收益相关 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| CN | 77.86% | −8.76% | 3.176 | 8.884 | 0.049% | 0.153% | 0% | 0.2125 |
-| US | 77.57% | −13.69% | 2.377 | 5.668 | 3.338% | 4.159% | 6.731% | 0.5191 |
-| PERP | 479.46% | −16.34% | 4.141 | 29.340 | 10.000% | 17.449% | 12.644% | 0.3450 |
-
-C1_11 的 T+2 和剔除前五笔年化为 12.53% 与 12.95%，研究 `promotion_checks` 两项为 false。P2R_08 的 15 年年化仅 3.50%。原有 T11 与 AD402 双在仓 Jaccard 为 20.89%，超过 20% 参考线，按研究约定单列。保留用户指定阵容，这些结果限制对稳健性及去同质化的解读。
-
-## 复现
-
-从 FA 根目录执行，指定的研究目录需有冻结脚本、行情、账本和原研究解释器。绩效导出默认只更新六套新策略。
+在 FA 根目录执行，研究目录只读。
 
 ```bash
 R=/Volumes/Twinkle/code/finance_discovery
-"$R/.research-venv/bin/python" -B scripts/export_factors.py "$R" CN US PERP
-uv run python -B scripts/export_performance.py "$R"
+uv run python -B scripts/orthogonal_replay.py "$R"
+"$R/.research-venv/bin/python" -B scripts/export_factors.py "$R" US PERP CN
 ```
 
-## 测试回执
+重放只复用冻结行情加载器，FA 自算截面评分、门控、计划、成交、持仓及净值。校验 `cn_r3/summary.json` 记录的账本 SHA-256 后，逐字段比较 `winners_ledgers.json.gz` 中 R3_11 的成交日期、信号日、方向、代码、腿、数量、价格、金额、费用、成交后现金及原因，再比较每日持仓、持仓市值、现金和净值。实测 499 笔零差异，现金和净值最大绝对误差 0.0 元。研究 `audit.json` 三个截止日的未来行情扰动前缀差均为 0。FA 的因子与策略测试另行检查截断和未来值扰动。
 
-| 检查 | 实测 |
-| --- | --- |
-| `uv run pytest -q tests/factors tests/performance tests/stock_strategies tests/crypto_strategy` | 独立临时 PostgreSQL 16.15，624 通过，38 条警告，无跳过，24.08 秒 |
-| `pnpm --dir web run lint` | 通过 |
-| `pnpm --dir web exec vue-tsc --noEmit` | 通过 |
-| `pnpm --dir web run test` | 184 个文件，1,233 项通过，90.80 秒。jsdom 有 Canvas 提示 |
-| `uv run ./scripts/ci_gate.sh flake8` | 通过。额外按相同的 E9、F63、F7、F82 检查 src、tests 和三个导出与重放脚本也通过 |
-| `uv run flake8` | 未通过，退出码 1。基线 192,837 条，最终 193,023 条 |
-| `git diff --check` | 通过 |
-
-裸跑 flake8 在两次检查中均扫描了 `.venv` 并产生 167,518 条诊断。其余文件从 25,319 条变为 25,505 条，79 列 E501 净增 193 条，E231 减少 7 条。按仓库约定的 120 列检查全部改动 Python 文件，新增文件和改动行共 0 条，原有未动行仍有 75 条。未改写全仓检查规则或批量排版无关代码。
-
-数据库测试使用独立容器，将 `QUANT_TEST_DATABASE_URL`、`STOCK_STRATEGY_TEST_POSTGRES_URL`、`TEST_POSTGRES_URL` 指向同一临时测试库。测试结束已删除该容器，确认本机 59764 端口无监听。
-
-## 改动清单
-
-共 69 个文件，修改 53 个，新增 16 个。目录均相对本工作树根目录。
-
-| 目录 | 修改 | 新增 |
-| --- | --- | --- |
-| `.` | `AGENTS.md` | — |
-| `docs` | `binance-live-trade.md`、`binance-paper-trade.md`、`factor-library.md`、`stock-strategies.md`、`strategy-performance.md` | `orthogonal-review-20261226.md` |
-| `scripts` | `export_factors.py`、`export_performance.py` | `orthogonal_replay.py` |
-| `src/finance_analysis` | `AGENTS.md` | — |
-| `src/finance_analysis/crypto_strategy` | `catalog.py`、`commands.py`、`evolution.py`、`execution.py`、`protection.py`、`research_v2.json`、`simulation.py` | `orthogonal.py` |
-| `src/finance_analysis/factors` | `evolution.py`、`high_cagr.py`、`registry.py`、`round_CN.json`、`round_PERP.json`、`round_US.json` | `orthogonal.py` |
-| `src/finance_analysis/interfaces/api/v1/schemas` | `stock_strategies.py` | — |
-| `src/finance_analysis/paper_trade/strategies` | `fa_core_multiscale.py` | — |
-| `src/finance_analysis/performance` | `backtest.py`、`research.json` | — |
-| `src/finance_analysis/performance/ledgers` | — | `CN-cn_capitulation_mr_s2-fixed.csv`、`CN-cn_mainboard10_lowvol_s2-fixed.csv`、`US-us_non_ndx_gap_drift_s3-fixed.csv`、`US-us_non_ndx_pullback_barbell_s5-fixed.csv`、`perp_crypto5_ofi_carry_12h_1x-fixed.csv`、`perp_crypto5_ofi_carry_12h_1x-flexible.csv`、`perp_lead15_xs_rv_24h_1x-fixed.csv`、`perp_lead15_xs_rv_24h_1x-flexible.csv` |
-| `src/finance_analysis/stock_strategies` | `engine.py`、`evolution.py`、`features.py`、`registry.py`、`service.py`、`signals.py` | `orthogonal.py` |
-| `tests/crypto_strategy` | `test_evolution.py`、`test_fa_core_strategies.py`、`test_flexible_leverage.py`、`test_locked_exits.py`、`test_strategy_metadata_rules.py` | `test_orthogonal.py` |
-| `tests/factors` | `test_archive.py`、`test_high_cagr.py`、`test_lab.py` | — |
-| `tests/performance` | `test_performance.py` | — |
-| `tests/stock_strategies` | `test_cn_raw.py`、`test_daily_scope.py`、`test_evolution.py`、`test_locked_round.py`、`test_service_api.py` | `test_orthogonal.py` |
-| `web/src/api` | `cryptoStrategy.ts`、`stockStrategies.ts` | — |
-| `web/src/components/crypto-strategy` | `SimulationDetail.vue` | — |
-| `web/src/components/performance` | `display.ts` | — |
-| `web/src/components/performance/__tests__` | — | `orthogonal.test.ts` |
-| `web/src/components/stock-strategies` | `PositionsPlan.vue` | — |
-| `web/src/components/stock-strategies/__tests__` | `PositionsPlan.test.ts` | — |
-| `web/src/utils` | `strategyResearch.ts` | — |
+`scripts/export_performance.py "$R"` 默认执行相同核对，仅导出 R3_11 的 249 笔已平仓 CSV 及研究指标。独立模拟从 2026-12-29 起空仓观察，不导入历史收益。

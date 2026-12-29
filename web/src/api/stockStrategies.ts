@@ -24,7 +24,7 @@ export interface Strategy {
   rules: { key?: string; label: string; text: string }[];
 }
 export type Leg = 'stock' | 'force' | 'park';
-export interface Candidate { target?: number | null; leg?: Leg | null; scoreLabel?: string | null; code: string; name: string; score: number; atr: number; type: string; signalClose: number }
+export interface Candidate { leg?: Leg | null; scoreLabel?: string | null; code: string; name: string; score: number; atr: number; type: string; signalClose: number }
 export interface Plan {
   market?: {
     target?: number | null; score: number; regime: string; weakDays: number;
