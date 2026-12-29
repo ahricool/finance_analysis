@@ -115,12 +115,18 @@ def test_api_isolation_read_only_and_asof(store, monkeypatch):
     monkeypatch.setattr(api, "submit", submitted)
     statements = []
     sa.event.listen(db, "before_cursor_execute", lambda c, cur, sql, *_: statements.append(sql))
-    assert len(client.get("/overview").json()["items"]) == 8
+    items = client.get("/overview").json()["items"]
+    assert len(items) == 8 and all("periods" not in item for item in items)
     assert len(statements) == 1
     base = "/pairs/cn_star_chinext_div"
     for url in ("", "/events", "/series", "/performance"):
         r = client.get(base + url, params={"as_of": "2025-05-08"})
         assert r.status_code == 200 and "2025-05-09" not in r.text
+        if not url:
+            detail = r.json()
+            assert [leg["style_name"] for leg in detail["legs"]] == ["双创50", "中证红利"]
+            assert detail["periods"][0]["end"] == "2025-05-08"
+            assert detail["periods"][0]["days"] == 2
     assert all(sql.startswith("SELECT") for sql in statements) and not submitted.called
     body = dict(market="CN", a="588300.SH", b="515080.SH", name="个人", rule="fixed", lower=0.9, upper=1.1)
     assert client.patch(base, json=body).status_code == 404
@@ -181,6 +187,7 @@ def test_inbox_only_dedup_and_effective_date(store, monkeypatch):
             )
     notification.persist.assert_called_once()
     assert notification.persist.call_args.kwargs["uid"] == 1
+    assert "模拟转入创业板指" in notification.persist.call_args.args[0]
     notification.send.assert_not_called()
 
 

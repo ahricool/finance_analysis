@@ -3,9 +3,9 @@
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
-from finance_analysis.style_ratios.catalog import HISTORY_START
+from finance_analysis.style_ratios.catalog import HISTORY_START, STYLE_NAMES
 
 Market = Literal["CN", "US"]
 Rule = Literal["fixed", "reverse", "momentum", "trend", "staged"]
@@ -79,6 +79,11 @@ class Leg(BaseModel):
     first: date | None
     last: date | None
     gaps: int
+
+    @computed_field
+    @property
+    def style_name(self) -> str:
+        return STYLE_NAMES.get(self.code) or f"{self.code} - {self.name or '名称暂缺'}"
 
 
 class Point(BaseModel):
@@ -194,8 +199,22 @@ class Series(BaseModel):
     events: list[Event]
 
 
+class HoldingPeriod(BaseModel):
+    side: Literal["A", "B", "cash", "equal"]
+    start: date
+    end: date
+    days: int
+    ongoing: bool
+    gap: bool
+    total: float | None
+    opposite: float | None
+    excess: float | None
+    drawdown: float | None
+
+
 class Detail(Card, Events, Series):
     stats: Stats
+    periods: list[HoldingPeriod]
 
 
 class Metric(Stats):

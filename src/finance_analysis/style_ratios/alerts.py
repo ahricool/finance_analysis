@@ -11,8 +11,7 @@ from finance_analysis.market_review.trading_calendar import get_market_session_c
 from finance_analysis.notification.categories import MessageType
 from finance_analysis.notification.service import get_notification_service
 
-from .catalog import NAMES, VERSION
-from .signals import ACTIONS
+from .catalog import NAMES, STYLE_NAMES, VERSION
 
 
 def notify(pair, events, end):
@@ -41,14 +40,23 @@ def notify(pair, events, end):
                     s.rollback()
                     continue
                 url = f"/market/style-ratios?market={pair.market}&pair={pair.key}&rule={pref.rule}"
-                legs = " / ".join(
+                identities = [
                     f"{c} - {pair.config.get('names', {}).get(c) or NAMES.get(c) or '名称暂缺'}"
                     for c in pair.config["signals"]
-                )
+                ]
+                legs = " / ".join(identities)
+                a, b = (STYLE_NAMES.get(c) or label for c, label in zip(pair.config["signals"], identities))
+                actions = {
+                    "A": f"转入{a}",
+                    "B": f"转入{b}",
+                    "start": f"开始定投{a}",
+                    "stop": "停投",
+                    "half": f"减半{a}",
+                }
                 text = (
                     f"{legs}\n"
                     f"{end} 归一化比值 {e['ratio']:.6f}，上下轨 {e['upper']:.6f} / {e['lower']:.6f}。"
-                    f"{e['reason']}，下一交易日模拟{ACTIONS[e['action']]}。\n[查看风格比值]({url})"
+                    f"{e['reason']}，下一交易日模拟{actions[e['action']]}。\n[查看风格比值]({url})"
                 )
                 if (
                     get_notification_service().persist(

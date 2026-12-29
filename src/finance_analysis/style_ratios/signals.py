@@ -2,8 +2,6 @@
 
 from .indicators import bounds
 
-ACTIONS = {"A": "转入 A", "B": "转入 B", "start": "开始定投 A", "stop": "停投", "half": "减半 A"}
-
 
 def candidates(rule, side, lo, hi, stop):
     if rule == "staged":

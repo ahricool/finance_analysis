@@ -5,19 +5,11 @@ export const labels: Record<string, string> = {
   momentum: '分位顺势',
   trend: '均线趋势',
   staged: '分批定投',
-  hold_a: '单持 A',
-  hold_b: '单持 B',
   equal: '初始各半',
-};
-export const actions: Record<string, string> = {
-  A: '转入 A',
-  B: '转入 B',
-  start: '开始定投 A',
-  stop: '停止定投',
-  half: '减半 A',
 };
 export type Value = number | null;
 export interface Leg {
+  styleName: string;
   code: string;
   name: string;
   source: string;
@@ -128,7 +120,24 @@ export interface Stats {
   buys: number;
   weights: number[] | null;
 }
+export interface HoldingPeriod {
+  side: 'A' | 'B' | 'cash' | 'equal';
+  start: string;
+  end: string;
+  days: number;
+  ongoing: boolean;
+  gap: boolean;
+  total: Value;
+  opposite: Value;
+  excess: Value;
+  drawdown: Value;
+}
+export interface ChartFocus {
+  start: string;
+  end?: string;
+}
 export interface Detail extends Card {
+  periods: HoldingPeriod[];
   points: Point[];
   events: Signal[];
   groups: Group[];
@@ -168,8 +177,6 @@ export interface Edit {
 }
 export const num = (v?: Value, precision = 4) => (v == null ? '—' : v.toFixed(precision));
 export const pct = (v?: Value, suffix = '%') => (v == null ? '—' : (v > 0 ? '+' : '') + (100 * v).toFixed(2) + suffix);
-export const weights = (w?: number[] | null) =>
-  w ? w.map((v, i) => ['A', 'B', '现金'][i] + ' ' + (100 * v).toFixed(1) + '%').join(' · ') : '无可用估值';
 export const tone = (v?: Value) => (v && v > 0 ? 'text-market-up' : v && v < 0 ? 'text-market-down' : '');
 export const identity = (leg: Leg) => leg.code + ' - ' + leg.name;
 export const options = (keys: string[]) => keys.map((value) => ({ value, label: labels[value] || value }));

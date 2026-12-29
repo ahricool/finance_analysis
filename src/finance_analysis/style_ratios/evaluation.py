@@ -52,7 +52,7 @@ def evaluate(events, days, prices):
     ]
 
 
-def simulate(rows, events, prices, rule):
+def simulate(rows, events, prices, rule, *, entries=None):
     staged = rule == "staged"
     plans = {e["planned"]: e for e in events}
     cash = 1.0
@@ -99,6 +99,8 @@ def simulate(rows, events, prices, rule):
             else:
                 event.update(executed=day, status="已模拟")
                 if action in ("start", "A", "B"):
+                    if entries is not None:
+                        entries[i] = ("B" if action == "B" else "A", cash + a * x + b * y)
                     switches += 1
                     if last_switch is not None:
                         spans.append(i - last_switch)

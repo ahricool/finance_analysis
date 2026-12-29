@@ -5,7 +5,8 @@ import { useStyleRatios } from '@/composables/useStyleRatios';
 import { useAuth } from '@/composables/useAuth';
 import { tasksApi } from '@/api/tasks';
 import { ratios } from '@/api/styleRatios';
-import { actions, labels, num, pct, tone, weights, options, type Card, type Edit } from '@/types/styleRatios';
+import { ratioLabels } from '@/utils/styleRatioLabels';
+import { labels, num, pct, tone, type ChartFocus, options, type Card, type Edit } from '@/types/styleRatios';
 import { formatDateTime } from '@/utils/format';
 import PageHeader from '@/components/layout/PageHeader.vue';
 import AppConfirmDialog from '@/components/app/AppConfirmDialog.vue';
@@ -45,7 +46,7 @@ const busy = ref(false),
   maintenance = ref(false);
 const mode = ref('ratio'),
   tab = ref('信号记录'),
-  focus = ref(''),
+  focus = ref<ChartFocus>(),
   top = ref<HTMLElement>();
 const from = ref(''),
   to = ref(''),
@@ -88,16 +89,9 @@ const previous = computed(() =>
     .reverse()
     .find((e) => e.action === p.value?.direction && e.day !== p.value?.day),
 );
-const explanations: Record<string, string> = {
-  reverse: '低于前 252 日 P20 转 A，高于 P80 转 B。',
-  momentum: '高于前 252 日 P80 转 A，低于 P20 转 B。',
-  trend: '高于前 120 日均值的 102% 转 A，低于 98% 转 B。',
-  fixed: '低于下轨转 A，高于上轨转 B。',
-  staged:
-    '低于下轨启动 500 份定投，高于停投线后停投，高于上轨减半，随后低于上轨转 B。各阶段均须连续确认，未触发退出可能长期持有。',
-};
+const names = computed(() => ratioLabels(detail.value?.legs || [], rule.value));
 watch([mode, tab], () => {
-  compare.value = mode.value === 'nav' || tab.value !== '信号记录';
+  compare.value = mode.value === 'nav' || ['策略对比', '参数敏感性'].includes(tab.value);
 });
 watch(market, () => {
   editor.value = undefined;
@@ -106,13 +100,10 @@ watch(market, () => {
   deleting.value = false;
   from.value = to.value = '';
 });
-watch(
-  () => selected.value?.key,
-  () => {
-    focus.value = '';
-    editor.value = undefined;
-  },
-);
+watch([() => selected.value?.key, rule, date], () => {
+  focus.value = undefined;
+  editor.value = undefined;
+});
 async function act(fn: () => Promise<void>) {
   if (busy.value) return;
   const originalMarket = market.value;
@@ -167,12 +158,11 @@ function run(key?: string) {
 function scroll() {
   top.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
-async function locate(day: string) {
+async function locate(day: string, end?: string) {
   mode.value = 'ratio';
-  focus.value = '';
+  focus.value = { start: day, end };
   await nextTick();
-  focus.value = day;
-  scroll();
+  top.value?.querySelector('[data-ratio-chart]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 </script>
 <template>
@@ -396,7 +386,7 @@ async function locate(day: string) {
             1 / 3 / 5 年位置 · {{ [p.rank1, p.rank3, p.rank5].map((v) => pct(v).replace('+', '')).join(' / ') }}
           </div>
           <div class="space-y-1.5 rounded-lg bg-muted/60 p-3 text-xs leading-relaxed">
-            <p>{{ explanations[rule] }}相等、回到区间或缺数时，确认重新计数。</p>
+            <p>{{ names.explain }}相等、回到区间或缺数时，确认重新计数。</p>
             <template v-if="p">
               <p>
                 下轨 {{ num(p.lower) }} · 上轨 {{ num(p.upper) }}
@@ -407,22 +397,22 @@ async function locate(day: string) {
               </p>
               <p v-else-if="p.stage === '待执行'">
                 已连续 {{ p.progress }} 日{{ p.reason }}，计划
-                {{ detail.events.at(-1)?.planned || '下一交易日' }} 收盘模拟{{ actions[p.direction || ''] }}。
+                {{ detail.events.at(-1)?.planned || '下一交易日' }} 收盘模拟{{ names.actions[p.direction || ''] }}。
               </p>
               <p v-else-if="p.progress">
                 连续 {{ p.progress }} / {{ detail.config.confirm }} 日{{ p.reason }}，还需 {{ p.remaining }} 日确认{{
-                  actions[p.direction || '']
+                  names.actions[p.direction || '']
                 }}。
               </p>
               <p v-else>
-                模拟{{ actions[p.direction || ''] }}需{{ p.reason }}。距观察线还需{{
+                模拟{{ names.actions[p.direction || ''] }}需{{ p.reason }}。距观察线还需{{
                   (p.distance ?? 0) > 0 ? '上涨' : '下跌'
                 }}
                 {{ pct(p.distancePct) }}（差 {{ num(p.distance) }}），严格越线 {{ detail.config.confirm }} 日确认。
               </p>
-              <p>模拟 · {{ weights(p.weights) }}</p>
+              <p>模拟 · {{ names.weights(p.weights) }}</p>
               <p v-if="detail.events.length">
-                最近信号 {{ detail.events.at(-1)?.day }} · {{ actions[detail.events.at(-1)?.action || ''] }}
+                最近信号 {{ detail.events.at(-1)?.day }} · {{ names.actions[detail.events.at(-1)?.action || ''] }}
               </p>
               <button
                 v-if="previous"
@@ -451,7 +441,7 @@ async function locate(day: string) {
             :key="l.code"
             class="flex items-center gap-2 text-xs"
           >
-            <span class="font-semibold text-muted-foreground">{{ i ? 'B' : 'A' }}</span><StockLink
+            <span class="font-semibold text-muted-foreground">{{ i ? '分母' : '分子' }}</span><StockLink
               :code="l.code"
               :name="l.name"
             />
@@ -481,8 +471,8 @@ async function locate(day: string) {
         </summary>
         <p>{{ detail.config.description }} 相对走强也可能两边都亏损，不能据此判断资金流入或估值。</p>
         <p>
-          ETF 前复权收盘价 A ÷ B，再除以共同首日的 A ÷ B。动态线使用当日前完整交易日，位置用前 252 / 756 / 1260
-          日不高于当前值的比例。距离为观察线 ÷ 当前比值 − 1。缺口不填充。
+          分子 ETF 前复权收盘价除以分母收盘价，再除以共同首日的价格比。动态线使用当日前完整交易日，位置用前 252 / 756 /
+          1260 日不高于当前值的比例。距离为观察线 ÷ 当前比值 − 1。缺口不填充。
         </p>
         <p>
           原始价格比 {{ num(p?.raw, 8) }} · 归一化 {{ num(p?.ratio, 8) }} · 下轨 {{ num(p?.lower, 8) }} · 上轨

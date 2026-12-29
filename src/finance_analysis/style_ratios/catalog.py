@@ -89,3 +89,34 @@ def definition(market, a, b, name, category, rule, lower=None, upper=None, confi
 PRESETS = {f"cn_{key}": definition("CN", *args) for key, *args in CN}
 PRESETS.update({f"us_{a}_{b}".lower(): definition("US", a + ".US", b + ".US", *args) for a, b, *args in US})
 LONG_HISTORY = frozenset(c for p in PRESETS.values() for c in p["proxies"])
+
+# Compact exposure labels for rule text. Never infer the legs from a user-editable pair name.
+STYLE_NAMES = {
+    "588300.SH": "双创50",
+    "515080.SH": "中证红利",
+    "159915.SZ": "创业板指",
+    "588000.SH": "科创50",
+    "512100.SH": "中证1000",
+    "510300.SH": "沪深300",
+    "510500.SH": "中证500",
+    "510050.SH": "上证50",
+    "562310.SH": "沪深300成长",
+    "560330.SH": "沪深300价值",
+    "QQQ.US": "纳指100",
+    "SCHD.US": "美国股息股",
+    "IWF.US": "罗素1000成长",
+    "IWD.US": "罗素1000价值",
+    "IWM.US": "罗素2000",
+    "SPY.US": "标普500",
+    "RSP.US": "标普500等权",
+    "SMH.US": "半导体",
+    "XLY.US": "可选消费",
+    "XLP.US": "必需消费",
+    "GLD.US": "黄金",
+    "TLT.US": "长期美债",
+    "HYG.US": "高收益债",
+    "IEF.US": "中期美债",
+    "SPHB.US": "高贝塔",
+    "SPLV.US": "低波动",
+    "MTUM.US": "美股动量",
+}

@@ -7,7 +7,8 @@ import StockLink from '@/components/stocks/StockLink.vue';
 import SortableTableHeader from '@/components/stocks/SortableTableHeader.vue';
 import BilingualLabel from '@/components/app/BilingualLabel.vue';
 import { useTableSort, sortField } from '@/composables/useTableSort';
-import { num, pct, tone, options, identity, actions, type Card, type Value } from '@/types/styleRatios';
+import { num, pct, tone, options, identity, type Card, type Value } from '@/types/styleRatios';
+import { ratioLabels } from '@/utils/styleRatioLabels';
 const props = defineProps<{ cards: Card[]; selected: string }>();
 defineEmits<{ choose: [key: string]; favorite: [card: Card] }>();
 const search = ref(''),
@@ -26,9 +27,21 @@ const filtered = computed(() =>
       [c.config.name, ...c.legs.map(identity)].join(' ').toLowerCase().includes(search.value.trim().toLowerCase()),
   ),
 );
+function nextAction(card: Card) {
+  const direction = card.current?.direction;
+  return direction && !card.issue ? ratioLabels(card.legs, card.rule).actions[direction] : null;
+}
+function position(card: Card) {
+  const w = card.current?.weights;
+  if (!w) return '—';
+  const names = ratioLabels(card.legs, card.rule);
+  if (w[0] && w[1]) return '初始各半';
+  if (!w[0] && !w[1]) return '现金';
+  return (w[0] ? names.a : names.b) + (w[2] ? ' + 现金' : '');
+}
 const sort = useTableSort(
   () => filtered.value,
-  (c, k) => (k === 'stage' ? statuses.indexOf(state(c)) : sortField(c, k)),
+  (c, k) => (k === 'next' ? nextAction(c) : k === 'stage' ? statuses.indexOf(state(c)) : sortField(c, k)),
 );
 const columns = [
   ['config.name', '组合'],
@@ -39,7 +52,8 @@ const columns = [
   ['current.rank5', '5 年'],
   ['current.lower', '下轨'],
   ['current.upper', '上轨'],
-  ['stage', '状态'],
+  ['stage', '状态与模拟持仓'],
+  ['next', '下一观察动作'],
   ['current.progress', '确认'],
   ['actual', '数据日'],
 ];
@@ -161,7 +175,13 @@ function path(values: Value[]) {
             </td>
             <td>{{ num(c.current?.lower) }}</td>
             <td>{{ num(c.current?.upper) }}</td>
-            <td>{{ state(c) }} · {{ actions[c.current?.direction || ''] || '—' }}</td>
+            <td>
+              {{ state(c) }}
+              <div class="text-muted-foreground">
+                {{ position(c) }}
+              </div>
+            </td>
+            <td>{{ nextAction(c) || '—' }}</td>
             <td>{{ c.current?.progress ?? '—' }} / {{ c.config.confirm }}</td>
             <td>{{ c.actual || '—' }}</td>
           </tr>
