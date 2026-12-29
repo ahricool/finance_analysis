@@ -19,7 +19,7 @@ from finance_analysis.integrations.market_data.config import (
 from finance_analysis.integrations.market_data.models import BatchBarResult
 from finance_analysis.integrations.market_data.service import MarketDataService
 from finance_analysis.market_review.trading_calendar import get_completed_trading_days, get_trading_days_between
-
+from finance_analysis.style_ratios.catalog import HISTORY_START, LONG_HISTORY
 from finance_analysis.tasks.lifecycle import _redact_error_text
 
 from .models import DailyResult, SymbolResult, normalize_sync_mode
@@ -232,6 +232,21 @@ class MarketDataSyncService:
         start = end - timedelta(days=natural_days - 1)
         return get_trading_days_between(self.market.lower(), start, end)
 
+    def _extended_days(self, symbols):
+        end = get_completed_trading_days(self.market.lower(), 1, self.now)[0]
+        start = min(HISTORY_START, end - timedelta(days=self.config.market_data_initial_daily_days - 1))
+        earliest = self.stock_repository.earliest_daily_date(s.id for s in symbols if s.code in LONG_HISTORY)
+        return get_trading_days_between(self.market.lower(), min(start, earliest or start), end)
+
+    @daily_batch_scope()
+    def maintain_history(self, codes: set[str]) -> dict[str, DailyResult]:
+        """Explicit full maintenance for preset legs only, including all adjustment anchors."""
+        symbols = [s for s in self.load_scope() if s.code in codes & LONG_HISTORY]
+        days = self._refresh_days(self.config.market_data_initial_daily_days)
+        return self._sync_daily_batch_groups(
+            symbols, {s.code: days for s in symbols}, replace_history=True, max_batch_size=20,
+        )
+
     def _sync_daily(self, symbol: Any, requested_days: list[date]) -> DailyResult:
         try:
             routed = self.market_data.get_daily_bars(
@@ -258,6 +273,13 @@ class MarketDataSyncService:
         replace_history: bool | None = None,
     ) -> dict[str, DailyResult]:
         groups: dict[tuple[date, date], list[Any]] = defaultdict(list)
+        replace = getattr(self, "sync_mode", "incremental") == "full" if replace_history is None else replace_history
+        if replace and any(s.code in LONG_HISTORY for s in symbols):
+            extended = self._extended_days(symbols)
+            daily_days_by_code = {
+                code: extended if code in LONG_HISTORY and min(days) > extended[0] else days
+                for code, days in daily_days_by_code.items()
+            }
         for symbol in symbols:
             requested_days = daily_days_by_code[symbol.code]
             groups[(min(requested_days), max(requested_days))].append(symbol)
@@ -270,9 +292,6 @@ class MarketDataSyncService:
 
         results: dict[str, DailyResult] = {}
         automatic_full_symbols: list[Any] = []
-        replace_fetched_history = (
-            getattr(self, "sync_mode", "incremental") == "full" if replace_history is None else replace_history
-        )
         batches = [
             (window, members[offset : offset + (max_batch_size or len(members))])
             for window, members in groups.items()
@@ -305,7 +324,7 @@ class MarketDataSyncService:
                     end_date,
                 )
                 routed = BatchBarResult(failed_symbols={code: str(exc) or type(exc).__name__ for code in codes})
-            if self.market == "US" and not replace_fetched_history:
+            if self.market == "US" and not replace:
                 routed = self._recover_us_daily_gaps(
                     routed,
                     {symbol.code: daily_days_by_code[symbol.code] for symbol in grouped_symbols},
@@ -315,6 +334,7 @@ class MarketDataSyncService:
                 requested_days = daily_days_by_code[symbol.code]
                 is_incremental_window = bool(
                     full_days
+                    and not replace
                     and self.sync_mode == "incremental"
                     and (min(requested_days), max(requested_days)) != (min(full_days), max(full_days))
                 )
@@ -330,33 +350,17 @@ class MarketDataSyncService:
                     symbol,
                     requested_days,
                     routed,
-                    replace_history=replace_fetched_history,
+                    replace_history=replace,
                 )
 
-        for offset in range(0, len(automatic_full_symbols), max_batch_size or max(1, len(automatic_full_symbols))):
-            if not full_days:
-                break
-            full_symbols = automatic_full_symbols[offset : offset + (max_batch_size or len(automatic_full_symbols))]
-            codes = [symbol.code for symbol in full_symbols]
-            try:
-                routed = self.market_data.get_daily_bars(
-                    codes,
-                    min(full_days),
-                    max(full_days),
-                    adjustment="forward",
-                    source_policy="remote_only",
-                )
-            except Exception as exc:
-                logger.exception(
-                    "market=%s data_type=daily automatic full refresh failed symbol_count=%s",
-                    self.market,
-                    len(codes),
-                )
-                routed = BatchBarResult(failed_symbols={code: str(exc) or type(exc).__name__ for code in codes})
-            for symbol in full_symbols:
-                result = self._persist_daily_result(symbol, full_days, routed, replace_history=True)
+        if automatic_full_symbols and full_days:
+            refreshed = self._sync_daily_batch_groups(
+                automatic_full_symbols, {s.code: full_days for s in automatic_full_symbols},
+                max_batch_size=max_batch_size, replace_history=True,
+            )
+            for result in refreshed.values():
                 result.automatic_full_refresh = True
-                results[symbol.code] = result
+            results.update(refreshed)
         return results
 
     @staticmethod
@@ -459,7 +463,9 @@ class MarketDataSyncService:
             if old_close is None or old_close <= 0 or bar.close <= 0:
                 continue
             ratio = float(bar.close) / float(old_close)
-            if abs(ratio - 1.0) < ADJUSTMENT_SCALE_MIN_CHANGE:
+            # Reinvested ETF dividends may shift the entire history by less than 30 bp.
+            threshold = 1e-6 if symbol.code in LONG_HISTORY else ADJUSTMENT_SCALE_MIN_CHANGE
+            if abs(ratio - 1.0) < threshold:
                 break
             if ratios and abs(ratio / median(ratios) - 1.0) > ADJUSTMENT_SCALE_MAX_DRIFT:
                 break
@@ -525,7 +531,9 @@ class MarketDataSyncService:
                     }
                 )
             if replace_history:
-                stats = self.stock_repository.replace_daily_history(symbol.id, rows, source, window_start=min(requested_days))
+                # Never expire older stored prices during a scoped research refresh.
+                window_start = date.min if symbol.code in LONG_HISTORY else min(requested_days)
+                stats = self.stock_repository.replace_daily_history(symbol.id, rows, source, window_start=window_start)
             else:
                 stats = self.stock_repository.upsert_daily(symbol.id, rows, source)
             return DailyResult(

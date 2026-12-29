@@ -32,13 +32,13 @@ CORE_INDEX_ETFS = {
 }
 
 
-def seed_core_index_etfs(connection) -> None:
+def seed_core_index_etfs(connection, catalog=CORE_INDEX_ETFS, source=MEMBER_SOURCE) -> None:
     """Add missing identities/memberships; preserve existing reference metadata and bars."""
     from sqlalchemy.dialects.postgresql import insert as pg_insert
     from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
     insert = sqlite_insert if connection.dialect.name == "sqlite" else pg_insert
-    for market, members in CORE_INDEX_ETFS.items():
+    for market, members in catalog.items():
         key = f"{market.lower()}_daily_sync"
         connection.execute(
             insert(Universe.__table__)
@@ -65,7 +65,7 @@ def seed_core_index_etfs(connection) -> None:
                 .from_select(
                     ["universe_id", "instrument_id", "source", "metadata", "created_at", "updated_at"],
                     sa.select(
-                        Universe.id, Instrument.id, sa.literal(MEMBER_SOURCE), sa.literal_column("'{}'"),
+                        Universe.id, Instrument.id, sa.literal(source), sa.literal_column("'{}'"),
                         sa.func.now(), sa.func.now(),
                     )
                     .select_from(Universe.__table__.join(Instrument.__table__, Instrument.code == code))

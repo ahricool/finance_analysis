@@ -212,7 +212,7 @@ class NotificationService(TelegramSender):
 
     def persist(
         self, content: str, *, message_type: MessageType, uid: Optional[int] = None, title: Optional[str] = None,
-        route_type: Optional[str] = None, severity: Optional[str] = None,
+        route_type: Optional[str] = None, severity: Optional[str] = None, session=None,
     ) -> Optional[int]:
         """Record a business message independently of external delivery; fail open."""
         try:
@@ -221,6 +221,7 @@ class NotificationService(TelegramSender):
 
             heading = next((line.strip().strip("#* ") for line in content.splitlines() if line.strip()), "系统消息")
             return NotificationRepository().create(
+                **({"session": session} if session is not None else {}),
                 uid=uid, message_type=message_type, title=(title or heading)[:300], content=content,
                 route_type=route_type or "report",
                 severity=normalize_notification_severity(route_type, severity),

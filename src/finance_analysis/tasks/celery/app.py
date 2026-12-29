@@ -132,6 +132,7 @@ def _create_pending_task_record(
             metadata=TaskLifecycleMetadata(
                 task_type=definition.task_type,
                 task_name=definition.name,
+                uid=_safe_int(kwargs.get("owner_uid")),
                 source="celery",
                 trigger_source=str(kwargs.get("_trigger_source") or "scheduler"),
                 triggered_by_uid=_safe_int(kwargs.get("_triggered_by_uid")),

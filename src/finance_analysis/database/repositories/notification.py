@@ -13,7 +13,7 @@ class NotificationRepository:
     def __init__(self, db=None):
         self.db = db or DatabaseManager.get_instance()
 
-    def create(self, *, uid, title, content, message_type, route_type, severity) -> int:
+    def create(self, *, uid, title, content, message_type, route_type, severity, session=None) -> int:
         def write(session):
             row = Notification(uid=uid, title=title, content=content, message_type=message_type,
                                route_type=route_type, severity=severity)
@@ -21,6 +21,8 @@ class NotificationRepository:
             session.flush()
             return row.id
 
+        if session is not None:
+            return write(session)
         return self.db._run_write_transaction("notification.create", write)
 
     @staticmethod

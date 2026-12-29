@@ -262,6 +262,8 @@ def test_lock_ids_are_stable_and_readable() -> None:
         "MARKET_HEATMAP_CN": 17,
         "MARKET_HEATMAP_US": 18,
         "DAILY_KRONOS_MPS": 22,
+        "STYLE_RATIOS_CN": 23,
+        "STYLE_RATIOS_US": 24,
         "CONTRACT_DAILY_SYNC": 21,
     }
 
@@ -282,6 +284,8 @@ def test_scheduled_lock_declarations_remain_nonblocking() -> None:
             )
 
     assert locked == {
+        "style_ratios_cn": (TaskAdvisoryLockId.STYLE_RATIOS_CN, True),
+        "style_ratios_us": (TaskAdvisoryLockId.STYLE_RATIOS_US, True),
         "contract_daily_sync": (TaskAdvisoryLockId.CONTRACT_DAILY_SYNC, False),
         "market_heatmap_cn": (TaskAdvisoryLockId.MARKET_HEATMAP_CN, False),
         "market_heatmap_us": (TaskAdvisoryLockId.MARKET_HEATMAP_US, False),

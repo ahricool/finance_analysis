@@ -38,6 +38,8 @@ class TaskAdvisoryLockId(IntEnum):
     # Values 19 and 20 belonged to the per-market Kronos locks.
     CONTRACT_DAILY_SYNC = 21
     DAILY_KRONOS_MPS = 22
+    STYLE_RATIOS_CN = 23
+    STYLE_RATIOS_US = 24
 
 
 @dataclass

@@ -4,7 +4,7 @@ import { RouterView, useRoute } from 'vue-router';
 import ModuleLayout from '@/components/layout/ModuleLayout.vue';
 import { marketNavItems } from '@/config/mainNav';
 
-type MarketTab = 'watch-list' | 'holdings' | 'holdings-review' | 'heatmap' | 'intraday-options';
+type MarketTab = 'watch-list' | 'holdings' | 'holdings-review' | 'heatmap' | 'style-ratios' | 'intraday-options';
 
 const route = useRoute();
 
@@ -12,6 +12,7 @@ const activeTab = computed<MarketTab>(() => {
   if (route.path.endsWith('/holdings-review')) return 'holdings-review';
   if (route.path.endsWith('/intraday-options')) return 'intraday-options';
   if (route.path.endsWith('/heatmap')) return 'heatmap';
+  if (route.path.endsWith('/style-ratios')) return 'style-ratios';
   if (route.path.endsWith('/holdings')) return 'holdings';
   return 'watch-list';
 });

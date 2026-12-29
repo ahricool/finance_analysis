@@ -170,6 +170,7 @@ const router = createRouter({
             { path: 'holdings-review', name: 'market-holdings-review', component: () => import('@/pages/market/HoldingsReviewPage.vue'), meta: { title: '持仓复盘', marketScope: 'selectable' } },
             { path: 'intraday-options', name: 'market-intraday-options', component: () => import('@/pages/market/IntradayOptionsPage.vue'), meta: { title: '日内期权交易', marketScope: 'US' } },
             { path: 'heatmap', name: 'market-heatmap', component: () => import('@/pages/market/MarketHeatmapPage.vue'), meta: { title: '热力图', marketScope: 'selectable' } },
+            { path: 'style-ratios', name: 'market-style-ratios', component: () => import('@/pages/market/StyleRatiosPage.vue'), meta: { title: '风格比值', marketScope: 'selectable' } },
             {
               path: 'watch-list',
               name: 'market-watch-list',

@@ -573,3 +573,8 @@ CN、US 和合约主回测从 16 份冻结 CSV 读取，只有单独查询回测
 CN、US、PERP 冻结档案与策略按注册表 strategies 双向关联。策略下 `/strategies/factors` 只读 `/api/v1/factors`。Agent 开展新因子研究前阅读
 [研究指南](docs/factor-library.md)及[首轮记录](docs/factor-round-01.md)。
 注册、时点验证、筛选、模拟和归档在 `factors/` 离线完成，不写交易状态。冻结成分、保留失败记录，已见窗口不得当作独立盲测。
+
+## Style Ratios
+
+市场 → 风格比值 `/market/style-ratios` 只用同市场 ETF 前复权收盘价，首个共同有效日归一化为 1，信号与模拟共用 ETF，不直接读取指数点位。
+`style_ratios/` 独立盘后回放，日线直接成员不进入策略候选池，私有组合不扩大采集。只发显式订阅的用户级站内提醒。见 `docs/style-ratios.md`。
