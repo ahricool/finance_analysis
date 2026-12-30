@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue';
 import { Bell, Star, RefreshCw, Plus } from 'lucide-vue-next';
 import { useStyleRatios } from '@/composables/useStyleRatios';
 import { useAuth } from '@/composables/useAuth';
@@ -20,8 +20,11 @@ import RatioOverview from '@/components/style-ratios/RatioOverview.vue';
 import RatioChart from '@/components/style-ratios/RatioChart.vue';
 import PairEditor from '@/components/style-ratios/PairEditor.vue';
 import ValidationPanel from '@/components/style-ratios/ValidationPanel.vue';
+const RotationPanel = defineAsyncComponent(() => import('@/components/style-ratios/RotationPanel.vue'));
 const {
   market,
+  rotation,
+  revision,
   cards,
   selected,
   detail,
@@ -92,6 +95,10 @@ const previous = computed(() =>
 const names = computed(() => ratioLabels(detail.value?.legs || [], rule.value));
 watch([mode, tab], () => {
   compare.value = mode.value === 'nav' || ['策略对比', '参数敏感性'].includes(tab.value);
+});
+watch(rotation, () => {
+  deleting.value = false;
+  editor.value = undefined;
 });
 watch(market, () => {
   editor.value = undefined;
@@ -173,7 +180,7 @@ async function locate(day: string, end?: string) {
     <PageHeader
       title="风格比值"
       en="Style ratios · ETF"
-      description="收盘后研究 · 所有操作仅为规则模拟"
+      :description="rotation ? '收盘后研究 · 相对表现与风险偏好观察' : '收盘后研究 · 所有操作仅为规则模拟'"
     >
       <template #actions>
         <Button
@@ -193,6 +200,7 @@ async function locate(day: string, end?: string) {
           初始化 / 补数
         </Button>
         <Button
+          v-if="!rotation"
           size="sm"
           @click="editor = 'new'"
         >
@@ -200,6 +208,28 @@ async function locate(day: string, end?: string) {
         </Button>
       </template>
     </PageHeader>
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="inline-flex rounded-lg bg-muted p-1">
+        <button
+          v-for="(name, i) in ['比值研究', '市场轮动']"
+          :key="name"
+          class="rounded-md px-4 py-1.5 text-sm font-medium"
+          :class="rotation === !!i ? 'bg-card text-brand shadow-sm' : 'text-muted-foreground'"
+          :aria-pressed="rotation === !!i"
+          @click="set({ view: i ? 'rotation' : undefined })"
+        >
+          {{ name }}
+        </button>
+      </div>
+      <AppDatePicker
+        v-if="rotation"
+        class="w-52"
+        placeholder="最新收盘"
+        min="2016-12-27"
+        :model-value="date"
+        @update:model-value="set({ as_of: $event || undefined, play_day: undefined })"
+      />
+    </div>
     <div
       v-if="admin && maintenance"
       class="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-4"
@@ -214,6 +244,7 @@ async function locate(day: string, end?: string) {
         :min="from || '2016-12-27'"
       />
       <Button
+        v-if="!rotation"
         variant="outline"
         :disabled="busy || !selected"
         @click="run(selected?.key)"
@@ -243,7 +274,7 @@ async function locate(day: string, end?: string) {
       {{ progress || '等待任务记录' }}
     </p>
     <PairEditor
-      v-if="editor"
+      v-if="editor && !rotation"
       :key="editor"
       :market="market"
       :card="editor === 'copy' ? selected : undefined"
@@ -257,6 +288,14 @@ async function locate(day: string, end?: string) {
       action-label="重试"
       @action="refresh"
       @dismiss="error = undefined"
+    />
+    <RotationPanel
+      v-if="rotation"
+      :key="market"
+      :market="market"
+      :date="date"
+      :revision="revision"
+      @refresh="refresh"
     />
     <div
       v-if="selected"
