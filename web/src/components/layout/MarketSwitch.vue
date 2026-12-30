@@ -22,7 +22,7 @@ async function setChecked(checked: boolean) {
   for (const key of ['tradeDate', 'symbol']) delete query[key];
   if (route.name === 'factor-library') delete query.factor;
   if (route.name === 'market-style-ratios') {
-    for (const key of ['pair', 'rule', 'as_of', 'start']) delete query[key];
+    for (const key of ['pair', 'rule', 'as_of', 'start', 'focus', 'play_day', 'tail', 'panel', 'component']) delete query[key];
   }
   let path = route.path;
   if (route.name === 'strategies' || route.name === 'strategy-detail') delete query.detail;

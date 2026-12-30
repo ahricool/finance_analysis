@@ -1,6 +1,7 @@
 import apiClient from './index';
 import { toCamelCase } from './utils';
 import type { Card, Detail, Performance, Edit, Market } from '@/types/styleRatios';
+import type { HistoryWindow, Rotation } from '@/types/styleRotation';
 const base = '/api/v1/style-ratios';
 const pair = (key: string) => base + '/pairs/' + encodeURIComponent(key);
 async function read<T>(url: string, params: Record<string, string | undefined>, signal: AbortSignal) {
@@ -8,6 +9,8 @@ async function read<T>(url: string, params: Record<string, string | undefined>, 
   return toCamelCase<T>(data);
 }
 export const ratios = {
+  rotation: (market: Market, date: string, window: HistoryWindow, signal: AbortSignal) =>
+    read<Rotation>(base + '/rotation', { market, as_of: date || undefined, window }, signal),
   overview: (market: Market, date: string, signal: AbortSignal) =>
     read<{ target: string; items: Card[] }>(base + '/overview', { market, as_of: date || undefined }, signal),
   detail: (key: string, rule: string, date: string, signal: AbortSignal) =>

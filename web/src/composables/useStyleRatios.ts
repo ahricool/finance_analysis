@@ -17,6 +17,7 @@ export function useStyleRatios() {
     loading = ref(false),
     compare = ref(false);
   const query = (k: string) => (typeof route.query[k] === 'string' ? String(route.query[k]) : '');
+  const rotation = computed(() => query('view') === 'rotation');
   const date = computed(() => query('as_of')),
     start = computed(() => query('start'));
   const range = computed(() => (['1y', '3y', '5y', '10y', 'all'].includes(query('range')) ? query('range') : '5y'));
@@ -37,13 +38,14 @@ export function useStyleRatios() {
     revision.value++;
   }
   watch(
-    [market, date, revision],
+    [market, date, revision, rotation],
     async ([m, d], _, clean) => {
       const ctrl = new AbortController();
       clean(() => ctrl.abort());
       cards.value = [];
       error.value = undefined;
-      loading.value = true;
+      loading.value = !rotation.value;
+      if (rotation.value) return;
       try {
         const data = await ratios.overview(m, d, ctrl.signal);
         if (ctrl.signal.aborted) return;
@@ -62,9 +64,9 @@ export function useStyleRatios() {
     },
     { immediate: true },
   );
-  watch([selected, rule, date], async ([pair, r, d], _, clean) => {
+  watch([selected, rule, date, rotation], async ([pair, r, d], _, clean) => {
     detail.value = undefined;
-    if (!pair) return;
+    if (rotation.value || !pair) return;
     error.value = undefined;
     const ctrl = new AbortController();
     clean(() => ctrl.abort());
@@ -75,9 +77,9 @@ export function useStyleRatios() {
       if (!ctrl.signal.aborted) fail(e);
     }
   });
-  watch([compare, detail, start, date], async ([active, item, s, d], _, clean) => {
+  watch([compare, detail, start, date, rotation], async ([active, item, s, d], _, clean) => {
     performance.value = undefined;
-    if (!active || !item) return;
+    if (rotation.value || !active || !item) return;
     const ctrl = new AbortController();
     clean(() => ctrl.abort());
     try {
@@ -91,6 +93,8 @@ export function useStyleRatios() {
   });
   return {
     market,
+    rotation,
+    revision,
     cards,
     selected,
     detail,

@@ -243,3 +243,89 @@ class Performance(BaseModel):
 class Accepted(BaseModel):
     key: str | None = None
     task_id: str
+
+
+Window = Literal["3m", "1y", "3y", "5y", "all"]
+Zone = Literal["leading", "weakening", "lagging", "improving", "boundary"]
+Numbers = list[float | None]
+
+
+class RotationQuery(Input):
+    market: Market
+    as_of: Day | None = None
+    window: Window = "1y"
+
+
+class RotationMeta(BaseModel):
+    market: Market
+    target: Day
+    visible_from: Day
+    offset: int
+    window: Window
+    benchmark: Leg
+    last_valid: Day | None
+    rrg_version: str
+    risk_version: str
+    data_version: str
+
+
+class RotationAsset(BaseModel):
+    leg: Leg
+    category: Literal["equity", "gold", "long_treasury", "mid_treasury", "credit"]
+    first_point: Day | None
+    x: Numbers
+    y: Numbers
+    zone: list[Zone | None]
+    previous: list[Zone | None]
+    duration: list[int | None]
+    dx: Numbers
+    dy: Numbers
+    own: Numbers
+    excess: Numbers
+    reason: list[Literal["asset", "benchmark", "both", "history"] | None]
+    last_valid: list[Day | None]
+
+
+class RotationPair(BaseModel):
+    pair_key: str
+    name: str
+    signals: tuple[str, str]
+
+
+class RiskComponent(BaseModel):
+    pair_key: str
+    direction: Literal[-1, 1]
+    weight: float
+    change20: Numbers
+    change60: Numbers
+    score: Numbers
+    effective: Numbers
+    contribution: Numbers
+    delta5: Numbers
+    weight_delta: Numbers
+    reason: list[Literal["gap", "history"] | None]
+
+
+class RiskSeries(BaseModel):
+    score: Numbers
+    state: list[Literal["strong_defense", "defense", "neutral", "attack", "strong_attack"] | None]
+    coverage: list[float]
+    count: list[int]
+    reason: list[Literal["coverage", "count"] | None]
+    benchmark_index: Numbers
+    benchmark20: Numbers
+    delta1: Numbers
+    delta5: Numbers
+    delta20: Numbers
+    changed1: list[bool | None]
+    changed5: list[bool | None]
+    changed20: list[bool | None]
+
+
+class Rotation(BaseModel):
+    meta: RotationMeta
+    sessions: list[Day]
+    assets: list[RotationAsset]
+    pairs: list[RotationPair]
+    components: list[RiskComponent]
+    risk: RiskSeries

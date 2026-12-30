@@ -578,3 +578,4 @@ CN、US、PERP 冻结档案与策略按注册表 strategies 双向关联。策�
 
 市场 → 风格比值 `/market/style-ratios` 只用同市场 ETF 前复权收盘价，首个共同有效日归一化为 1，信号与模拟共用 ETF，不直接读取指数点位。
 `style_ratios/` 独立盘后回放，日线直接成员不进入策略候选池，私有组合不扩大采集。只发显式订阅的用户级站内提醒。见 `docs/style-ratios.md`。
+同页 `view=rotation` 按公开预设一次批读完整 DB 日线，独立计算 FA 四象限和风险偏好。参数与版本见 `style_ratios/rotation_config.py`。不读取个人规则，不发布、不交易、不提醒。回放日期 `play_day` 只定位已加载数据，`as_of` 为硬截止。

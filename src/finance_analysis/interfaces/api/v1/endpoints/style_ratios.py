@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from finance_analysis.database.models.user import User
@@ -14,7 +14,7 @@ from finance_analysis.interfaces.api.deps import (
     require_current_user,
 )
 from finance_analysis.interfaces.api.v1.schemas import style_ratios as schema
-from finance_analysis.style_ratios import service
+from finance_analysis.style_ratios import rotation, service
 
 router = APIRouter(dependencies=[Depends(private_no_store)])
 SessionDep = Annotated[Session, Depends(get_db)]
@@ -28,6 +28,11 @@ def lookup(s, uid, key, rule=None, edit=False):
     if rule and rule not in rows[0][0].config["rules"]:
         raise HTTPException(422, "该组合未配置此规则")
     return rows[0]
+
+
+@router.get("/rotation", response_model=schema.Rotation)
+def market_rotation(s: SessionDep, user: Current, query: Annotated[schema.RotationQuery, Query()]):
+    return rotation.analyze(s, **query.model_dump())
 
 
 @router.get("/overview", response_model=schema.Overview)
