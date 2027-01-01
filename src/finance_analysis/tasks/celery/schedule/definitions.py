@@ -287,6 +287,13 @@ SCHEDULED_TASK_DEFINITIONS = (
         expires=EXPIRES_ETF_ROTATION,
     ),
     ScheduledTaskDefinition(
+        job_id="business_profile_sync", name="股票主营业务同步",
+        description="分批补齐沪深京、美股及港股主营业务，每只股票每 30 天刷新，缺失次日重试",
+        task_type="scheduled_business_profile_sync", celery_task_name=celery_task_name("business_profile_sync"),
+        schedules=(CronSchedule(minute="4,14,24,34,44,54"),), schedule_text="每 10 分钟分批检查",
+        timezone=SCHEDULE_TIMEZONE, queue=QUEUE_INGESTION, expires=540,
+    ),
+    ScheduledTaskDefinition(
         job_id=JOB_REFERENCE_DATA_SYNC,
         name="证券主数据与指数成分同步",
         description="每周同步 CN/US/HK 证券目录、指数成分及 Yahoo 美股板块与行业分类",

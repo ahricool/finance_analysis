@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockBusinessProfile from '@/components/stocks/StockBusinessProfile.vue';
 import { formatDateTime } from '@/utils/format';
 import InstrumentTable from '@/components/market-data/instrument-table/InstrumentTable.vue';
 import InstrumentRow from '@/components/market-data/instrument-table/InstrumentRow.vue';
@@ -347,6 +348,7 @@ async function download() {
                         </li>
                       </ol>
                     </details>
+                    <StockBusinessProfile :code="item.code" />
                     <DailyKLineCard
                       :symbol="item.code"
                       :highlight-date="item.dataAsOf"

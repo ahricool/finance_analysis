@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockBusinessProfile from '@/components/stocks/StockBusinessProfile.vue';
 import IndicatorHelpLabel from '@/components/app/IndicatorHelpLabel.vue';
 import StockIdentity from './StockIdentity.vue';
 import OpportunityAlertSwitch from './detail/OpportunityAlertSwitch.vue';
@@ -222,6 +223,10 @@ function movementClass(value: number | null | undefined): string {
               class="rounded-lg border border-border/60 bg-background px-2 py-0.5 text-xs text-muted-foreground"
             >{{ marketName }}</span>
           </DialogTitle>
+          <StockBusinessProfile
+            v-if="stock && stockMarket && isOpen"
+            :code="stock.code"
+          />
           <DialogDescription>{{ stockMarket ? '查看同一股票或 ETF 的行情、持仓与研究详情；各页签保留各自的数据日期与口径。' : '锚定资产详情；不使用永续合约行情替代标的资产数据。' }}</DialogDescription>
           <StockIndustryTags
             v-if="stock && ['CN', 'US'].includes(stock.marketType) && isOpen"

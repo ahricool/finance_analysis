@@ -1,6 +1,6 @@
 # 股票 Market Data Provider
 
-外部 Provider 有 `alpaca`、`tickflow`、`yfinance`、`longbridge`、`fuyao`、
+外部 Provider 有 `akshare_ths`、`akshare_cninfo`、 `alpaca`、`tickflow`、`yfinance`、`longbridge`、`fuyao`、
 `easyquotation`、`sina_minute`、`sina_intraday` 与 `tencent_intraday`。`ProviderRegistry.names()` 返回外部列表；数据库和 Streamer Redis
 读取器是内部来源，`names(include_internal=True)` 可用于检查完整路由。
 
@@ -13,12 +13,24 @@
 ReferenceDataSyncService 独立路由这两类来源。请求失败或返回空成员时记录该 Universe
 同步失败，不执行 replacement，保留数据库已有成员。
 
+## 股票主营业务
+
+任务中心「股票主营业务同步」对应 `business_profile_sync`，通过 ingestion 队列与独立互斥锁执行。
+每 10 分钟检查到期的在市股票，单次最多处理 CN 120、US 100、HK 25 只。先处理持仓、自选、最近正式 10 日趋势前 50 和证券池成员。
+成功后 30 天刷新，未取到数据时保留旧值，次日重试。超出本批预算的证券留到下一批。
+同花顺和巨潮资讯读取主营业务，长桥指定中文公司概况，Yahoo 降级使用英文简介。保留简短描述，过长时显示省略号。
+简介、来源及 UTC 时间保存在 `instrument.metadata.business_profile`，下次检查时间为 `business_next_check`。
+
+详情顶部、按需展开的股票 K 线通过 `GET /api/v1/stocks/business-profiles` 按完整代码批量只读查询，
+每批最多 100 个重复的 `codes` 参数。没有简介时隐藏，不向外部 Provider 发请求。
+
 ## 路由顺序
 
 以 `integrations/market_data/config.py` 为事实源：
 
 | Capability | CN | US | HK |
 | --- | --- | --- | --- |
+| BUSINESS_PROFILE | akshare_ths → akshare_cninfo | longbridge → yfinance | longbridge → yfinance |
 | DAILY_BARS | tickflow → fuyao → yfinance | yfinance → tickflow | longbridge → yfinance |
 | MINUTE_BARS | streaming → sina_intraday → tencent_intraday | streaming → longbridge → yfinance | streaming → longbridge |
 | REALTIME_QUOTES | fuyao → streaming → longbridge | longbridge → streaming → yfinance | streaming → longbridge → yfinance |

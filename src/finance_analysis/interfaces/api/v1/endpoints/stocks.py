@@ -21,6 +21,7 @@ from finance_analysis.database.models.stock import Instrument  # pragma: allowli
 from finance_analysis.database.repositories.stock import InstrumentRepository  # pragma: allowlist secret
 
 from finance_analysis.interfaces.api.v1.schemas.stocks import (
+    BusinessProfile,
     InstrumentSearchItem,
     InstrumentSearchResponse,
     KLineData,
@@ -50,6 +51,16 @@ def _instrument_match_type(row: Instrument, keyword: str) -> str:
     if code.startswith(needle) or native_code.startswith(needle):
         return "prefix"
     return "fuzzy"
+
+
+@router.get("/business-profiles", summary="批量读取已同步的主营业务")
+def business_profiles(codes: list[str] = Query(..., min_length=1, max_length=100)) -> list[BusinessProfile]:
+    rows = InstrumentRepository().get_by_codes(codes)
+    return [
+        BusinessProfile(code=row.code, **profile)
+        for row in rows.values()
+        if row.instrument_type == "STOCK" and (profile := (row.instrument_metadata or {}).get("business_profile"))
+    ]
 
 
 @router.get(

@@ -12,7 +12,7 @@ vi.mock('../detail/ConfluenceDetailPanel.vue', () => ({ __esModule: true, defaul
 vi.mock('../detail/IntradayDetailPanel.vue', () => ({ __esModule: true, default: { name: 'IntradayDetailPanel', props: ['symbol', 'market', 'context'], template: '<div data-testid="intraday-panel">{{ symbol }}</div>' } }));
 vi.mock('../detail/DragonTigerDetailPanel.vue', () => ({ __esModule: true, default: { name: 'DragonTigerDetailPanel', props: ['symbol', 'market', 'context'], template: '<div data-testid="dragon-panel">{{ symbol }}</div>' } }));
 vi.mock('../detail/QuantDetailPanel.vue', () => ({ __esModule: true, default: { name: 'QuantDetailPanel', props: ['symbol', 'market', 'context'], template: '<div data-testid="quant-panel">{{ symbol }}</div>' } }));
-vi.mock('@/api/stocks', () => ({ stocksApi: { quote: vi.fn(), classification: vi.fn().mockResolvedValue({ memberships: { industries: [] } }) } }));
+vi.mock('@/api/stocks', () => ({ stocksApi: { businessProfiles: vi.fn().mockResolvedValue([{ code: 'AAPL.US', text: '设计及销售智能手机。' }]), quote: vi.fn(), classification: vi.fn().mockResolvedValue({ memberships: { industries: [] } }) } }));
 beforeEach(() => { vi.mocked(stocksApi.quote).mockReset().mockResolvedValue({ code: 'AAPL.US', symbol: 'AAPL.US', marketType: 'US', available: false }); });
 const stock = { code: 'AAPL.US', name: 'Apple', marketType: 'US' as const };
 const slots = { template: '<div><slot /></div>' };
@@ -25,6 +25,18 @@ async function tab(wrapper: ReturnType<typeof render>, label: string) {
   await button.trigger('mousedown', { button: 0, ctrlKey: false }); await flushPromises();
 }
 describe('unified StockDetailDialog', () => {
+  it('keeps the business summary above the tabs and clears it on stock changes', async () => {
+    const wrapper = render();
+    await flushPromises();
+    const profile = wrapper.get('[data-testid="stock-business-profile"]');
+    expect(profile.text()).toContain('设计及销售智能手机。');
+    expect(profile.element.compareDocumentPosition(wrapper.get('[role="tab"]').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await wrapper.setProps({ stock: { ...stock, code: 'MSFT.US' } });
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('设计及销售智能手机。');
+    wrapper.unmount();
+  });
+
   it('opens crypto and other assets without treating them as stocks or using contract prices', async () => {
     const wrapper = render();
     await flushPromises();

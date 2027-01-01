@@ -87,6 +87,7 @@ def test_unified_provider_identity_and_existing_routes_unchanged():
     from finance_analysis.integrations.market_data.service import build_default_registry
     registry = build_default_registry()
     assert set(registry.names()) == {
+        "akshare_ths", "akshare_cninfo",
         "alpaca", "tickflow", "yfinance", "longbridge", "fuyao", "easyquotation", "sina_minute", "sina_intraday", "tencent_intraday",
     }
     assert type(registry.get("fuyao").provider) is FuyaoProvider
