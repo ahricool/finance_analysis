@@ -42,6 +42,7 @@ EXPECTED_CUSTOM_TASKS = {
     "demo.add",
     "analysis.market_calendar_importance",
     "scheduled.market_calendar",
+    "scheduled.business_profile_sync",
     "scheduled.reference_data_sync",
     "scheduled.market_data_sync_cn",
     "scheduled.market_data_sync_us",
@@ -76,8 +77,8 @@ def test_worker_registers_exactly_the_expected_custom_tasks():
 
 
 def test_each_task_package_has_one_explicit_tasks_module_and_expected_tasks():
-    assert len(TASK_PACKAGES) == 25
-    assert len(TASK_MODULES) == 25
+    assert len(TASK_PACKAGES) == 26
+    assert len(TASK_MODULES) == 26
     for package, module_name in zip(TASK_PACKAGES, TASK_MODULES):
         assert module_name == f"{package}.tasks"
         module = importlib.import_module(module_name)
@@ -113,7 +114,7 @@ def test_all_custom_task_names_and_job_ids_are_unique():
     celery_names.extend(item.celery_task_name for item in scheduled)
     job_ids = [item.job_id for item in scheduled]
 
-    assert len(celery_names) == len(set(celery_names)) == 47
+    assert len(celery_names) == len(set(celery_names)) == 48
     assert len(job_ids) == len(set(job_ids))
 
 

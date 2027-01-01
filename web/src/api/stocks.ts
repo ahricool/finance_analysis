@@ -95,7 +95,16 @@ async function readClassification(code: string, signal?: AbortSignal): Promise<S
   }
 }
 
+export type BusinessProfile = { code: string; text: string; source: string; observedAt: string };
+
 export const stocksApi = {
+  async businessProfiles(codes: string[], signal: AbortSignal): Promise<BusinessProfile[]> {
+    const params = new URLSearchParams();
+    for (const code of codes) params.append('codes', code);
+    const { data } = await apiClient.get('/api/v1/stocks/business-profiles', { params, signal });
+    return toCamelCase<BusinessProfile[]>(data);
+  },
+
   async quote(code: string, market: MarketType, signal?: AbortSignal): Promise<RealtimeQuote> {
     const { data } = await apiClient.get(`/api/v1/stocks/${encodeURIComponent(code)}/quote`, { signal });
     const quote = toCamelCase<{

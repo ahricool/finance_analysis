@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from datetime import datetime
 from time import monotonic
@@ -25,6 +26,7 @@ from .models import (
 )
 from .normalizer import infer_market
 from .registry import (
+    BUSINESS_PROFILE,
     CAPABILITY_METHODS,
     DAILY_BARS,
     INSTRUMENT_INFO,
@@ -45,6 +47,26 @@ T = TypeVar("T")
 
 
 class MarketDataRouter:
+    def route_business_profile(self, symbol: str) -> tuple[str, str] | None:
+        for source in self._providers(market=infer_market(symbol), capability=BUSINESS_PROFILE, providers=None):
+            try:
+                raw = source.provider.fetch_business_profile(symbol)
+                if not isinstance(raw, str):
+                    continue
+                text = " ".join(raw.split())
+                if text.lower() in {"", "-", "--", "暂无", "暂无数据", "nan", "none", "null", "n/a"}:
+                    continue
+                # Keep abbreviations such as "Apple Inc." intact.
+                if source.name in {"longbridge", "yfinance"}:
+                    text = re.split(r"(?<=。)|(?<=\.)\s+(?=(?:The|It|Its|In addition|Additionally)\b)", text)[0]
+                if not text.strip("。"):
+                    continue
+                limit = 130 if re.search(r"[\u3400-\u9fff]", text) else 280
+                return (text if len(text) <= limit else text[:limit].rstrip() + "…", source.name)
+            except Exception as exc:
+                logger.debug("Business profile unavailable provider=%s error=%s", source.name, type(exc).__name__)
+        return None
+
     def route_market_pool(self, market, capability, *args):
         if str(getattr(market, "value", market)).upper() != "CN":
             raise ValueError("Market sentiment supports CN only")

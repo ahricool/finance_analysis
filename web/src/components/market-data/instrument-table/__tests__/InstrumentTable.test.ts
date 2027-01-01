@@ -1,10 +1,35 @@
-import { mount, type DOMWrapper } from '@vue/test-utils';
-import { afterEach, expect, it } from 'vitest';
+import { flushPromises, mount, type DOMWrapper } from '@vue/test-utils';
+import { afterEach, expect, it, vi } from 'vitest';
 import InstrumentRow from '../InstrumentRow.vue';
 import InstrumentTable from '../InstrumentTable.vue';
 import { tableChartPeriod } from '../state';
 import StockLink from '@/components/stocks/StockLink.vue';
 import { useStockDetail } from '@/composables/useStockDetail';
+
+import { stocksApi } from '@/api/stocks';
+
+vi.mock('@/api/stocks', () => ({
+  stocksApi: { businessProfiles: vi.fn().mockResolvedValue([{ code: 'AAPL.US', text: '设计及销售智能手机。' }]) },
+}));
+
+it('batches visible stock summaries above the chart, hiding missing profiles', async () => {
+  const wrapper = mount({
+    components: { InstrumentRow, InstrumentTable },
+    template: `<InstrumentTable><tbody>
+      <InstrumentRow v-for="symbol in ['AAPL.US', 'SPY.US']" :key="symbol" :symbol="symbol">
+        <td>{{ symbol }}</td><template #chart><output>图表</output></template>
+      </InstrumentRow>
+    </tbody></InstrumentTable>`,
+  }, { global: { stubs: { LazyChartPanel: { template: '<div><slot /></div>' } } } });
+  expect(stocksApi.businessProfiles).not.toHaveBeenCalled();
+  await wrapper.findAll('button').find(b => b.text() === '全部展开')!.trigger('click');
+  await flushPromises();
+  expect(stocksApi.businessProfiles).toHaveBeenCalledExactlyOnceWith(['AAPL.US', 'SPY.US'], expect.any(AbortSignal));
+  const rows = wrapper.findAll('[data-testid="instrument-chart-row"]');
+  expect(rows[0]!.text()).toMatch(/主营业务.*智能手机。.*图表/);
+  expect(rows[1]!.text()).toBe('图表');
+  wrapper.unmount();
+});
 
 afterEach(() => { tableChartPeriod.value = '1m'; useStockDetail().close(); });
 

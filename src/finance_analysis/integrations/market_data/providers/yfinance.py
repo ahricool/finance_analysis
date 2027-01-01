@@ -549,6 +549,12 @@ class YFinanceProvider:
         quote = quote_from_value(payload, symbol=symbol, provider=self.name)
         return quote
 
+    def fetch_business_profile(self, symbol: str) -> str | None:
+        import yfinance as yf
+
+        data = yf.Ticker(self.to_yfinance_symbol(symbol)).get_info()
+        return data.get("longBusinessSummary") if data.get("quoteType") == "EQUITY" else None
+
     def get_instrument_info(self, request: InstrumentRequest) -> BatchInstrumentResult:
         import yfinance as yf
 

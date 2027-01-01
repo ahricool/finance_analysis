@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterable, Optional, Sequence
 
@@ -257,6 +257,53 @@ class InstrumentRepository:
         )
         with self.db.get_session() as session:
             return dict(session.execute(query).all())
+
+    def due_business_profiles(self, market: str, now: datetime, limit: int) -> list[str]:
+        from finance_analysis.database.models.portfolio import PortfolioPosition
+        from finance_analysis.database.models.trend_following import TrendFollowingSnapshot as Trend
+        from finance_analysis.database.models.universe import UniverseMember
+        from finance_analysis.database.models.watch_list import WatchListItem
+
+        due = Instrument.instrument_metadata["business_next_check"].as_string()
+        latest = select(func.max(Trend.trade_date)).where(
+            Trend.market == market, Trend.trend_period == 10,
+        ).scalar_subquery()
+        leaders = select(Trend.code).where(
+            Trend.market == market, Trend.trend_period == 10, Trend.trade_date == latest, Trend.rank <= 50,
+        )
+        priority = case(
+            (Instrument.code.in_(select(PortfolioPosition.symbol).where(PortfolioPosition.quantity > 0)), 0),
+            (Instrument.code.in_(select(WatchListItem.code)), 1),
+            (Instrument.code.in_(leaders), 2),
+            (Instrument.id.in_(select(UniverseMember.instrument_id)), 3),
+            else_=4,
+        )
+        # Some US ETFs arrive as STOCK. Match a fund label without excluding e.g. Netflix.
+        etf_label = Instrument.name.regexp_match("(^|[^a-zA-Z])[Ee][Tt][Ff][Ss]?([^a-zA-Z]|$)")
+        statement = select(Instrument.code).where(
+            Instrument.market == market, Instrument.listing_status == "ACTIVE", Instrument.instrument_type == "STOCK",
+            ~etf_label, or_(due.is_(None), due <= now.isoformat()),
+        ).order_by(priority, due.asc().nulls_first(), Instrument.code).limit(limit)
+        with self.db.get_session() as session:
+            return list(session.scalars(statement))
+
+    def save_business_profiles(self, results: dict[str, tuple[str, str] | None], now: datetime) -> int:
+        """Lock only during merge so concurrent classification and directory updates survive."""
+        saved = 0
+        with self.db.session_scope() as session:
+            rows = session.scalars(select(Instrument).where(
+                Instrument.code.in_(results), Instrument.instrument_type == "STOCK", Instrument.listing_status == "ACTIVE",
+            ).order_by(Instrument.id).with_for_update())
+            for row in rows:
+                metadata = dict(row.instrument_metadata or {})
+                result = results[row.code]
+                if result:
+                    text, source = result
+                    metadata["business_profile"] = {"text": text, "source": source, "observed_at": now.isoformat()}
+                    saved += 1
+                metadata["business_next_check"] = (now + timedelta(days=30 if result else 1)).isoformat()
+                row.instrument_metadata = metadata
+        return saved
 
     def save_us_classifications(self, classifications: dict[str, dict], observed_at: datetime) -> int:
         """Publish a complete Yahoo generation atomically without creating securities."""

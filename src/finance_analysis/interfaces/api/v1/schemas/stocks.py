@@ -50,6 +50,13 @@ class StockQuote(BaseModel):
         }
 
 
+class BusinessProfile(BaseModel):
+    code: str
+    text: str
+    source: str
+    observed_at: str
+
+
 class StockInstrumentInfo(BaseModel):
     """Provider-independent static security metadata."""
 

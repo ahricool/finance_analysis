@@ -9,6 +9,7 @@ from finance_analysis.config.env_parsing import env_int, env_str  # pragma: allo
 
 from .models import Market, market_from_value
 from .registry import (
+    BUSINESS_PROFILE,
     DRAGON_TIGER_BOARD,
     LIMIT_UP_POOL,
     LIMIT_DOWN_POOL,
@@ -36,6 +37,9 @@ US_DAILY_SYNC_PROVIDERS = ("alpaca", "yfinance")
 CN_STREAM_MINUTE_PROVIDERS = ("sina_intraday", "tencent_intraday")
 
 DEFAULT_PROVIDER_ORDER: dict[tuple[Market, str], tuple[str, ...]] = {
+    (Market.CN, BUSINESS_PROFILE): ("akshare_ths", "akshare_cninfo"),
+    (Market.US, BUSINESS_PROFILE): ("longbridge", "yfinance"),
+    (Market.HK, BUSINESS_PROFILE): ("longbridge", "yfinance"),
     (Market.CN, DRAGON_TIGER_BOARD): ("fuyao",),
     (Market.CN, LIMIT_UP_POOL): ("fuyao",),
     (Market.CN, LIMIT_DOWN_POOL): ("fuyao",),

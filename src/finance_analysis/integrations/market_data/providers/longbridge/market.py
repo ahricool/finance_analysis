@@ -227,7 +227,7 @@ def _longbridge_config_kwargs() -> Dict[str, Any]:
     return kw
 
 
-def build_longbridge_config() -> Any:
+def build_longbridge_config(*, language=None) -> Any:
     """Build the shared SDK Config used by synchronous and streaming clients."""
     from longbridge.openapi import Config
 
@@ -254,6 +254,11 @@ def build_longbridge_config() -> Any:
     }.items():
         if value and not os.environ.get(key):
             os.environ[key] = value
+
+    if language is not None:
+        options = _longbridge_config_kwargs()
+        options["language"] = language
+        return Config.from_apikey(app_key, app_secret, access_token, **options)
 
     config = None
     for factory_name in ("from_apikey_env", "from_env"):
@@ -380,6 +385,8 @@ class LongbridgeProvider:
 
     def __init__(self):
         self._ctx = None
+        self._fundamentals = None
+        self._next_company_request = 0.0
         self._config = None
         self._ctx_lock = threading.Lock()
         self._available = None
@@ -391,6 +398,16 @@ class LongbridgeProvider:
     @staticmethod
     def to_longbridge_symbol(code: str) -> str:
         return to_longbridge_symbol(code)
+
+    def fetch_business_profile(self, symbol: str) -> str | None:
+        from longbridge.openapi import FundamentalContext, Language
+
+        # Shared across the US and HK portions of a single serial maintenance batch.
+        if self._fundamentals is None:
+            self._fundamentals = FundamentalContext(build_longbridge_config(language=Language.ZH_CN))
+        time.sleep(max(0.0, self._next_company_request - time.monotonic()))
+        self._next_company_request = time.monotonic() + 0.65
+        return self._fundamentals.company(self.to_longbridge_symbol(symbol)).profile
 
     def fetch_daily_bars(self, request: DailyBarsRequest) -> BatchBarResult:
         if request.adjustment is not Adjustment.RAW:

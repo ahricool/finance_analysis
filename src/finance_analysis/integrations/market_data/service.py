@@ -41,6 +41,7 @@ from .models import (
 )
 from .normalizer import bars_from_frame, canonical_symbol, currency_for_market, infer_market, quote_from_value
 from .registry import (
+    BUSINESS_PROFILE,
     DRAGON_TIGER_BOARD,
     LIMIT_UP_POOL,
     LIMIT_DOWN_POOL,
@@ -181,6 +182,7 @@ def build_default_registry(
     instrument_repository: InstrumentRepository | None = None,
     streaming_source: Any = None,
 ) -> ProviderRegistry:
+    from .providers.akshare_business import AkShareBusinessProvider
     from .providers.alpaca import AlpacaProvider
     from .providers.fuyao import FuyaoProvider
     from .providers.easyquotation import EasyQuotationProvider
@@ -191,6 +193,8 @@ def build_default_registry(
 
     resolved_config = config or get_data_provider_config()
     registry = ProviderRegistry()
+    for source in ("ths", "cninfo"):
+        registry.register(f"akshare_{source}", AkShareBusinessProvider(source), capabilities={BUSINESS_PROFILE})
     registry.register(
         "alpaca",
         AlpacaProvider(api_key=resolved_config.alpaca_api_key, secret_key=resolved_config.alpaca_secret_key),
@@ -232,7 +236,7 @@ def build_default_registry(
             max_retries=resolved_config.market_data_yfinance_max_retries,
         ),
         capabilities={DAILY_BARS, MINUTE_BARS, REALTIME_QUOTES, MARKET_INDICES, INSTRUMENT_INFO,
-                      LATEST_MARKET_SNAPSHOT, STOCK_CLASSIFICATIONS},
+                      LATEST_MARKET_SNAPSHOT, STOCK_CLASSIFICATIONS, BUSINESS_PROFILE},
     )
     registry.register(
         "sina_minute",
@@ -246,7 +250,7 @@ def build_default_registry(
     registry.register(
         "longbridge",
         LongbridgeProvider(),
-        capabilities={DAILY_BARS, MINUTE_BARS, REALTIME_QUOTES, MARKET_INDICES, INSTRUMENT_INFO},
+        capabilities={DAILY_BARS, MINUTE_BARS, REALTIME_QUOTES, MARKET_INDICES, INSTRUMENT_INFO, BUSINESS_PROFILE},
     )
     return registry
 
@@ -646,6 +650,10 @@ class MarketDataService:
         """Full-market prices; callers with known names can skip remote name enrichment."""
         return self.router.route_market_snapshot(market_from_value(market), providers, include_names=include_names,
                                                 min_market_cap=min_market_cap)
+
+    def get_business_profile(self, symbol: str) -> tuple[str, str] | None:
+        """Maintenance only. Reads from the stock API never trigger remote requests."""
+        return self.router.route_business_profile(canonical_symbol(symbol))
 
     def get_stock_classifications(self, market: Market | str = Market.US) -> dict[str, dict]:
         """Explicit weekly reference maintenance; never called by snapshot reads."""

@@ -40,6 +40,7 @@ class TaskAdvisoryLockId(IntEnum):
     DAILY_KRONOS_MPS = 22
     STYLE_RATIOS_CN = 23
     STYLE_RATIOS_US = 24
+    BUSINESS_PROFILE_SYNC = 25
 
 
 @dataclass

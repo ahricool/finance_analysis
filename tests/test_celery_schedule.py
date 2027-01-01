@@ -46,6 +46,7 @@ EXPECTED_JOBS = {
     "market_structure_us": ("scheduled_market_structure_us", "America/New_York"),
     "style_ratios_us": ("scheduled_style_ratios_us", "America/New_York"),
     "market_calendar": ("scheduled_market_calendar", "America/New_York"),
+    "business_profile_sync": ("scheduled_business_profile_sync", "Asia/Shanghai"),
     "reference_data_sync": ("scheduled_reference_data_sync", "Asia/Shanghai"),
     "market_data_sync_cn": ("scheduled_market_data_sync_cn", "Asia/Shanghai"),
     "market_data_sync_us": ("scheduled_market_data_sync_us", "America/New_York"),

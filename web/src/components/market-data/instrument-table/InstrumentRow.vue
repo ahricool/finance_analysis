@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StockBusinessProfile from '@/components/stocks/StockBusinessProfile.vue';
 import { computed, defineAsyncComponent, inject, provide, ref, watch } from 'vue';
 import { isMinutePeriod } from '@/utils/stockKline';
 import { cn } from '@/utils/cn';
@@ -59,6 +60,7 @@ function toggle(event: MouseEvent | KeyboardEvent) {
           v-if="!noCandles"
           :row-visible="visible"
         >
+          <StockBusinessProfile :code="symbol" />
           <slot
             name="chart"
             :period="tableChartPeriod"
